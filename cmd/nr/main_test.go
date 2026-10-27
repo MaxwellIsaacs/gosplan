@@ -215,6 +215,8 @@ func TestVerifyLogFlagErrors(t *testing.T) {
 		"run without log":       {"--run", "r"},
 		"short task-base":       {"--log", filepath.Join(t.TempDir(), "e.jsonl"), "--task-base", base[:12]},
 		"unwritable log":        {"--log", filepath.Join(t.TempDir(), "missing-dir", "e.jsonl")},
+		"attempt zero":          {"--log", filepath.Join(t.TempDir(), "e.jsonl"), "--attempt", "0"},
+		"attempt negative":      {"--log", filepath.Join(t.TempDir(), "e.jsonl"), "--attempt", "-1"},
 	}
 	for name, extra := range cases {
 		t.Run(name, func(t *testing.T) {

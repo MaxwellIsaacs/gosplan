@@ -8,8 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"forgejo.local/max/nightrunner/internal/events"
 	"forgejo.local/max/nightrunner/internal/gitx"
 )
 
@@ -36,6 +38,9 @@ type goldenExpect struct {
 	Scope       []string `json:"scope"`
 	Result      string   `json:"result"`
 	FailedGates []string `json:"failed_gates"`
+	// DetailContains maps a gate name to text its detail must contain
+	// (e.g. the path a failed gate names).
+	DetailContains map[string]string `json:"detail_contains"`
 }
 
 // prepareGolden clones <root>/<name>/repo.bundle into a temp dir with branch
@@ -105,6 +110,15 @@ func TestGoldenFixtures(t *testing.T) {
 			}
 			if v.Result != want.Result || !slices.Equal(v.FailedGates, want.FailedGates) {
 				t.Fatalf("got %s %v, want %s %v; gates: %+v", v.Result, v.FailedGates, want.Result, want.FailedGates, v.Gates)
+			}
+			for gate, text := range want.DetailContains {
+				i := slices.IndexFunc(v.Gates, func(g events.GateData) bool { return g.Name == gate })
+				if i < 0 {
+					t.Fatalf("no gate %s in %+v", gate, v.Gates)
+				}
+				if !strings.Contains(v.Gates[i].Detail, text) {
+					t.Fatalf("gate %s detail %q does not name %q", gate, v.Gates[i].Detail, text)
+				}
 			}
 			if v.Unrestricted != (want.Scope == nil) {
 				t.Fatalf("unrestricted = %v with scope %v", v.Unrestricted, want.Scope)

@@ -1,14 +1,16 @@
 # Golden verifier fixtures
 
 Four small repos that pin what `nr verify` must say. `internal/verify`
-(`TestGoldenFixtures`) reads them; nothing is generated at test time.
+(`TestGoldenFixtures`) reads the committed bundles. At test time
+`TestGoldenFixturesMatchBuildScript` also runs `build.sh` into a temp dir and
+checks its output matches the committed bundles.
 
 Each `<name>/` has:
 
 | file | what it is |
 |---|---|
 | `repo.bundle` | a git bundle with branch `main` (the base commit) and `task` (the worker's commit). Built by `build.sh`. |
-| `expect.json` | hand-written: the `--scope` to pass (`null` = unrestricted), the expected `result`, and the exact `failed_gates`. |
+| `expect.json` | hand-written: the `--scope` to pass (`null` = unrestricted), the expected `result`, the exact `failed_gates`, and optionally `detail_contains` (gate name → text its detail must contain). |
 | `uncommitted/` | optional: files copied into the worker tree after checkout and **not** committed. |
 
 Every base commit has the same `nightrunner.toml`:

@@ -95,7 +95,11 @@ func cmdVerify(args []string) int {
 			return exitError
 		}
 	}
-	if *attempt < 0 {
+	// 0 is the "not given" default, so an explicit --attempt 0 is checked
+	// by whether the flag was set.
+	attemptSet := false
+	fs.Visit(func(f *flag.Flag) { attemptSet = attemptSet || f.Name == "attempt" })
+	if *attempt < 0 || (attemptSet && *attempt == 0) {
 		fmt.Fprintln(os.Stderr, "nr verify: --attempt must be positive")
 		return exitError
 	}
