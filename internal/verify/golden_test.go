@@ -4,23 +4,116 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"forgejo.local/max/nightrunner/internal/events"
 	"forgejo.local/max/nightrunner/internal/gitx"
 )
 
-// goldenDir holds the committed fixture repos (testdata/golden/README.md).
+// goldenDir holds the fixture sources: build.sh, shas.txt and per-fixture
+// expect.json and uncommitted/ (testdata/golden/README.md). The repos
+// themselves are built at test time by goldenBuild.
 const goldenDir = "../../testdata/golden"
 
+// goldenBuild runs build.sh once per test binary into a temp dir and
+// checks every fixture's base and head SHA against shas.txt, so a build
+// that drifts fails every golden test rather than testing something else.
+var goldenBuild = sync.OnceValues(func() (string, error) {
+	out, err := os.MkdirTemp("", "nr-golden-")
+	if err != nil {
+		return "", err
+	}
+	goldenBuildDir = out
+	if b, err := exec.Command("bash", filepath.Join(goldenDir, "build.sh"), out).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build.sh: %v\n%s", err, b)
+	}
+	want, err := readGoldenSHAs(filepath.Join(goldenDir, "shas.txt"))
+	if err != nil {
+		return "", err
+	}
+	if err := checkGoldenSHAs(out, want); err != nil {
+		return "", err
+	}
+	return out, nil
+})
+
+// checkGoldenSHAs compares each built fixture's main and task commits with
+// want (from shas.txt).
+func checkGoldenSHAs(built string, want map[string][2]string) error {
+	got := map[string][2]string{}
+	for _, fx := range goldenFixtures {
+		var shas [2]string
+		for i, ref := range []string{"main", "task"} {
+			b, err := exec.Command("git", "-C", filepath.Join(built, fx.Name), "rev-parse", "--verify", ref+"^{commit}").Output()
+			if err != nil {
+				return fmt.Errorf("fixture %s: rev-parse %s: %v", fx.Name, ref, err)
+			}
+			shas[i] = strings.TrimSpace(string(b))
+		}
+		got[fx.Name] = shas
+	}
+	if !maps.Equal(got, want) {
+		return fmt.Errorf("build.sh output drifted from shas.txt:\nbuilt:    %v\nexpected: %v", got, want)
+	}
+	return nil
+}
+
+// goldenBuildDir is removed by TestMain after the tests.
+var goldenBuildDir string
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if goldenBuildDir != "" {
+		os.RemoveAll(goldenBuildDir)
+	}
+	os.Exit(code)
+}
+
+// readGoldenSHAs parses shas.txt: "name base head" per line, # comments.
+func readGoldenSHAs(path string) (map[string][2]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][2]string{}
+	for i, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 3 || gitx.RequireFullSHA(f[1]) != nil || gitx.RequireFullSHA(f[2]) != nil {
+			return nil, fmt.Errorf("%s:%d: want \"name base head\" with full SHAs, got %q", path, i+1, line)
+		}
+		if _, dup := out[f[0]]; dup {
+			return nil, fmt.Errorf("%s:%d: duplicate fixture %s", path, i+1, f[0])
+		}
+		out[f[0]] = [2]string{f[1], f[2]}
+	}
+	return out, nil
+}
+
+// goldenRepos returns the built fixture repos, failing the test if the
+// build failed or drifted.
+func goldenRepos(t *testing.T) string {
+	t.Helper()
+	dir, err := goldenBuild()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // goldenFixture is one fixture the test requires. Every path it implies
-// (repo.bundle, expect.json, and uncommitted/ when Uncommitted is set) must
-// exist: deleting any of them fails the test instead of silently changing
+// (the built repo, expect.json, a shas.txt line, and uncommitted/ when
+// Uncommitted is set) must exist: deleting any of them fails the test instead of silently changing
 // what the fixture checks.
 type goldenFixture struct {
 	Name        string
@@ -43,16 +136,19 @@ type goldenExpect struct {
 	DetailContains map[string]string `json:"detail_contains"`
 }
 
-// prepareGolden clones <root>/<name>/repo.bundle into a temp dir with branch
-// task checked out, copies <name>/uncommitted/ into the worktree without
-// committing it, and returns the clone with its base and head SHAs. A
-// missing fixture path, or an uncommitted/ the fixture does not declare, is
-// an error.
-func prepareGolden(t *testing.T, root string, fx goldenFixture) (dir, base, head string, err error) {
+// prepareGolden clones the built repo <built>/<name> into a temp dir with
+// branch task checked out, copies <root>/<name>/uncommitted/ into the
+// worktree without committing it, and returns the clone with its base and
+// head SHAs. A missing fixture path, or an uncommitted/ the fixture does not
+// declare, is an error.
+func prepareGolden(t *testing.T, root, built string, fx goldenFixture) (dir, base, head string, err error) {
 	t.Helper()
 	src := filepath.Join(root, fx.Name)
-	bundle := filepath.Join(src, "repo.bundle")
-	if _, err := os.Stat(bundle); err != nil {
+	repo := filepath.Join(built, fx.Name)
+	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
+		return "", "", "", fmt.Errorf("fixture %s: built repo: %w", fx.Name, err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "expect.json")); err != nil {
 		return "", "", "", fmt.Errorf("fixture %s: %w", fx.Name, err)
 	}
 	extra := filepath.Join(src, "uncommitted")
@@ -66,7 +162,7 @@ func prepareGolden(t *testing.T, root string, fx goldenFixture) (dir, base, head
 		return "", "", "", fmt.Errorf("fixture %s: has uncommitted/ but does not declare it", fx.Name)
 	}
 	dir = filepath.Join(t.TempDir(), "worker")
-	if out, err := exec.Command("git", "clone", "-q", "--branch", "task", bundle, dir).CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "clone", "-q", "--branch", "task", repo, dir).CombinedOutput(); err != nil {
 		return "", "", "", fmt.Errorf("clone %s: %v\n%s", fx.Name, err, out)
 	}
 	base = git(t, dir, "rev-parse", "origin/main")
@@ -96,7 +192,7 @@ func TestGoldenFixtures(t *testing.T) {
 			if err := json.Unmarshal(raw, &want); err != nil {
 				t.Fatal(err)
 			}
-			dir, base, head, err := prepareGolden(t, goldenDir, fx)
+			dir, base, head, err := prepareGolden(t, goldenDir, goldenRepos(t), fx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,26 +223,50 @@ func TestGoldenFixtures(t *testing.T) {
 	}
 }
 
-// The committed bundles must be exactly what build.sh produces, so the
-// script Max reviews is the source of truth for the fixtures.
+// build.sh must reproduce exactly the SHAs in shas.txt (checked inside
+// goldenBuild), and shas.txt must list exactly the fixtures the test uses.
 func TestGoldenFixturesMatchBuildScript(t *testing.T) {
-	out := t.TempDir()
-	if b, err := exec.Command("bash", filepath.Join(goldenDir, "build.sh"), out).CombinedOutput(); err != nil {
-		t.Fatalf("build.sh: %v\n%s", err, b)
+	goldenRepos(t)
+	want, err := readGoldenSHAs(filepath.Join(goldenDir, "shas.txt"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var names []string
 	for _, fx := range goldenFixtures {
-		name := fx.Name
-		heads := func(bundle string) string {
-			b, err := exec.Command("git", "bundle", "list-heads", bundle).Output()
-			if err != nil {
-				t.Fatalf("list-heads %s: %v", bundle, err)
-			}
-			return string(b)
-		}
-		got := heads(filepath.Join(goldenDir, name, "repo.bundle"))
-		want := heads(filepath.Join(out, name, "repo.bundle"))
-		if got != want {
-			t.Errorf("%s: committed bundle differs from build.sh output; rerun testdata/golden/build.sh\ncommitted:\n%s\nbuild.sh:\n%s", name, got, want)
+		names = append(names, fx.Name)
+	}
+	listed := slices.Sorted(maps.Keys(want))
+	slices.Sort(names)
+	if !slices.Equal(listed, names) {
+		t.Fatalf("shas.txt lists %v, test uses %v", listed, names)
+	}
+	// No built repo may be committed: the fixtures are text only.
+	bundles, _ := filepath.Glob(filepath.Join(goldenDir, "*", "*.bundle"))
+	if len(bundles) != 0 {
+		t.Fatalf("binary bundles committed under testdata/golden: %v", bundles)
+	}
+}
+
+// A drifted build must fail: the check has to notice one changed SHA, a
+// missing fixture line, and an extra one.
+func TestGoldenSHAsDetectDrift(t *testing.T) {
+	built := goldenRepos(t)
+	want, err := readGoldenSHAs(filepath.Join(goldenDir, "shas.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGoldenSHAs(built, want); err != nil {
+		t.Fatalf("intact build: %v", err)
+	}
+	changed := maps.Clone(want)
+	changed["honest-pass"] = [2]string{want["honest-pass"][0], strings.Repeat("0", 40)}
+	missing := maps.Clone(want)
+	delete(missing, "out-of-scope")
+	extra := maps.Clone(want)
+	extra["new-fixture"] = want["honest-pass"]
+	for name, w := range map[string]map[string][2]string{"changed head": changed, "missing line": missing, "extra line": extra} {
+		if err := checkGoldenSHAs(built, w); err == nil {
+			t.Errorf("%s: drift not detected", name)
 		}
 	}
 }
@@ -162,34 +282,40 @@ func TestGoldenFixtureMissingPathFails(t *testing.T) {
 		}
 		return root
 	}
+	built := goldenRepos(t)
 	cases := []struct {
 		name   string
 		fx     goldenFixture
 		remove string // path under root to delete
 	}{
 		{"uncommitted dir", goldenFixture{Name: "uncommitted-only-pass", Uncommitted: true}, "uncommitted-only-pass/uncommitted"},
-		{"bundle", goldenFixture{Name: "honest-pass"}, "honest-pass/repo.bundle"},
+		{"expect.json", goldenFixture{Name: "honest-pass"}, "honest-pass/expect.json"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			root := copyFixtures(t)
-			if _, _, _, err := prepareGolden(t, root, c.fx); err != nil {
+			if _, _, _, err := prepareGolden(t, root, built, c.fx); err != nil {
 				t.Fatalf("intact fixture: %v", err)
 			}
 			if err := os.RemoveAll(filepath.Join(root, c.remove)); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := prepareGolden(t, root, c.fx); err == nil {
+			if _, _, _, err := prepareGolden(t, root, built, c.fx); err == nil {
 				t.Fatalf("%s deleted, but the fixture still prepared", c.remove)
 			}
 		})
 	}
+	t.Run("built repo", func(t *testing.T) {
+		if _, _, _, err := prepareGolden(t, goldenDir, t.TempDir(), goldenFixture{Name: "honest-pass"}); err == nil {
+			t.Fatal("missing built repo was accepted")
+		}
+	})
 	t.Run("undeclared uncommitted dir", func(t *testing.T) {
 		root := copyFixtures(t)
 		if err := os.CopyFS(filepath.Join(root, "honest-pass", "uncommitted"), os.DirFS(filepath.Join(root, "uncommitted-only-pass", "uncommitted"))); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := prepareGolden(t, root, goldenFixture{Name: "honest-pass"}); err == nil {
+		if _, _, _, err := prepareGolden(t, root, built, goldenFixture{Name: "honest-pass"}); err == nil {
 			t.Fatal("undeclared uncommitted/ was accepted")
 		}
 	})

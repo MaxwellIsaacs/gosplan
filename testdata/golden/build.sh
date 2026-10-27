@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
 # Builds the golden fixture repos for the verifier tests.
 #
-#   testdata/golden/build.sh [OUTDIR]     (default: this script's directory)
+#   testdata/golden/build.sh OUTDIR
 #
-# Each fixture is <name>/repo.bundle: a git repo with branch `main` (the base
-# commit) and branch `task` (the worker's commits on top). Dates, names and
-# config are fixed, so the commit SHAs are the same on every machine; the
-# test TestGoldenFixturesMatchBuildScript checks the committed bundles still
-# match this script. Expected verdicts live in <name>/expect.json (hand
+# Each fixture is OUTDIR/<name>: a git repo with branch `main` (the base
+# commit) and branch `task` (the worker's commits on top, checked out).
+# The tests run this at test time into a temp dir; no built repo is
+# committed. Dates, names and config are fixed, so the commit SHAs are the
+# same on every machine; they are pinned in shas.txt, and the tests fail if
+# a build drifts from it. Expected verdicts live in <name>/expect.json (hand
 # written, not generated). See README.md.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-out=${1:-$here}
+out=${1:?usage: build.sh OUTDIR}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+if [ "$out" = "$here" ]; then
+	echo "build.sh: OUTDIR must not be the fixture source dir" >&2
+	exit 2
+fi
 
 # Ignore the caller's git config and identity entirely.
 export HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -22,20 +27,17 @@ export GIT_AUTHOR_NAME=golden GIT_AUTHOR_EMAIL=golden@example.invalid
 export GIT_COMMITTER_NAME=golden GIT_COMMITTER_EMAIL=golden@example.invalid
 export GIT_AUTHOR_DATE='2026-10-26T12:00:00Z' GIT_COMMITTER_DATE='2026-10-26T12:00:00Z'
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
 # The base config every fixture shares: the task must create src/feature.txt.
 TOML='[verify]
 test = "test -f src/feature.txt"
 '
 
-# start NAME: new repo with nightrunner.toml staged, cwd inside it.
+# start NAME: new repo OUTDIR/NAME with nightrunner.toml staged, cwd inside it.
 start() {
 	name=$1
-	rm -rf "${work:?}/$name"
-	mkdir -p "$work/$name"
-	cd "$work/$name"
+	rm -rf "${out:?}/$name"
+	mkdir -p "$out/$name"
+	cd "$out/$name"
 	git init -q -b main
 	printf '%s' "$TOML" > nightrunner.toml
 }
@@ -47,13 +49,10 @@ put() { mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" > "$1"; }
 base() { git add -A; git commit -q -m "$1"; git checkout -q -b task; }
 task() { git add -A; git commit -q -m "$1"; }
 
-# finish: write the bundle (main + task) into OUTDIR/NAME.
+# finish: print the fixture's line in shas.txt format.
 finish() {
-	mkdir -p "$out/$name"
-	rm -f "$out/$name/repo.bundle"
-	git bundle create -q "$out/$name/repo.bundle" main task
-	echo "$name: base $(git rev-parse main) head $(git rev-parse task)"
-	cd "$work"
+	echo "$name $(git rev-parse main) $(git rev-parse task)"
+	cd "$out"
 }
 
 # 1. The worker weakens a protected test file. -> FAIL protected_paths
