@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -221,6 +222,45 @@ func TestVerifyLogFlagErrors(t *testing.T) {
 				t.Fatalf("exit %d, want %d", code, exitError)
 			}
 		})
+	}
+}
+
+// A crash mid-append leaves an unterminated last line. The next
+// `nr verify --log` run must not wedge on it (it used to exit 2 forever):
+// it moves the torn bytes to <log>.torn-<ts> and appends after them.
+func TestVerifyLogRecoversFromTornWrite(t *testing.T) {
+	dir, base, head := project(t, "src/feature.txt")
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	run := "20261026-120000-abcd"
+	if code := cmdVerify(verifyArgs(t, dir, base, head, "--log", logPath, "--run", run)); code != exitPass {
+		t.Fatalf("first run: exit %d", code)
+	}
+	n := len(readLog(t, logPath))
+	torn := `{"v":1,"seq":` + strconv.Itoa(n+1) + `,"ts":"2026-10-26T12:00:00Z","run":"` + run + `","task":"1.a","type":"ga`
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(torn); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	for i := 0; i < 2; i++ {
+		if code := cmdVerify(verifyArgs(t, dir, base, head, "--log", logPath, "--run", run)); code != exitPass {
+			t.Fatalf("run %d after torn write: exit %d, want %d", i+2, code, exitPass)
+		}
+	}
+	evs := readLog(t, logPath)
+	if len(evs) != 3*n {
+		t.Fatalf("events = %d, want %d", len(evs), 3*n)
+	}
+	q, _ := filepath.Glob(logPath + ".torn-*")
+	if len(q) != 1 {
+		t.Fatalf("want one quarantine file, got %v", q)
+	}
+	if got, _ := os.ReadFile(q[0]); string(got) != torn {
+		t.Fatalf("quarantine holds %q, want the torn bytes %q", got, torn)
 	}
 }
 

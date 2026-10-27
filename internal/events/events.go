@@ -7,6 +7,7 @@ package events
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,12 +61,24 @@ type Log struct {
 	now func() time.Time
 }
 
+// warnOut receives warnings about repairs to the log (tests swap it).
+var warnOut io.Writer = os.Stderr
+
 // Open opens (or creates) the log at path for appending. It scans the
 // existing file to recover the next seq, and refuses a file whose seq
-// numbers are already broken.
+// numbers are already broken. An unterminated last line (a write torn by a
+// crash) is moved aside first, see quarantineTornTail.
 func Open(path, run string) (*Log, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
+		return nil, err
+	}
+	if err := quarantineTornTail(f, path); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		f.Close()
 		return nil, err
 	}
 	evs, err := readAll(f)
@@ -114,6 +127,99 @@ func (l *Log) Append(task string, t Type, data any) (Event, error) {
 	}
 	l.seq = ev.Seq
 	return ev, nil
+}
+
+// quarantineTornTail repairs a log whose last line has no trailing newline.
+// Append writes each event as one line ending in '\n', so such a tail can
+// only be a write cut short by a crash; it never holds a whole event. The
+// tail bytes are copied to <path>.torn-<unix-ts> (kept for forensics, never
+// overwritten), the log is truncated to its last newline, and a warning goes
+// to stderr. Lines that end in '\n' are not touched: a complete but invalid
+// line still makes Open fail.
+func quarantineTornTail(f *os.File, path string) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	size := fi.Size()
+	if size == 0 {
+		return nil
+	}
+	keep, err := lastNewlineEnd(f, size)
+	if err != nil {
+		return err
+	}
+	if keep == size {
+		return nil
+	}
+	tail := make([]byte, size-keep)
+	if _, err := f.ReadAt(tail, keep); err != nil {
+		return fmt.Errorf("events: read torn tail: %w", err)
+	}
+	qpath, err := writeQuarantine(path, tail)
+	if err != nil {
+		return fmt.Errorf("events: quarantine torn tail: %w", err)
+	}
+	if err := f.Truncate(keep); err != nil {
+		return fmt.Errorf("events: truncate torn tail: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	fmt.Fprintf(warnOut, "events: warning: %s ended in an unterminated line (%d bytes); moved it to %s and truncated the log to its last newline\n",
+		path, len(tail), qpath)
+	return nil
+}
+
+// lastNewlineEnd returns the offset just past the last '\n' in the first
+// size bytes of f, or 0 if there is none. It reads backwards in chunks, so
+// a healthy log costs one small read.
+func lastNewlineEnd(f *os.File, size int64) (int64, error) {
+	const chunk = 64 * 1024
+	buf := make([]byte, chunk)
+	for end := size; end > 0; {
+		start := end - chunk
+		if start < 0 {
+			start = 0
+		}
+		b := buf[:end-start]
+		if _, err := f.ReadAt(b, start); err != nil {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(b, '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
+}
+
+// writeQuarantine writes tail to a new <path>.torn-<unix-ts> file (with a
+// -N suffix if that name is taken) and fsyncs it. It returns the file name.
+func writeQuarantine(path string, tail []byte) (string, error) {
+	base := fmt.Sprintf("%s.torn-%d", path, time.Now().Unix())
+	for n := 0; ; n++ {
+		name := base
+		if n > 0 {
+			name = fmt.Sprintf("%s-%d", base, n)
+		}
+		q, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, os.ErrExist) && n < 100 {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := q.Write(tail); err != nil {
+			q.Close()
+			return "", err
+		}
+		if err := q.Sync(); err != nil {
+			q.Close()
+			return "", err
+		}
+		return name, q.Close()
+	}
 }
 
 // ReadFile returns every event in path, validated.

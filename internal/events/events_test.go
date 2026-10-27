@@ -148,3 +148,116 @@ func TestValidateRejectsPassWithFailedGates(t *testing.T) {
 		t.Fatalf("want pass-with-failed-gates error, got %v", err)
 	}
 }
+
+// quietWarnings captures repair warnings for the test's duration.
+func quietWarnings(t *testing.T) *strings.Builder {
+	t.Helper()
+	var sb strings.Builder
+	old := warnOut
+	warnOut = &sb
+	t.Cleanup(func() { warnOut = old })
+	return &sb
+}
+
+func tornFiles(t *testing.T, path string) []string {
+	t.Helper()
+	m, err := filepath.Glob(path + ".torn-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// A write cut short by a crash leaves an unterminated last line. Open moves
+// it aside, truncates to the last newline, and the log carries on.
+func TestOpenQuarantinesTornTail(t *testing.T) {
+	warn := quietWarnings(t)
+	l, path := openTemp(t)
+	state(t, l, "1.a", "", "running")
+	state(t, l, "1.a", "running", "verifying")
+	l.Close()
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	torn := `{"v":1,"seq":3,"ts":"2026-10-26T12:00:03Z","run":"run-1","ty`
+	if err := os.WriteFile(path, append(append([]byte{}, good...), torn...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	l2, err := Open(path, "run-1")
+	if err != nil {
+		t.Fatalf("Open after torn write: %v", err)
+	}
+	defer l2.Close()
+	if got, _ := os.ReadFile(path); string(got) != string(good) {
+		t.Fatalf("log not truncated to last newline:\n%s", got)
+	}
+	q := tornFiles(t, path)
+	if len(q) != 1 {
+		t.Fatalf("want one quarantine file, got %v", q)
+	}
+	if got, _ := os.ReadFile(q[0]); string(got) != torn {
+		t.Fatalf("quarantine holds %q, want %q", got, torn)
+	}
+	if !strings.Contains(warn.String(), q[0]) {
+		t.Fatalf("warning does not name the quarantine file: %q", warn.String())
+	}
+	ev, err := l2.Append("1.a", TaskState, TaskStateData{From: "verifying", To: "passed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Seq != 3 {
+		t.Fatalf("seq after repair = %d, want 3", ev.Seq)
+	}
+	if _, err := ReadFile(path); err != nil {
+		t.Fatalf("repaired log does not validate: %v", err)
+	}
+}
+
+// A file with no newline at all is one torn line: it is quarantined whole.
+// A second torn write gets its own quarantine file; neither is overwritten.
+func TestOpenQuarantinesWholeTornFileTwice(t *testing.T) {
+	quietWarnings(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	for i, torn := range []string{`{"v":1,"se`, `{"v":1,"seq":1,"ts"`} {
+		if err := os.WriteFile(path, []byte(torn), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		l, err := Open(path, "r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+		if fi, _ := os.Stat(path); fi.Size() != 0 {
+			t.Fatalf("round %d: log size %d, want 0", i, fi.Size())
+		}
+		if q := tornFiles(t, path); len(q) != i+1 {
+			t.Fatalf("round %d: quarantine files %v", i, q)
+		}
+	}
+	var got []string
+	for _, q := range tornFiles(t, path) {
+		b, _ := os.ReadFile(q)
+		got = append(got, string(b))
+	}
+	if j := strings.Join(got, "|"); !strings.Contains(j, `{"v":1,"se`) || !strings.Contains(j, `{"v":1,"seq":1,"ts"`) {
+		t.Fatalf("quarantine contents = %v", got)
+	}
+}
+
+// Only an unterminated tail is repaired. A complete line that is not valid
+// JSON is corruption, not a torn write, and Open still refuses it.
+func TestOpenRefusesCompleteBadLine(t *testing.T) {
+	quietWarnings(t)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(path, []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path, "r"); err == nil {
+		t.Fatal("expected Open to refuse a complete invalid line")
+	}
+	if q := tornFiles(t, path); len(q) != 0 {
+		t.Fatalf("complete line was quarantined: %v", q)
+	}
+}
