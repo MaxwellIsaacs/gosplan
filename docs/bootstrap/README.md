@@ -30,7 +30,9 @@ cannot give a verdict. Shadow mode runs both and records disagreements, so
    - `2.a`: implement `lib/nr_verify.sh` (invoke `nr` under `flock` and
      `timeout`, exit-code mapping, JSON to report lines, task sidecar).
    - `2.b`: orchestrator-owned base record
-     `<project>/.nightrunner/bases/<task>` in `lib/git_manager.sh`.
+     `$HOME/.nightrunner/bases/<project-slug>/<task>` (outside every project
+     and worktree) plus anchor ref `refs/nightrunner/bases/<task>`, in
+     `lib/git_manager.sh`.
 3. **Wiring**
    - `3.a`: engine dispatch in `verify_task` (`lib/verifier.sh`): bash
      unchanged, `nr` with bash fallback, `shadow` with TSV.
@@ -92,8 +94,14 @@ Max decides when. This operation is **not** launched by the job that wrote it.
 ## System invariants
 
 - The worker's worktree and `.git` are untrusted. Nothing given to `nr`
-  (base, scope, flags, config) comes from a file the worker can write; base
-  comes only from `<project>/.nightrunner/bases/<task>`.
+  (base, scope, flags, config) comes from a file the worker can write. The
+  base comes only from `$HOME/.nightrunner/bases/<project-slug>/<task>`, an
+  orchestrator state dir outside every project tree. The orchestrator writes
+  it before launching the worker and is its only reader. A recorded base is
+  accepted only if it is an ancestor of `refs/nightrunner/bases/<task>`, the
+  ref the orchestrator saved at the same moment. If the worker is not
+  confined to its worktree (same OS user), it could forge both; that residual
+  risk ends only with a separate user or sandbox (D7).
 - `VERIFY_ENGINE` unset or `bash` → byte-for-byte today's behaviour,
   including `VERIFICATION.md`.
 - An `nr` "could not verify" (exit 2, timeout, missing binary, bad JSON) is

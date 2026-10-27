@@ -96,17 +96,48 @@ error and behaves as `bash`.
 
 The existing `<wt>/.nightrunner-base` marker lives in the worktree, which the
 worker can write. `nr` must get its base from somewhere the worker does not
-control. New record: `<project>/.nightrunner/bases/<task_id>` containing the
-40-char SHA.
+control. Anything under `<project>/` is out: the worktrees live at
+`<project>/.worktrees/<task>`, and the worker runs as the same user, so a
+record next to them is in its reach.
 
-- Written by `git_create_worktree` and `git_create_worktree_with_merge`
-  right after the worktree is created (HEAD before the agent starts).
-  A cold create always overwrites it.
+New record, in the orchestrator's state dir, outside every project and
+worktree:
+
+```
+$HOME/.nightrunner/bases/<project-slug>/<task_id>     # one line: 40-char SHA
+```
+
+`<project-slug>` is `<basename>-<h12>`: the basename of the project's
+absolute physical path (`cd -P`) and the first 12 hex chars of the sha256 of
+that path, so two projects with the same name never share records.
+`nr_base_record_path PROJECT_DIR TASK_ID` prints this path; nothing else
+builds it.
+
+Alongside the record, the orchestrator saves an anchor ref in the project
+repo, `refs/nightrunner/bases/<task_id>`, pointing at the same commit. It
+keeps the base reachable (no `gc` can prune it) and gives the reader a
+second, independent fact to check.
+
+- Written only by the orchestrator, by `git_create_worktree` and
+  `git_create_worktree_with_merge` right after the worktree is created and
+  any merges are done, which is **before the worker is launched** (HEAD before
+  the agent starts). A cold create always overwrites both.
 - Not written by the warm-resume path (it keeps the record from the original
   cold create) and not deleted by `git_remove_worktree`.
-- Read by `nr_task_recorded_base PROJECT_DIR TASK_ID`: prints the SHA and
-  returns 0 if the file holds a full SHA that names a commit in the project
-  repo; otherwise prints nothing and returns 1. It never reads the worktree.
+- Read only by the orchestrator, by `nr_task_recorded_base PROJECT_DIR
+  TASK_ID`: prints the SHA and returns 0 only if the record holds a full SHA
+  that names a commit in the project repo **and** that SHA is an ancestor of
+  (or equal to) the anchor ref saved before launch
+  (`git merge-base --is-ancestor <sha> refs/nightrunner/bases/<task>`).
+  Otherwise prints nothing and returns 1. It never reads the worktree or
+  anything else under `<project>/`.
+
+Threat model, stated plainly: the worker runs as the same OS user, so if the
+harness does not confine it to its worktree it could still write
+`$HOME/.nightrunner` and move the anchor ref. The two checks must then both
+be forged to the same commit; a mismatch fails closed (no base → `nr` mode
+blocks, see section 4). Full protection needs a separate user or sandbox
+(D7), the same condition as `--cache`.
 
 ### 3. `lib/nr_verify.sh` (new)
 
@@ -206,7 +237,10 @@ are unchanged, so `_orchestrator_handle_verification` needs no change.
 
 - The worker's worktree and `.git` are untrusted. Nothing `nr` is given
   (base, scope, flags, config) may come from a file the worker can write.
-  Head is the one exception: it is the worker's output by definition.
+  Head is the one exception: it is the worker's output by definition. The
+  base comes only from `$HOME/.nightrunner/bases/<project-slug>/<task>`,
+  written by the orchestrator before launch, read only by the orchestrator,
+  and accepted only if it is an ancestor of `refs/nightrunner/bases/<task>`.
 - `VERIFY_ENGINE` unset or `bash` → byte-for-byte today's behaviour.
 - An `nr` "could not verify" is never a PASS. In `nr` mode it falls back to
   the full bash gates; in shadow mode it only records `error`.
