@@ -76,8 +76,10 @@ nr verify --project DIR --task ID --base SHA --head SHA
   `commands` may be `null` when no command ran. `result` is `pass` only if no
   gate failed; then `failed_gates` is empty.
 - `--log FILE` appends JSONL events (`launch` if `--task-base`/`--attempt`
-  given, one `gate` per gate, one `verdict`). The log is **not safe for
-  concurrent writers**: callers must serialise appends (we use `flock`).
+  given, one `gate` per gate, one `verdict`). Each append holds an exclusive
+  `flock` on FILE and takes its seq from the file's last line, so other
+  writers that use the same lock keep seq contiguous. We still wrap each
+  whole `nr` run in our own `flock` so one run's events stay together.
 - `--logs DIR` keeps each command's output as `DIR/<task>.<cmd>.log`.
 
 ## Design

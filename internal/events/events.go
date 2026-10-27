@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syscall"
 	"time"
 )
 
@@ -52,13 +53,32 @@ type Event struct {
 // ErrSeqGap is returned when a file's seq numbers are not 1..n in order.
 var ErrSeqGap = errors.New("events: non-monotonic seq")
 
-// Log appends events to one file. It is not safe for concurrent writers;
-// the orchestrator owns the single Log for a run.
+// Log appends events to one file. Several Log values, in one process or
+// several (the orchestrator and `nr verify --log`), may append to the same
+// file: each Append holds an exclusive flock on the file and takes its seq
+// from the file's last line, not from memory. A single Log value is not
+// safe for concurrent use by several goroutines.
 type Log struct {
-	f   *os.File
-	seq int64
-	run string
-	now func() time.Time
+	f    *os.File
+	path string
+	run  string
+	now  func() time.Time
+}
+
+// lock takes an exclusive flock on f and returns the unlock func. flock
+// locks belong to the open file description, so two Log values on one
+// path exclude each other even inside one process.
+func lock(f *os.File) (func(), error) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EINTR) {
+			return nil, fmt.Errorf("events: flock: %w", err)
+		}
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }, nil
 }
 
 // warnOut receives warnings about repairs to the log (tests swap it).
@@ -66,13 +86,20 @@ var warnOut io.Writer = os.Stderr
 
 // Open opens (or creates) the log at path for appending. It scans the
 // existing file to recover the next seq, and refuses a file whose seq
-// numbers are already broken. An unterminated last line (a write torn by a
-// crash) is moved aside first, see quarantineTornTail.
+// numbers are already broken (Append takes the next seq from the file). An unterminated last line (a write torn by a
+// crash) is moved aside first, see quarantineTornTail. The scan runs under
+// the same flock as Append.
 func Open(path, run string) (*Log, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lock(f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	defer unlock()
 	if err := quarantineTornTail(f, path); err != nil {
 		f.Close()
 		return nil, err
@@ -90,18 +117,17 @@ func Open(path, run string) (*Log, error) {
 		f.Close()
 		return nil, err
 	}
-	var last int64
-	if n := len(evs); n > 0 {
-		last = evs[n-1].Seq
-	}
-	return &Log{f: f, seq: last, run: run, now: time.Now}, nil
+	return &Log{f: f, path: path, run: run, now: time.Now}, nil
 }
 
 // Close closes the underlying file.
 func (l *Log) Close() error { return l.f.Close() }
 
 // Append writes one event and fsyncs it before returning, so a crash
-// after Append returns cannot lose the event.
+// after Append returns cannot lose the event. Under an exclusive flock it
+// repairs a torn tail left by a crashed writer, re-reads the last seq from
+// the file, then writes and fsyncs, so writers sharing the file keep seq
+// contiguous.
 func (l *Log) Append(task string, t Type, data any) (Event, error) {
 	if !knownTypes[t] {
 		return Event{}, fmt.Errorf("events: unknown type %q", t)
@@ -110,8 +136,20 @@ func (l *Log) Append(task string, t Type, data any) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
+	unlock, err := lock(l.f)
+	if err != nil {
+		return Event{}, err
+	}
+	defer unlock()
+	if err := quarantineTornTail(l.f, l.path); err != nil {
+		return Event{}, err
+	}
+	last, err := lastSeq(l.f)
+	if err != nil {
+		return Event{}, err
+	}
 	ev := Event{
-		V: SchemaVersion, Seq: l.seq + 1, TS: l.now().UTC(),
+		V: SchemaVersion, Seq: last + 1, TS: l.now().UTC(),
 		Run: l.run, Task: task, Type: t, Data: raw,
 	}
 	line, err := json.Marshal(ev)
@@ -125,7 +163,6 @@ func (l *Log) Append(task string, t Type, data any) (Event, error) {
 	if err := l.f.Sync(); err != nil {
 		return Event{}, err
 	}
-	l.seq = ev.Seq
 	return ev, nil
 }
 
@@ -169,6 +206,38 @@ func quarantineTornTail(f *os.File, path string) error {
 	fmt.Fprintf(warnOut, "events: warning: %s ended in an unterminated line (%d bytes); moved it to %s and truncated the log to its last newline\n",
 		path, len(tail), qpath)
 	return nil
+}
+
+// lastSeq returns the seq of the last non-empty line of f, or 0 for an
+// empty log. f must end in '\n' (quarantineTornTail ran first).
+func lastSeq(f *os.File) (int64, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	for end := fi.Size(); end > 0; {
+		// end-1 is the '\n' closing the line; find where the line starts.
+		start, err := lastNewlineEnd(f, end-1)
+		if err != nil {
+			return 0, err
+		}
+		line := make([]byte, end-1-start)
+		if _, err := f.ReadAt(line, start); err != nil {
+			return 0, err
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			end = start
+			continue
+		}
+		var ev struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return 0, fmt.Errorf("events: last line: %w", err)
+		}
+		return ev.Seq, nil
+	}
+	return 0, nil
 }
 
 // lastNewlineEnd returns the offset just past the last '\n' in the first

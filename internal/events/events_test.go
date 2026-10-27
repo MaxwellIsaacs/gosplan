@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -259,5 +260,98 @@ func TestOpenRefusesCompleteBadLine(t *testing.T) {
 	}
 	if q := tornFiles(t, path); len(q) != 0 {
 		t.Fatalf("complete line was quarantined: %v", q)
+	}
+}
+
+// Two Log values on one file (an orchestrator and `nr verify --log`) used
+// to keep seq in memory and write duplicates. Interleaved and concurrent
+// appends must leave a file that validates with seq 1..n.
+func TestTwoWritersKeepSeqContiguous(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	a, err := Open(path, "run-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Open(path, "run-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	// Strict interleave: each writer appends after the other has.
+	var want int64
+	for i := 0; i < 10; i++ {
+		l := a
+		if i%2 == 1 {
+			l = b
+		}
+		ev, err := l.Append("1.a", Gate, GateData{Name: "scope", Status: GatePass})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want++
+		if ev.Seq != want {
+			t.Fatalf("append %d got seq %d, want %d", i, ev.Seq, want)
+		}
+	}
+
+	// Concurrent: both writers race from their own goroutine.
+	const per = 50
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, l := range []*Log{a, b} {
+		wg.Add(1)
+		go func(l *Log) {
+			defer wg.Done()
+			for i := 0; i < per; i++ {
+				if _, err := l.Append("1.a", Gate, GateData{Name: "scope", Status: GatePass}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(l)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	evs, err := ReadFile(path)
+	if err != nil {
+		t.Fatalf("log does not validate: %v", err)
+	}
+	if len(evs) != 10+2*per {
+		t.Fatalf("events = %d, want %d", len(evs), 10+2*per)
+	}
+}
+
+// A writer that crashed mid-append leaves a torn tail; the other writer's
+// next Append quarantines it rather than writing after the torn bytes.
+func TestAppendRepairsTornTailFromOtherWriter(t *testing.T) {
+	quietWarnings(t)
+	l, path := openTemp(t)
+	state(t, l, "1.a", "", "running")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"v":1,"seq":2,"ts"`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	ev, err := l.Append("1.a", TaskState, TaskStateData{From: "running", To: "passed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Seq != 2 {
+		t.Fatalf("seq = %d, want 2", ev.Seq)
+	}
+	if _, err := ReadFile(path); err != nil {
+		t.Fatalf("log does not validate: %v", err)
+	}
+	if q := tornFiles(t, path); len(q) != 1 {
+		t.Fatalf("want one quarantine file, got %v", q)
 	}
 }
