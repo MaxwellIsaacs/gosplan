@@ -75,6 +75,13 @@ func runCommand(ctx context.Context, dir string, env []string, shell string, tim
 		res.ExitCode = -1
 	}
 	// Reap anything the shell left behind in its group.
+	//
+	// Known limit (not fixed in M1): the shell has been reaped by now, so if
+	// every member of the group has also exited, the pgid number is free and
+	// the kernel could in theory hand it to an unrelated new process group
+	// before this call, which would then be killed. The window is tiny
+	// (microseconds, and PIDs are allocated sequentially). A pidfd or a cgroup
+	// per command (D7, systemd-run scope) would close it.
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	res.Duration = time.Since(start)
 	return res

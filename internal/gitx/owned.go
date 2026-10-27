@@ -41,9 +41,14 @@ func NewOwned(dir string) (Owned, error) {
 	return Owned{Repo{Dir: dir}}, nil
 }
 
-// transferEnv overrides the source repo's config for the transfer. Environment
-// config outranks repo config, so a worker's uploadpack.packObjectsHook,
-// hooks, or replace behaviour cannot run or rewrite objects during transfer.
+// transferEnv is the environment for the fetch. Its GIT_CONFIG_* overrides
+// apply to the receiving git (this process's fetch) only. For a local fetch,
+// git strips repo-local environment such as GIT_CONFIG_COUNT before it spawns
+// upload-pack, so these overrides do NOT reach the sending side: the worker's
+// repo config still governs upload-pack. They are kept as defence in depth.
+// The security property rests on the receive side instead: re-hashing every
+// object, transfer.fsckObjects, and the ref and history checks in FetchFrom
+// (01-verify-contract.md, Trust model, step 1).
 func transferEnv(home string) []string {
 	return append(env(),
 		"HOME="+home,

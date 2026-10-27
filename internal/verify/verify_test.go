@@ -613,3 +613,78 @@ func TestEmptyCommitIsNotWork(t *testing.T) {
 		t.Fatalf("empty commit must fail committed_work: %+v", g)
 	}
 }
+
+// Bumping CacheVersion must miss every entry written under the old version.
+// This is the documented way to invalidate the cache after a toolchain change.
+func TestCacheVersionBumpMisses(t *testing.T) {
+	cache := t.TempDir()
+	f := newFixture(t, baseToml, map[string]string{"README": "r"})
+	write(t, f.dir, "src/feature.txt", "x")
+	f.commit("feature")
+
+	if v := f.run(nil, cache); v.CacheHit || !v.Passed() {
+		t.Fatalf("first run: want fresh pass, got hit=%v result=%s", v.CacheHit, v.Result)
+	}
+	if v := f.run(nil, cache); !v.CacheHit {
+		t.Fatal("second run: want cache hit before the bump")
+	}
+
+	t.Cleanup(func() { cacheVersion = CacheVersion })
+	cacheVersion = CacheVersion + "-bumped"
+	if v := f.run(nil, cache); v.CacheHit || !v.Passed() {
+		t.Fatalf("after bump: want fresh pass (miss), got hit=%v result=%s", v.CacheHit, v.Result)
+	}
+	if v := f.run(nil, cache); !v.CacheHit {
+		t.Fatal("after bump: the new entry should hit on the next run")
+	}
+}
+
+// Each default locked path is pinned by its own case: changing the file fails
+// locked_paths even when the scope allows it and the project adds its own
+// locked globs. Removing a default from DefaultLocked fails its case, and
+// adding one without a case fails the coverage check.
+func TestEachDefaultLockHolds(t *testing.T) {
+	cases := []struct {
+		glob, path string
+		atBase     bool // file exists at base (modify) or not (add)
+	}{
+		{"nightrunner.toml", "nightrunner.toml", true},
+		{".gitattributes", ".gitattributes", false},
+		{".mcp.json", ".mcp.json", true},
+		{".claude/**", ".claude/settings.json", true},
+		{".claude/**", ".claude/agents/new.md", false},
+		{"CLAUDE.md", "CLAUDE.md", true},
+	}
+	covered := map[string]bool{}
+	for _, c := range cases {
+		covered[c.glob] = true
+	}
+	for _, g := range DefaultLocked {
+		if !covered[g] {
+			t.Errorf("default locked glob %q has no case in this test", g)
+		}
+	}
+
+	toml := baseToml + "[verify.locked]\npaths = [\"go.mod\"]\n"
+	for _, c := range cases {
+		t.Run(c.path, func(t *testing.T) {
+			baseFiles := map[string]string{"README": "r"}
+			if c.atBase && c.path != ConfigPath {
+				baseFiles[c.path] = "original\n"
+			}
+			f := newFixture(t, toml, baseFiles)
+			write(t, f.dir, "src/feature.txt", "x")
+			write(t, f.dir, c.path, "changed by the worker\n")
+			f.commit("feature + " + c.path)
+
+			v := f.run([]string{"src/**", c.path}, "")
+			g := gate(v, GateLockedPaths)
+			if g.Status != events.GateFail || !strings.Contains(g.Detail, c.path) {
+				t.Fatalf("locked_paths: want fail naming %s, got %+v", c.path, g)
+			}
+			if v.Passed() {
+				t.Fatalf("change to %s must not pass", c.path)
+			}
+		})
+	}
+}

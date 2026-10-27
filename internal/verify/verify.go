@@ -32,7 +32,14 @@ import (
 
 // CacheVersion is part of every cache key. Bump it when the export or gate
 // semantics change, so entries made by an older verifier are never reused.
+// The toolchain is not in the key (01-verify-contract.md, Cache): a tree that
+// fails under a changed toolchain can still hit a cached PASS, so bump this
+// when toolchains change too, or disable the cache.
 const CacheVersion = "m1-r3"
+
+// cacheVersion is the version actually hashed. It is a variable only so a
+// test can simulate a CacheVersion bump; production code never changes it.
+var cacheVersion = CacheVersion
 
 // Gate names. cmd:<name> gates are built from Command.Name.
 const (
@@ -436,7 +443,7 @@ func cacheKey(tree string, cmds []Command, protected, locked, scope []string) st
 		Protected []string `json:"protected"`
 		Locked    []string `json:"locked"`
 		Scope     []string `json:"scope"`
-	}{CacheVersion, tree, cs, protected, locked, scope})
+	}{cacheVersion, tree, cs, protected, locked, scope})
 	sum := sha256.Sum256(blob)
 	return hex.EncodeToString(sum[:])
 }
