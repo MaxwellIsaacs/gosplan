@@ -8,9 +8,12 @@ operation from `~/specs/nightrunner-go/m1/01-verify-contract.md` rev 4 and
 
 The bash nightrunner orchestrator learns to verify finished tasks with the Go
 verifier `nr verify`, behind a global flag (`VERIFY_ENGINE=bash|shadow|nr`,
-default `bash`). The bash verifier stays and is the fallback whenever `nr`
-cannot give a verdict. Shadow mode runs both and records disagreements, so
-`nr` can be trialled on real runs before it decides anything.
+default `bash`). The bash verifier stays and decides in `bash` and `shadow`
+mode. Shadow mode runs both and records disagreements, so `nr` can be
+trialled on real runs before it decides anything. In `nr` mode there is **no
+bash fallback**: when `nr` cannot give a verdict (exit 2, timeout, bad JSON)
+the orchestrator retries it a bounded number of times
+(`NR_VERIFY_MAX_TRIES`, default 2) and then marks the task BLOCKED.
 
 ## Execution Graph
 
@@ -35,7 +38,8 @@ cannot give a verdict. Shadow mode runs both and records disagreements, so
      `lib/git_manager.sh`.
 3. **Wiring**
    - `3.a`: engine dispatch in `verify_task` (`lib/verifier.sh`): bash
-     unchanged, `nr` with bash fallback, `shadow` with TSV.
+     unchanged, `nr` with bounded retry then BLOCKED (no bash fallback),
+     `shadow` with TSV.
 4. **Proof and docs**
    - `4.a`: optional end-to-end test with the real binary (`NR_E2E_BIN`),
      `docs/nr-verify.md`.
@@ -82,12 +86,20 @@ Max decides when. This operation is **not** launched by the job that wrote it.
 - **Sidecars.** `prompts/<task>.task.toml` (scope, `allow_new_protected`)
   are inert under today's harness (it reads only `prompts/*.md`). They exist
   so a later shadow run of this operation has real scopes to check.
-- **Fallback vs retry.** The M1 contract says the orchestrator maps `nr` exit
-  2 to *retry*. This phase instead falls back to the bash verifier, as the job
-  brief asked. Revisit when the Go orchestrator owns retries.
+- **Retry, not fallback.** The M1 contract says the orchestrator maps `nr`
+  exit 2 to *retry*. In `nr` mode this phase retries `nr` up to
+  `NR_VERIFY_MAX_TRIES` times inside `verify_task`, then fails the
+  verification with `[FAIL] nr_verify — BLOCKED`; the existing harness
+  retry/escalation then holds the task for the operator. An earlier draft
+  fell back to the bash verifier on exit 2. That let a worker downgrade `nr`
+  mode to bash at will (break HEAD, or kill `nr` from a test command, both as
+  the same user), so `nr` mode was never stronger than bash. The fallback
+  now exists only in `bash` and `shadow` mode, where bash decides anyway.
+  Cost: each BLOCKED verification uses one harness attempt, because
+  `lib/orchestrator.sh` is not changed in this phase.
 - **Known interactions** (spec.md): tracked `CLAUDE.md` overwritten by the
   harness template (fails `locked_paths`); uncommitted `nightrunner.toml`
-  (exit 2, fallback every time); new tests vs protected paths; `.venv`;
+  (exit 2, every task blocks in `nr` mode); new tests vs protected paths; `.venv`;
   warm resume base; harness `.gitignore` edit vs scope. Shadow mode will show
   how often each one hits.
 
@@ -104,8 +116,9 @@ Max decides when. This operation is **not** launched by the job that wrote it.
   risk ends only with a separate user or sandbox (D7).
 - `VERIFY_ENGINE` unset or `bash` → byte-for-byte today's behaviour,
   including `VERIFICATION.md`.
-- An `nr` "could not verify" (exit 2, timeout, missing binary, bad JSON) is
-  never a PASS: `nr` mode falls back to the full bash gates; shadow mode
+- An `nr` "could not verify" (exit 2, timeout, missing binary, bad JSON,
+  missing base record) is never a PASS and never a bash verdict in `nr` mode:
+  bounded retry, then BLOCKED. Shadow mode
   records `error`.
 - `nr` never gets `--cache` (same OS user could write the cache; needs D7).
 - Appends to `<project>/.nightrunner/events.jsonl` are serialised with `flock`.

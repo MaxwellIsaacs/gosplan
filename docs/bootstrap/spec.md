@@ -9,12 +9,15 @@ Phase after M1 of the nightrunner Go rewrite. Source of truth for the Go side:
 The bash orchestrator (`nightrunner/` in the pack-runner repo; `lib/`,
 `bin/`, `templates/`) can verify a finished task with the Go verifier
 `nr verify` instead of, or next to, its own bash verifier. A global flag picks
-the engine. The bash verifier stays and is the fallback whenever `nr` cannot
-give a verdict. Default behaviour (flag unset) is exactly today's.
+the engine. The bash verifier stays; it decides in `bash` and `shadow` mode.
+In `nr` mode it never stands in for `nr`: a "could not verify" is retried a
+bounded number of times and then blocks the task. Default behaviour (flag
+unset) is exactly today's.
 
 Done means: with `VERIFY_ENGINE=bash` nothing changes; with `shadow` both run,
 bash decides, and disagreements are recorded; with `nr` the Go verdict decides,
-and any "could not verify" falls back to bash with a visible warning. Each
+and any "could not verify" is retried (bounded) and then BLOCKED, never
+passed through the bash verifier. Each
 mode is covered by tests that run without network, without Claude and without
 a Go toolchain (a stub `nr`), plus one optional end-to-end test with the real
 binary.
@@ -88,6 +91,8 @@ Global config keys (in `_NIGHTRUNNER_CONFIG`, read via `config_get`):
 | `VERIFY_ENGINE` | `bash` | `NIGHTRUNNER_VERIFY_ENGINE` |
 | `NR_BIN` | `nr` | `NIGHTRUNNER_NR_BIN` |
 | `NR_VERIFY_TIMEOUT_SECONDS` | `7200` | none |
+| `NR_VERIFY_MAX_TRIES` | `2` | none |
+| `NR_VERIFY_RETRY_DELAY_SECONDS` | `30` | none |
 
 `VERIFY_ENGINE` is one of `bash`, `shadow`, `nr`. Any other value logs an
 error and behaves as `bash`.
@@ -177,16 +182,25 @@ Gates 1–3 run first in every mode, unchanged. Then:
   `git -C "$wt_path" rev-parse HEAD` (must be 40 hex), `attempt` =
   `state_get_task_retries + 1`, extra args from
   `nr_verify_sidecar_args "${_NR_SPEC_DIR:-}" TASK` (empty if
-  `_NR_SPEC_DIR` unset). If `nr` is unavailable, the base record is
-  missing, head is invalid, or `nr_verify_invoke` returns 2 → **fallback**:
-  run bash gates 3.5 and 4 as today and add the line
-  `[WARN] nr_verify — could not verify (<reason>); fell back to bash verifier`
-  (WARN lines never count as failures) and `log_warn` the same text.
-  Otherwise add `nr_verify_gate_lines` to the gate results and every
-  `nr_verify_failed_gates` entry to `failed_gates`. The bash
-  `committed_work` and `verify.*` gates do **not** run in this case.
+  `_NR_SPEC_DIR` unset). The bash `committed_work` and `verify.*` gates
+  **never** run in `nr` mode; there is no bash fallback.
+  - `nr_verify_invoke` returns 0 or 1 → add `nr_verify_gate_lines` to the
+    gate results and every `nr_verify_failed_gates` entry to `failed_gates`.
+  - `nr_verify_invoke` returns 2 (nr exit 2, 124 timeout, 127, bad JSON)
+    → **bounded retry**: invoke again, up to `NR_VERIFY_MAX_TRIES`
+    invocations in total, sleeping `NR_VERIFY_RETRY_DELAY_SECONDS` between
+    them. This is the contract's "exit 2 = retry". Each invocation logs its
+    own `launch` event with the same attempt number.
+  - Still 2 after the last try, or a precondition that a retry cannot fix
+    (`nr` unavailable, no trusted base record, invalid head, malformed task
+    sidecar; these are not retried) → **BLOCKED**: add
+    `[FAIL] nr_verify — BLOCKED: could not verify (<reason>) after <n> tries; no bash fallback in nr mode`
+    to the gate results and `nr_verify` to `failed_gates`, and `log_error`
+    the same text. `verify_task` returns 1 and writes
+    `VERIFICATION_FAILED.md`, so the orchestrator's existing retry and
+    escalation path holds the task for the operator. It is never a PASS.
 - **shadow**: run bash gates 3.5 and 4 (they decide the result), then run
-  `nr` exactly as in `nr` mode if it is possible. Append a
+  `nr` once (no retry) with the same inputs as in `nr` mode, if possible. Append a
   `## Shadow: nr verify` section to `VERIFICATION.md` with the nr exit code,
   its result, and its gate lines. Append one TSV row to
   `<project>/.nightrunner/nr-shadow.tsv`:
@@ -195,7 +209,7 @@ Gates 1–3 run first in every mode, unchanged. Then:
   outcome never changes the verdict in shadow mode.
 
 In `shadow` and `nr` mode, `VERIFICATION.md` gains a line
-`## Engine: <nr|nr (fell back to bash)|shadow>` under the `## Result:` line
+`## Engine: <nr|nr (blocked)|shadow>` under the `## Result:` line
 (`bash` mode adds nothing). The rest of the report format, the sentinels
 (`VERIFIED.md`, `VERIFICATION_FAILED.md`) and the `verify_task` return codes
 are unchanged, so `_orchestrator_handle_verification` needs no change.
@@ -217,7 +231,8 @@ are unchanged, so `_orchestrator_handle_verification` needs no change.
    commits with `git add -A`, `nr` fails `locked_paths`. Bash never checked this.
 2. **`nightrunner.toml` not committed.** The bash orchestrator reads the toml
    from the project dir; `nr` reads it from the base commit. An uncommitted
-   toml makes `nr` exit 2 → fallback every time.
+   toml makes `nr` exit 2 → in `nr` mode every task blocks after its retries
+   (shadow mode records `error`). Commit the toml before switching to `nr`.
 3. **New tests.** `tests_present` asks agents to add tests; `nr` fails
    `protected_paths` on any added `tests/**` or `*_test.go` file unless the
    task sidecar sets `allow_new_protected = true`.
@@ -242,8 +257,12 @@ are unchanged, so `_orchestrator_handle_verification` needs no change.
   written by the orchestrator before launch, read only by the orchestrator,
   and accepted only if it is an ancestor of `refs/nightrunner/bases/<task>`.
 - `VERIFY_ENGINE` unset or `bash` → byte-for-byte today's behaviour.
-- An `nr` "could not verify" is never a PASS. In `nr` mode it falls back to
-  the full bash gates; in shadow mode it only records `error`.
+- An `nr` "could not verify" is never a PASS. In `nr` mode it is retried at
+  most `NR_VERIFY_MAX_TRIES` times in total and then BLOCKED; it never falls
+  back to the bash verifier, so a worker cannot downgrade `nr` mode to the
+  bash verdict by making `nr` fail. The
+  bash fallback exists only in `bash` and `shadow` mode, where bash decides
+  anyway; in shadow mode a could-not-verify only records `error`.
 - No `--cache`: `nr` commands run as the same OS user and could write the
   cache dir. Turning the cache on needs a separate user or sandbox (D7).
 - Appends to `events.jsonl` are serialised with `flock`.
