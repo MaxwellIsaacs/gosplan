@@ -61,6 +61,34 @@ Max decides when. This operation is **not** launched by the job that wrote it.
    bin/nightrunner ~/specs/OPERATION_TORCH <pack-runner>/nightrunner
    ```
 
+## Residual risk: this operation verifies itself
+
+The operation runs under today's bash verifier, and its only test command
+is `tests/nr_verify/run.sh`, which task 1.a writes. Bash enforces no locked
+or protected paths. "Later tasks never edit `run.sh`/`lib.sh`" is prose in
+the prompts, not a gate, and the task sidecars stay inert until shadow mode.
+So a worker in 2.a, 3.a or 4.a could weaken the blocking logic and its own
+tests and still go green. The design is kept (there is no stronger verifier
+to run it under yet), and this risk is closed by a person instead.
+
+**Required before merge to master.** Max reads the full diffs (not just the
+stat) of these paths over the whole operation, from the operation's base to
+the head that would be merged:
+
+```
+git diff <operation-base>..<head> -- lib/verifier.sh lib/nr_verify.sh tests/nr_verify/
+```
+
+What to look for: `nr` mode never calls the bash gates (no fallback) and
+never returns 0 without nr exit 0 plus pass JSON; retries are bounded; base
+comes only from `nr_task_recorded_base`; no `--cache`; tests in
+`tests/nr_verify/` assert those things rather than skip or stub them out.
+
+The RESULT of the run (the report that hands this operation back for merge,
+and 4.a's `DONE.md`) must list those three paths under a **Manual review
+required** heading, with `git diff --stat` for each. A RESULT without that
+list is not ready to merge.
+
 ## Notes
 
 - **Location.** The spec-ops-nightrunner skill writes operations to
