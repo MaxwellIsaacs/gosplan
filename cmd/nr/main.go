@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"forgejo.local/max/nightrunner/internal/events"
 	"forgejo.local/max/nightrunner/internal/gitx"
@@ -48,7 +49,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  nr verify --project DIR --task ID --base REF --head REF [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
+  nr verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
+            [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
   nr replay --log FILE --state FILE --check
   nr version`)
 }
@@ -69,6 +71,10 @@ func cmdVerify(args []string) int {
 	logs := fs.String("logs", "", "command log dir (empty discards output)")
 	asJSON := fs.Bool("json", false, "print the verdict as JSON")
 	allowNew := fs.Bool("allow-new-protected", false, "allow the task to add files matching protected globs (set from the task sidecar)")
+	logPath := fs.String("log", "", "append gate, verdict (and launch) events to this events.jsonl (empty: no log)")
+	runID := fs.String("run", "", "run id for the event envelope (default: generated); needs --log")
+	taskBase := fs.String("task-base", "", "base SHA the attempt launched from; writes a launch event; needs --log")
+	attempt := fs.Int("attempt", 0, "attempt number; writes a launch event; needs --log")
 	var scope multiFlag
 	fs.Var(&scope, "scope", "writable path glob for the task (repeatable; omit for unrestricted)")
 	if err := fs.Parse(args); err != nil {
@@ -77,6 +83,42 @@ func cmdVerify(args []string) int {
 	if *task == "" || *base == "" || *head == "" {
 		fmt.Fprintln(os.Stderr, "nr verify: --task, --base and --head are required")
 		return exitError
+	}
+	if *logPath == "" && (*runID != "" || *taskBase != "" || *attempt != 0) {
+		fmt.Fprintln(os.Stderr, "nr verify: --run, --task-base and --attempt need --log")
+		return exitError
+	}
+	wantLaunch := *taskBase != "" || *attempt != 0
+	if *taskBase != "" {
+		if err := gitx.RequireFullSHA(*taskBase); err != nil {
+			fmt.Fprintln(os.Stderr, "nr verify: --task-base:", err)
+			return exitError
+		}
+	}
+	if *attempt < 0 {
+		fmt.Fprintln(os.Stderr, "nr verify: --attempt must be positive")
+		return exitError
+	}
+
+	// Open the log before verifying, so a bad path fails fast (exit 2)
+	// instead of after the commands have run.
+	var elog *events.Log
+	if *logPath != "" {
+		if *runID == "" {
+			*runID = newRunID(time.Now())
+		}
+		var err error
+		if elog, err = events.Open(*logPath, *runID); err != nil {
+			fmt.Fprintln(os.Stderr, "nr verify: open log:", err)
+			return exitError
+		}
+		defer elog.Close()
+		if wantLaunch {
+			if err := appendLaunch(elog, *task, *taskBase, *attempt); err != nil {
+				fmt.Fprintln(os.Stderr, "nr verify: write log:", err)
+				return exitError
+			}
+		}
 	}
 
 	// nil scope (no --scope flag) means unrestricted.
@@ -97,6 +139,14 @@ func cmdVerify(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nr verify: could not verify:", err)
 		return exitError
+	}
+	// A verdict that could not be recorded is not reported: the orchestrator
+	// reads the log, so exit 2 (retry) rather than a pass it cannot see.
+	if elog != nil {
+		if err := appendVerdict(elog, v); err != nil {
+			fmt.Fprintln(os.Stderr, "nr verify: write log:", err)
+			return exitError
+		}
 	}
 
 	if *asJSON {

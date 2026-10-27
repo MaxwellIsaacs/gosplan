@@ -153,8 +153,9 @@ func readAll(r io.Reader) ([]Event, error) {
 }
 
 // Validate checks the envelope and the rules in the schema's Validation
-// section: known version and types, monotonic seq, and that each task's
-// task_state chain is continuous.
+// section: known version and types, monotonic seq, that each task's
+// task_state chain is continuous, and that a passing verdict lists no
+// failed gates.
 func Validate(evs []Event) error {
 	if err := validateSeq(evs); err != nil {
 		return err
@@ -166,6 +167,16 @@ func Validate(evs []Event) error {
 		}
 		if !knownTypes[ev.Type] {
 			return fmt.Errorf("events: seq %d: unknown type %q", ev.Seq, ev.Type)
+		}
+		if ev.Type == Verdict {
+			var d VerdictData
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return fmt.Errorf("events: seq %d: verdict data: %w", ev.Seq, err)
+			}
+			if d.Result == "pass" && len(d.FailedGates) > 0 {
+				return fmt.Errorf("events: seq %d: verdict pass with failed gates %v", ev.Seq, d.FailedGates)
+			}
+			continue
 		}
 		if ev.Type != TaskState {
 			continue

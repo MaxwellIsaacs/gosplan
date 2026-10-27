@@ -138,3 +138,13 @@ func TestReplayMatchesAndDiffs(t *testing.T) {
 		t.Fatalf("want diff naming 9.z, got %q", d)
 	}
 }
+
+func TestValidateRejectsPassWithFailedGates(t *testing.T) {
+	l, path := openTemp(t)
+	if _, err := l.Append("1.a", Verdict, VerdictData{Result: "pass", FailedGates: []string{"scope"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(path); err == nil || !strings.Contains(err.Error(), "failed gates") {
+		t.Fatalf("want pass-with-failed-gates error, got %v", err)
+	}
+}

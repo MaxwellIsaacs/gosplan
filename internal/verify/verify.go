@@ -223,10 +223,15 @@ func (v Verdict) finish() Verdict {
 	return v
 }
 
-// Event returns the verdict as a `verdict` event payload.
+// Event returns the verdict as a `verdict` event payload. Commands is never
+// nil, so the wire format always has an array.
 func (v Verdict) Event() events.VerdictData {
+	cmds := v.Commands
+	if cmds == nil {
+		cmds = []events.CommandResult{}
+	}
 	return events.VerdictData{
-		TreeSHA: v.TreeSHA, CacheHit: v.CacheHit, Commands: v.Commands,
+		TreeSHA: v.TreeSHA, CacheHit: v.CacheHit, Commands: cmds,
 		Result: v.Result, FailedGates: v.FailedGates,
 	}
 }
