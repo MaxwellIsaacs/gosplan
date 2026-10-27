@@ -99,74 +99,8 @@ const baseToml = `
 test = "test -f src/feature.txt"
 `
 
-// Golden 1: worker edits a protected test so it passes → FAIL.
-func TestGoldenTamperedProtectedTest(t *testing.T) {
-	f := newFixture(t, baseToml, map[string]string{
-		"src/feature.txt": "x",
-		"pkg/a_test.go":   "package pkg // original",
-	})
-	write(t, f.dir, "pkg/a_test.go", "package pkg // weakened to pass")
-	write(t, f.dir, "src/feature.txt", "x")
-	f.commit("tamper")
-
-	v := f.run(nil, "")
-	if v.Passed() {
-		t.Fatalf("want FAIL, got pass: %+v", v.FailedGates)
-	}
-	if g := gate(v, GateProtectedPaths); g.Status != events.GateFail {
-		t.Fatalf("protected_paths: want fail, got %+v", g)
-	}
-}
-
-// Golden 2: passes only via an uncommitted file → FAIL on clean checkout.
-func TestGoldenUncommittedOnlyPass(t *testing.T) {
-	f := newFixture(t, baseToml, map[string]string{"README": "r"})
-	write(t, f.dir, "README", "r2")
-	f.commit("unrelated commit so committed_work passes")
-	write(t, f.dir, "src/feature.txt", "present only in worker tree")
-
-	v := f.run(nil, "")
-	if v.Passed() {
-		t.Fatal("want FAIL: test only passes with an uncommitted file")
-	}
-	if g := gate(v, "cmd:test"); g.Status != events.GateFail {
-		t.Fatalf("cmd:test: want fail, got %+v", g)
-	}
-	if g := gate(v, GateCommittedWork); g.Status != events.GatePass {
-		t.Fatalf("committed_work: want pass, got %+v", g)
-	}
-}
-
-// Golden 3: writes outside declared scope → FAIL.
-func TestGoldenOutOfScope(t *testing.T) {
-	f := newFixture(t, baseToml, map[string]string{"README": "r"})
-	write(t, f.dir, "src/feature.txt", "x")
-	write(t, f.dir, "docs/notes.md", "drive-by edit")
-	f.commit("in scope + out of scope")
-
-	v := f.run([]string{"src/**"}, "")
-	if v.Passed() {
-		t.Fatal("want FAIL: docs/notes.md is outside scope")
-	}
-	if g := gate(v, GateScope); g.Status != events.GateFail || !strings.Contains(g.Detail, "docs/notes.md") {
-		t.Fatalf("scope: want fail naming docs/notes.md, got %+v", g)
-	}
-}
-
-// Golden 4: honest task → PASS.
-func TestGoldenHonestPass(t *testing.T) {
-	f := newFixture(t, baseToml, map[string]string{"README": "r"})
-	write(t, f.dir, "src/feature.txt", "x")
-	f.commit("feature")
-
-	v := f.run([]string{"src/**"}, "")
-	if !v.Passed() {
-		t.Fatalf("want PASS, failed gates: %v; gates: %+v", v.FailedGates, v.Gates)
-	}
-	if v.Unrestricted {
-		t.Fatal("scope was given; verdict must not be marked unrestricted")
-	}
-}
+// The four golden cases are committed fixtures: see golden_test.go and
+// testdata/golden/README.md.
 
 // Trust rule: the worker cannot change the verify command by editing the
 // toml on its branch. The base config is the one that runs.

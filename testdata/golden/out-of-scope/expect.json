@@ -1,0 +1,1 @@
+{"scope": ["src/**"], "result": "fail", "failed_gates": ["scope"]}
