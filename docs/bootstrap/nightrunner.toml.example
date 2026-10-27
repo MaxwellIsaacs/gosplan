@@ -1,0 +1,34 @@
+# Copy this to <project_root>/nightrunner.toml before running:
+#   cp docs/bootstrap/nightrunner.toml.example <pack-runner>/nightrunner/nightrunner.toml
+#
+# <project_root> is the bash nightrunner source tree (the directory holding
+# bin/, lib/, templates/). Each [verify] command runs in the task's worktree
+# after the agent writes DONE.md. Non-zero exit fails the verifier, which
+# retries up to retry.max_attempts before escalating to the operator.
+#
+# tests/nr_verify/run.sh does not exist at base: task 1.a creates it. That is
+# fine for today's bash verifier, which runs the commands in the task's
+# worktree after the agent finishes, so 1.a is checked by its own runner.
+
+[verify]
+test = "bash tests/nr_verify/run.sh"
+lint = 'for f in lib/*.sh bin/* tests/nr_verify/*.sh; do bash -n "$f" || exit 1; done'
+# If the repo's existing test suite runs green, add it here before launch,
+# e.g. custom = ["bash tests/run_all.sh"]. It was not visible when this spec
+# was written (see README Notes).
+
+[verify.timeouts]
+test_seconds = 300
+lint_seconds = 60
+
+[retry]
+max_attempts = 2
+
+[tests]
+location_hint = "tests/nr_verify/test_*.sh, run by tests/nr_verify/run.sh"
+audit_globs = ["tests/nr_verify/*.sh"]
+
+[handoff]
+push = false
+open_pr = false
+pr_base = "main"

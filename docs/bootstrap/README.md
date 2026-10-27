@@ -1,0 +1,105 @@
+# OPERATION_TORCH
+
+**Source spec:** `docs/bootstrap/spec.md` (this directory; written for this
+operation from `~/specs/nightrunner-go/m1/01-verify-contract.md` rev 4 and
+`00-landscape-and-decisions.md`).
+
+## Overview
+
+The bash nightrunner orchestrator learns to verify finished tasks with the Go
+verifier `nr verify`, behind a global flag (`VERIFY_ENGINE=bash|shadow|nr`,
+default `bash`). The bash verifier stays and is the fallback whenever `nr`
+cannot give a verdict. Shadow mode runs both and records disagreements, so
+`nr` can be trialled on real runs before it decides anything.
+
+## Execution Graph
+
+```
+1.a -> (2.a || 2.b) -> 3.a -> 4.a
+```
+
+(also in `prompts/sequence.txt`)
+
+## Phase Breakdown
+
+1. **Foundation**
+   - `1.a`: config keys and env overrides, `lib/nr_verify.sh` API skeleton,
+     source line in `bin/nightrunner`, test harness `tests/nr_verify/`
+     (`run.sh`, `lib.sh` with `mk_project` and a stub `nr`).
+2. **Parts** (parallel, disjoint files)
+   - `2.a`: implement `lib/nr_verify.sh` (invoke `nr` under `flock` and
+     `timeout`, exit-code mapping, JSON to report lines, task sidecar).
+   - `2.b`: orchestrator-owned base record
+     `<project>/.nightrunner/bases/<task>` in `lib/git_manager.sh`.
+3. **Wiring**
+   - `3.a`: engine dispatch in `verify_task` (`lib/verifier.sh`): bash
+     unchanged, `nr` with bash fallback, `shadow` with TSV.
+4. **Proof and docs**
+   - `4.a`: optional end-to-end test with the real binary (`NR_E2E_BIN`),
+     `docs/nr-verify.md`.
+
+## How to Run
+
+Max decides when. This operation is **not** launched by the job that wrote it.
+
+1. The project is the bash nightrunner source tree (`<pack-runner>/nightrunner`,
+   holding `bin/`, `lib/`, `templates/`).
+2. Copy the operation where the harness looks for it, and the toml to the project root:
+   ```
+   cp -r docs/bootstrap ~/specs/OPERATION_TORCH
+   cp ~/specs/OPERATION_TORCH/nightrunner.toml.example <pack-runner>/nightrunner/nightrunner.toml
+   ```
+3. Run with today's bash verifier (do **not** set `NIGHTRUNNER_VERIFY_ENGINE`;
+   the feature does not exist yet):
+   ```
+   bin/nightrunner ~/specs/OPERATION_TORCH <pack-runner>/nightrunner
+   ```
+
+## Notes
+
+- **Location.** The spec-ops-nightrunner skill writes operations to
+  `~/specs/OPERATION_<NAME>/`. The job brief asked for `docs/bootstrap/` in the
+  nightrunner-go repo, so it lives here; step 2 above copies it into place.
+  `~/specs/OPERATION_TORCH` did not exist when this was written.
+- **Source tree not inspected directly.** `~/devdev/pack-runner` is not on
+  the homelab. The prompts are grounded in the deployed copy
+  (`/nix/store/p1bgz6v0646qcph59ziawvrzkw46dn4l-nightrunner-0.1.0/share/nightrunner`):
+  function names, file names and call sites were read there. If the source
+  repo has moved on since that build, check `verify_task`,
+  `git_create_worktree*`, `git_prepare_worktree`, `load_config` before launch.
+- **Existing test suite unknown.** The deployed copy has no `tests/`. The
+  verify commands use only the new `tests/nr_verify/` suite plus `bash -n`.
+  If the repo's existing suite is green, add it as `custom` in the toml.
+- **Graph shape.** Hub files (`lib/verifier.sh`, `lib/git_manager.sh`,
+  `lib/config.sh`) are single-owner per tier. Only tier 2 fans out; 3.a
+  needs both tier-2 parts, and 4.a needs 3.a. Honest sequential tiers.
+- **File isolation, tier 2.** 2.a: `lib/nr_verify.sh`,
+  `tests/nr_verify/test_nr_verify_lib.sh`. 2.b: `lib/git_manager.sh`,
+  `tests/nr_verify/test_base_record.sh`. `run.sh` discovers tests by glob,
+  so nobody edits an aggregator.
+- **Sidecars.** `prompts/<task>.task.toml` (scope, `allow_new_protected`)
+  are inert under today's harness (it reads only `prompts/*.md`). They exist
+  so a later shadow run of this operation has real scopes to check.
+- **Fallback vs retry.** The M1 contract says the orchestrator maps `nr` exit
+  2 to *retry*. This phase instead falls back to the bash verifier, as the job
+  brief asked. Revisit when the Go orchestrator owns retries.
+- **Known interactions** (spec.md): tracked `CLAUDE.md` overwritten by the
+  harness template (fails `locked_paths`); uncommitted `nightrunner.toml`
+  (exit 2, fallback every time); new tests vs protected paths; `.venv`;
+  warm resume base; harness `.gitignore` edit vs scope. Shadow mode will show
+  how often each one hits.
+
+## System invariants
+
+- The worker's worktree and `.git` are untrusted. Nothing given to `nr`
+  (base, scope, flags, config) comes from a file the worker can write; base
+  comes only from `<project>/.nightrunner/bases/<task>`.
+- `VERIFY_ENGINE` unset or `bash` → byte-for-byte today's behaviour,
+  including `VERIFICATION.md`.
+- An `nr` "could not verify" (exit 2, timeout, missing binary, bad JSON) is
+  never a PASS: `nr` mode falls back to the full bash gates; shadow mode
+  records `error`.
+- `nr` never gets `--cache` (same OS user could write the cache; needs D7).
+- Appends to `<project>/.nightrunner/events.jsonl` are serialised with `flock`.
+- `lib/nr_verify.sh`'s API is fixed by 1.a; `tests/nr_verify/run.sh` and
+  `lib.sh` are owned by 1.a and not edited later.

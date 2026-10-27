@@ -1,0 +1,4 @@
+# Task sidecar (spec.md section 3). Ignored by today's bash harness; read by
+# nr verify once VERIFY_ENGINE=shadow|nr. One-line arrays only.
+scope = ["lib/config.sh", "lib/nr_verify.sh", "bin/nightrunner", "tests/nr_verify/**"]
+allow_new_protected = true

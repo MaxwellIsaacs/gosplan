@@ -1,0 +1,4 @@
+# Task sidecar (spec.md section 3). One-line arrays only. README.md is the
+# repo's top-level README; adjust if it has another name.
+scope = ["tests/nr_verify/test_e2e_real_nr.sh", "docs/nr-verify.md", "README.md"]
+allow_new_protected = true
