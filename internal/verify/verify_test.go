@@ -688,3 +688,22 @@ func TestEachDefaultLockHolds(t *testing.T) {
 		})
 	}
 }
+
+// A relative project dir (the CLI default is ".") must name the worker repo,
+// not resolve against the verifier's own repo during the transfer.
+func TestRelativeProjectDir(t *testing.T) {
+	f := newFixture(t, baseToml, map[string]string{"README": "r"})
+	write(t, f.dir, "src/feature.txt", "x")
+	f.commit("feature")
+	head := f.head()
+	t.Chdir(f.dir)
+
+	v, err := Run(context.Background(), Options{Repo: gitx.Repo{Dir: "."}, Task: "1.a",
+		Base: f.base, Head: head, LogDir: t.TempDir(), WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Passed() {
+		t.Fatalf("relative project dir: want pass, got %v; gates: %+v", v.FailedGates, v.Gates)
+	}
+}

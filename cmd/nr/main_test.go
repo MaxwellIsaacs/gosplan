@@ -259,3 +259,12 @@ func TestReplayCheckOnVerifyLog(t *testing.T) {
 		t.Fatalf("replay --check after task_state: exit %d, want %d", code, exitPass)
 	}
 }
+
+// The CLI default --project "." must verify the repo in the current dir.
+func TestVerifyDefaultProjectIsCwd(t *testing.T) {
+	dir, base, head := project(t, "src/feature.txt")
+	t.Chdir(dir)
+	if code := cmdVerify([]string{"--task", "1.a", "--base", base, "--head", head}); code != exitPass {
+		t.Fatalf("exit %d, want %d", code, exitPass)
+	}
+}

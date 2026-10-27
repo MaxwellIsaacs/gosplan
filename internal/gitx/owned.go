@@ -71,10 +71,16 @@ func (o Owned) FetchFrom(ctx context.Context, srcDir, base, head, home string) e
 	if err := RequireFullSHA(head); err != nil {
 		return err
 	}
+	// The fetch runs with -C o.Dir, so a relative source path would resolve
+	// against the owned repo itself (e.g. the CLI default --project ".").
+	src, err := filepath.Abs(srcDir)
+	if err != nil {
+		return fmt.Errorf("gitx: worker repo path: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, "git", "-C", o.Dir,
 		"-c", "core.hooksPath=/dev/null",
 		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc",
-		"--no-recurse-submodules", srcDir,
+		"--no-recurse-submodules", src,
 		base+":refs/nr/base", head+":refs/nr/head")
 	cmd.Env = transferEnv(home)
 	var errb bytes.Buffer
