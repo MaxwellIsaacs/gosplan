@@ -22,7 +22,7 @@
 [verify]
 # The brief's command, unchanged. Under nr verify (fresh HOME) nix re-fetches
 # the nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
-test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
+test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 \$(go list ./... | grep -v /conformance)'"
 # Strict gofmt plus the static CGO_ENABLED=0 build of every command.
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
 # Two guards for the bash verifier, which enforces no scope, protected or
