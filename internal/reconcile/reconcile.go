@@ -555,7 +555,7 @@ func (r *Reconciler) startFailed(ctx context.Context, tasks []state.TaskRow, t s
 	if err != nil {
 		return Result{}, err
 	}
-	r.addPending(tasks)
+	r.addPending(tasks, t.ID)
 	return Result{}, r.afterStep(ctx)
 }
 
@@ -678,7 +678,7 @@ func (r *Reconciler) handleExit(ctx context.Context, tasks []state.TaskRow, t st
 	if toVerify {
 		r.queue.Add(taskKey(t.ID)) // start the verify at once
 	} else {
-		r.addPending(tasks)
+		r.addPending(tasks, t.ID)
 	}
 	return Result{}, r.afterStep(ctx)
 }
@@ -738,7 +738,7 @@ func (r *Reconciler) recoverLost(ctx context.Context, tasks []state.TaskRow, t s
 	if err != nil {
 		return Result{}, err
 	}
-	r.addPending(tasks)
+	r.addPending(tasks, t.ID)
 	return Result{}, r.afterStep(ctx)
 }
 
@@ -887,7 +887,7 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskR
 	if retryVerify {
 		return Result{RequeueAfter: r.cfg.VerifyRetryDelay}, r.afterStep(ctx)
 	}
-	r.addPending(tasks)
+	r.addPending(tasks, t.ID)
 	return Result{}, r.afterStep(ctx)
 }
 
@@ -1000,9 +1000,11 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 
 func (r *Reconciler) signalDone() { r.finishOnce.Do(func() { close(r.finished) }) }
 
-// addPending Adds every task that was pending in the snapshot: a slot freed
-// or a dependency may have passed.
-func (r *Reconciler) addPending(tasks []state.TaskRow) {
+// addPending Adds self and every task that was pending in the snapshot: a
+// slot freed or a dependency may have passed, and self may now be pending
+// with a backoff to wait out.
+func (r *Reconciler) addPending(tasks []state.TaskRow, self string) {
+	r.queue.Add(taskKey(self))
 	for _, t := range tasks {
 		if t.Status == core.StatusPending {
 			r.queue.Add(taskKey(t.ID))
