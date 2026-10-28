@@ -28,23 +28,48 @@ const (
 	exitError = 2
 )
 
+// commands maps each subcommand to its handler. Later tasks replace the stub
+// bodies in cmd_run.go, cmd_status.go and cmd_attest.go; this table and
+// main.go stay as they are.
+var commands = map[string]func(args []string) int{
+	"verify":             cmdVerify,
+	"replay":             cmdReplay,
+	"version":            cmdVersion,
+	"run":                cmdRun,               // cmd_run.go    (task 5.a implements)
+	"status":             cmdStatus,            // cmd_status.go (task 4.c implements)
+	"keygen":             cmdKeygen,            // cmd_attest.go (task 4.a implements)
+	"attest":             cmdAttest,            // cmd_attest.go (task 4.a implements)
+	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go (task 4.a implements)
+}
+
 func main() {
-	if len(os.Args) < 2 {
+	os.Exit(dispatch(os.Args[1:]))
+}
+
+// dispatch runs the subcommand named by args[0] and returns the exit code.
+// No or an unknown subcommand prints usage and returns exitError.
+func dispatch(args []string) int {
+	if len(args) < 1 {
 		usage()
-		os.Exit(exitError)
+		return exitError
 	}
-	switch os.Args[1] {
-	case "verify":
-		os.Exit(cmdVerify(os.Args[2:]))
-	case "replay":
-		os.Exit(cmdReplay(os.Args[2:]))
-	case "version":
-		fmt.Println(version)
-		os.Exit(exitPass)
-	default:
+	cmd, ok := commands[args[0]]
+	if !ok {
 		usage()
-		os.Exit(exitError)
+		return exitError
 	}
+	return cmd(args[1:])
+}
+
+func cmdVersion(args []string) int {
+	fmt.Println(version)
+	return exitPass
+}
+
+// notImplemented is the body of a command a later task implements.
+func notImplemented(name string) int {
+	fmt.Fprintf(os.Stderr, "nr %s: not implemented yet\n", name)
+	return exitError
 }
 
 func usage() {
@@ -52,6 +77,11 @@ func usage() {
   nr verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
   nr replay --log FILE --state FILE --check
+  nr run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
+  nr status [--project DIR | --state-dir DIR] [--run ID] [--json]
+  nr keygen [--out FILE]
+  nr attest --verdict FILE --key FILE --out FILE --run ID --attempt N
+  nr verify-attestation --envelope FILE --pubkey FILE [--tree SHA] [--json]
   nr version`)
 }
 
