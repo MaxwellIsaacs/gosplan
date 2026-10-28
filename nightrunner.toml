@@ -1,0 +1,63 @@
+# OPERATION_DYNAMO project config.
+#
+# Project root = the Go repo root: ~/devdev/nightrunner-go (go.mod lives there).
+# No `cd` prefix in any command: the verifier runs them from the root of the
+# task's worktree (bash) or of a clean export (nr verify).
+#
+# Copy this to the project root AND COMMIT IT ON master before the run
+# (nr verify reads nightrunner.toml from the base commit; uncommitted = every
+# shadow verify is "error"):
+#   cp ~/specs/OPERATION_DYNAMO/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
+#   git -C ~/devdev/nightrunner-go add nightrunner.toml
+#   git -C ~/devdev/nightrunner-go commit -m "nightrunner.toml for OPERATION_DYNAMO"
+#
+# Quoting rule (both parsers must read the same string): every command is a
+# double-quoted TOML string with NO double quotes and NO backslashes inside.
+# The bash orchestrator does not process TOML escapes, and it strips `#...`
+# from values that do not start with a double quote (nixpkgs#go!).
+#
+# Each [verify] command runs after the agent writes DONE.md. Non-zero exit
+# fails the bash verifier, which retries up to retry.max_attempts.
+
+[verify]
+# The brief's command, unchanged. Under nr verify (fresh HOME) nix re-fetches
+# the nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
+test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
+# Strict gofmt plus the static CGO_ENABLED=0 build of every command.
+lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
+# Two guards for the bash verifier, which enforces no scope, protected or
+# locked paths itself (the pack-runner fix for project_config_get_list is
+# required: without it the last entry here is silently skipped).
+# 1: fail if the worktree (committed or not) differs from 81f81606 (master when
+#    this spec was written) in the verifier, git layer, event log or golden
+#    fixtures. --no-replace-objects stops a `git replace` bypass.
+# 2: fail if any M1 test or testdata file is modified/deleted/type-changed, or
+#    cmd/nr gains a TestMain.
+# Under nr verify the export has no .git, so both are no-ops there and nr's own
+# locked_paths/protected_paths gates (below) do the job. conformance/** is
+# locked for nr only: it is newer than 81f81606, so bash cannot diff it. If master legitimately changes
+# these paths before the run, replace the SHA with the new master.
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 81f81606ddb0ba586901629da28248316bbaa3d1 -- internal/verify internal/gitx internal/events testdata/golden && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 81f81606ddb0ba586901629da28248316bbaa3d1 -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi"]
+
+[verify.timeouts]
+test_seconds = 1800
+lint_seconds = 900
+custom_seconds = 60
+
+[verify.locked]
+# Added to nr's default locks (nightrunner.toml, .gitattributes, .mcp.json,
+# .claude/**, CLAUDE.md). No task may change these; changes there are a
+# human-reviewed job.
+paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/nr/eventlog.go", "testdata/golden/**", "conformance/**", "go.work"]
+
+[retry]
+max_attempts = 2
+
+[tests]
+location_hint = "Go tests next to the code: internal/<pkg>/*_test.go, cmd/nr/*_test.go, cmd/fakeclaude/*_test.go"
+audit_globs = ["**/*_test.go"]
+
+[handoff]
+push = false
+open_pr = false
+pr_base = "master"
