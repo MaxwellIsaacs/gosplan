@@ -89,11 +89,18 @@ func newAdvFix(t *testing.T, seq string, ids ...string) *advFix {
 
 func (f *advFix) run(env ...string) runResult {
 	f.t.Helper()
+	return f.runArgs(nil, env...)
+}
+
+// runArgs is run with extra nr run flags.
+func (f *advFix) runArgs(extra []string, env ...string) runResult {
+	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.nr, "run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
+	args := append([]string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
 		"--claude", f.fake, "--nr-bin", f.nr, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "5s",
-		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false")
+		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false"}, extra...)
+	cmd := exec.CommandContext(ctx, f.nr, args...)
 	cmd.Dir = f.project
 	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "nr.db"),
 		"SQLITE3=" + f.sqlite3}, env...)...)

@@ -98,6 +98,7 @@ database and creates no worktree.
 ```
 <state>/nr.db                                    SQLite state (one writer process)
 <state>/worktrees/<run>/<task>/                  git worktrees (branch nr/<run>/<task>)
+<state>/runs/<run>/lock                          flock held by the nr run driving the run
 <state>/runs/<run>/events.jsonl                  M1 event log (orchestrator outbox + nr verify --log)
 <state>/runs/<run>/state.json                    flat {task: status}, for nr replay --check
 <state>/runs/<run>/report.json                   run report, nightrunner.run-report/v1
@@ -181,7 +182,9 @@ its descendants are abandoned.
   other process holding the pid (reuse, another user's, EPERM) is left
   alone and the attempt still ends `lost`. Every live process carrying one
   of the run's nonces is killed too, which covers a crash between launch
-  and recording the pid. Passed tasks are not re-run. Resuming a run
+  and recording the pid. Only one `nr run` drives a run at a time: it holds
+  an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
+  `nr run --run ID` exits 2 with "run ID is in use by another nr run". Passed tasks are not re-run. Resuming a run
   that already ended only runs those checks and rebuilds its report. An
   `aborted` run cannot be continued.
 

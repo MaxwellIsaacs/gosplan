@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/attest"
@@ -279,6 +280,27 @@ func runDirs(stateDir, run string) []string {
 	}
 }
 
+// lockRun takes an exclusive flock on <runDir>/lock for the life of this
+// nr run, so a second `nr run --run ID` on the same run fails at once
+// instead of stealing leases. The lock dies with the process (crash
+// included). A worker, same uid, could take it too; that only stops the
+// next resume.
+func lockRun(runDir, run string) (func(), error) {
+	path := filepath.Join(runDir, "lock")
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("run lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("run %s is in use by another nr run (lock %s is held)", run, path)
+		}
+		return nil, fmt.Errorf("run lock %s: %w", path, err)
+	}
+	return func() { f.Close() }, nil
+}
+
 // loadKey applies the --attest-key / --require-attest rules.
 func loadKey(opt Options) (ed25519.PrivateKey, []string, error) {
 	if opt.AttestKey == "" {
@@ -372,6 +394,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
+	unlock, err := lockRun(runDir, run)
+	if err != nil {
+		return Outcome{}, err
+	}
+	defer unlock()
 	fmt.Fprintf(opt.Stderr, "nr run: run %s, state %s\n", run, opt.StateDir)
 
 	if opt.UsageProbe {
