@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"k8s.io/client-go/util/workqueue"
 
@@ -44,15 +45,15 @@ type Config struct {
 	RunDir            string                    // <state>/runs/<run>
 	IntegrationBranch string                    // default nr/<run>/integration
 	Resume            bool                      // the run existed before this process: treat the DB as untrusted
-	MaxParallel       int                       // default 3
-	MaxAttempts       int                       // default 3
-	StallTimeout      time.Duration             // default core.StallTimeout
+	MaxParallel       int                       // required (runner.Defaults has nr run's)
+	MaxAttempts       int                       // required
+	StallTimeout      time.Duration             // required
 	LeaseCheck        time.Duration             // default 15s
 	VerifyRetryDelay  time.Duration             // default 30s
 	LockTimeout       time.Duration             // default 1m: nr.db busy this long halts state_locked
 	ProgressTimeout   time.Duration             // default 2m: a task stuck this long halts no_progress
 	MaxInfraFailures  int                       // default 10: this many in a row (no launch between) halt infrastructure
-	RetryDelay        func(n int) time.Duration // default core.RetryDelay
+	RetryDelay        func(n int) time.Duration // required: runner.RetryDelay(base)
 	Workers           int                       // queue workers, default 2
 
 	Store    *state.Store
@@ -68,7 +69,7 @@ type Config struct {
 	// overrides Ref and StreamPath, and fills Dir and StderrPath when empty.
 	BuildLaunch func(t state.TaskRow, ref core.AttemptRef, prompt, sessionID, model string, wt core.Prepared) core.LaunchRequest
 	BuildPrompt func(t state.TaskRow, attempt int, lastFailure string) (string, error) // default: DefaultPrompt
-	Model       func(attempt int) string                                               // default: "sonnet" for 1, "opus" after
+	Model       func(attempt int) string                                               // required: model for the n-th consumed attempt
 	OnLine      core.LineHook                                                          // optional
 	OnVerdict   core.VerdictHook                                                       // optional, runs after the verdict is recorded
 	EventLog    string                                                                 // default <RunDir>/events.jsonl, flushed after each applied step
@@ -187,6 +188,9 @@ func New(cfg Config) (*Reconciler, error) {
 		return nil, errors.New("reconcile: Config.Store, Launcher, Verifier and Workspace are required")
 	case cfg.BuildLaunch == nil:
 		return nil, errors.New("reconcile: Config.BuildLaunch is required")
+	case cfg.MaxParallel <= 0, cfg.MaxAttempts <= 0, cfg.StallTimeout <= 0, cfg.Model == nil, cfg.RetryDelay == nil:
+		// nr run's defaults live in runner.Defaults only.
+		return nil, errors.New("reconcile: Config.MaxParallel, MaxAttempts, StallTimeout, Model and RetryDelay are required")
 	}
 	bc, ok := cfg.Workspace.(BaseComputer)
 	if !ok {
@@ -194,15 +198,6 @@ func New(cfg Config) (*Reconciler, error) {
 	}
 	if cfg.IntegrationBranch == "" {
 		cfg.IntegrationBranch = "nr/" + cfg.Run + "/integration"
-	}
-	if cfg.MaxParallel <= 0 {
-		cfg.MaxParallel = 3
-	}
-	if cfg.MaxAttempts <= 0 {
-		cfg.MaxAttempts = 3
-	}
-	if cfg.StallTimeout <= 0 {
-		cfg.StallTimeout = core.StallTimeout
 	}
 	if cfg.LeaseCheck <= 0 {
 		cfg.LeaseCheck = 15 * time.Second
@@ -219,22 +214,11 @@ func New(cfg Config) (*Reconciler, error) {
 	if cfg.MaxInfraFailures <= 0 {
 		cfg.MaxInfraFailures = 10
 	}
-	if cfg.RetryDelay == nil {
-		cfg.RetryDelay = core.RetryDelay
-	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 2
 	}
 	if cfg.BuildPrompt == nil {
 		cfg.BuildPrompt = DefaultPrompt
-	}
-	if cfg.Model == nil {
-		cfg.Model = func(attempt int) string {
-			if attempt <= 1 {
-				return "sonnet"
-			}
-			return "opus"
-		}
 	}
 	if cfg.EventLog == "" {
 		cfg.EventLog = filepath.Join(cfg.RunDir, "events.jsonl")
@@ -952,11 +936,7 @@ func describeExit(n int, outcome string, code int, res streamjson.Result, found 
 		s = fmt.Sprintf("attempt %d: could not resolve the branch head: %v", n, headErr)
 	}
 	if found && strings.TrimSpace(res.Result) != "" {
-		msg := res.Result
-		if len(msg) > 1000 {
-			msg = msg[len(msg)-1000:]
-		}
-		s += "\nfinal message (tail):\n" + msg
+		s += "\nfinal message (tail):\n" + tailBytes(res.Result, 1000)
 	}
 	return s
 }
@@ -1527,19 +1507,34 @@ func (r *Reconciler) flush(ctx context.Context) error {
 	return r.cfg.Store.WriteStateJSON(ctx, r.cfg.Run, filepath.Join(r.cfg.RunDir, "state.json"))
 }
 
-func truncate(s string) string {
-	if len(s) <= maxFailureBytes {
+func truncate(s string) string { return headBytes(s, maxFailureBytes) }
+
+// headBytes is at most n bytes of s from the start, and tailBytes from the
+// end, never splitting a UTF-8 sequence.
+func headBytes(s string, n int) string {
+	if len(s) <= n {
 		return s
 	}
-	return s[:maxFailureBytes]
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func tailBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return headBytes(s, 200)
 }

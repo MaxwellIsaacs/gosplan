@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/attest"
-	"forgejo.local/max/nightrunner/internal/verify"
 )
 
 // cmdKeygen implements `nr keygen`.
@@ -80,25 +79,14 @@ func cmdAttest(args []string) int {
 		fmt.Fprintln(os.Stderr, "nr attest:", err)
 		return exitError
 	}
-	var v verify.Verdict
-	if err := json.Unmarshal(data, &v); err != nil {
-		fmt.Fprintf(os.Stderr, "nr attest: %s: %v\n", *verdictPath, err)
-		return exitError
-	}
 	key, err := attest.LoadPrivateKey(*keyPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nr attest:", err)
 		return exitError
 	}
-	env, err := attest.Sign(context.Background(), key, attest.Input{
-		Run: *run, Attempt: *attempt, Verdict: v, NRVersion: version, Time: time.Now(),
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr attest:", err)
-		return exitError
-	}
-	if err := attest.WriteEnvelope(*out, env); err != nil {
-		fmt.Fprintln(os.Stderr, "nr attest:", err)
+	in := attest.Input{Run: *run, Attempt: *attempt, NRVersion: version, Time: time.Now()}
+	if err := attest.SignVerdictJSON(context.Background(), key, data, in, *out); err != nil {
+		fmt.Fprintf(os.Stderr, "nr attest: %s: %v\n", *verdictPath, err)
 		return exitError
 	}
 	fmt.Printf("wrote %s\n", *out)

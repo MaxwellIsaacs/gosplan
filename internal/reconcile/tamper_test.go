@@ -10,9 +10,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/events"
+	"forgejo.local/max/nightrunner/internal/streamjson"
 )
 
 // wantHalt checks the run halted with a reason containing every want.
@@ -329,5 +331,17 @@ func TestReconcileUnwritableLogIsInfrastructure(t *testing.T) {
 		if a.Outcome != "start_failed" {
 			t.Errorf("attempt %d outcome %s", a.N, a.Outcome)
 		}
+	}
+}
+
+func TestTruncateKeepsUTF8(t *testing.T) {
+	s := strings.Repeat("é", 600) // 1200 bytes, 2 per rune
+	for _, got := range []string{headBytes(s, 999), tailBytes(s, 999), firstLine(strings.Repeat("€", 100)), truncate(strings.Repeat("ü", 3000))} {
+		if !utf8.ValidString(got) {
+			t.Errorf("cut produced invalid UTF-8: %q", got[len(got)-3:])
+		}
+	}
+	if got := describeExit(1, "exited", 3, streamjson.Result{Result: s}, true, nil, 0); !utf8.ValidString(got) {
+		t.Error("describeExit cut a rune")
 	}
 }

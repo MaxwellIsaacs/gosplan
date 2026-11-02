@@ -2,9 +2,13 @@
 
 `nr` is the Go core of nightrunner, the overnight orchestrator that runs one
 `claude` worker per task of a spec and accepts a task only when the verifier
-passes it. Today it ships the M1 verifier and event log; the orchestrator
-commands (OPERATION_DYNAMO) are landing task by task and print
-`not implemented yet` until theirs does.
+passes it. It ships the M1 verifier and event log and the orchestrator
+commands (OPERATION_DYNAMO): `nr run`, `nr status` and the attestation
+commands. Operator guide: [docs/nr-run.md](docs/nr-run.md).
+
+`nr run` has only ever run against fake `claude` workers (the conformance
+suite's and the tests' shell fakes), never real work. The bash orchestrator
+is still the launcher for real runs.
 
 ## Commands
 

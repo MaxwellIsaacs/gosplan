@@ -28,18 +28,16 @@ const (
 	exitError = 2
 )
 
-// commands maps each subcommand to its handler. Later tasks replace the stub
-// bodies in cmd_run.go, cmd_status.go and cmd_attest.go; this table and
-// main.go stay as they are.
+// commands maps each subcommand to its handler.
 var commands = map[string]func(args []string) int{
 	"verify":             cmdVerify,
 	"replay":             cmdReplay,
 	"version":            cmdVersion,
-	"run":                cmdRun,               // cmd_run.go    (task 5.a implements)
-	"status":             cmdStatus,            // cmd_status.go (task 4.c implements)
-	"keygen":             cmdKeygen,            // cmd_attest.go (task 4.a implements)
-	"attest":             cmdAttest,            // cmd_attest.go (task 4.a implements)
-	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go (task 4.a implements)
+	"run":                cmdRun,               // cmd_run.go
+	"status":             cmdStatus,            // cmd_status.go
+	"keygen":             cmdKeygen,            // cmd_attest.go
+	"attest":             cmdAttest,            // cmd_attest.go
+	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go
 }
 
 func main() {
@@ -64,12 +62,6 @@ func dispatch(args []string) int {
 func cmdVersion(args []string) int {
 	fmt.Println(version)
 	return exitPass
-}
-
-// notImplemented is the body of a command a later task implements.
-func notImplemented(name string) int {
-	fmt.Fprintf(os.Stderr, "nr %s: not implemented yet\n", name)
-	return exitError
 }
 
 func usage() {

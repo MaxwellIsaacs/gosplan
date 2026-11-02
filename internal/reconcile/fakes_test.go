@@ -378,10 +378,16 @@ func newHarness(t *testing.T, tasks ...spec.Task) *harness {
 		LeaseCheck:       50 * time.Millisecond,
 		VerifyRetryDelay: 50 * time.Millisecond,
 		RetryDelay:       func(n int) time.Duration { return time.Duration(n) * 50 * time.Millisecond },
-		Store:            store,
-		Launcher:         h.l,
-		Verifier:         h.v,
-		Workspace:        h.w,
+		Model: func(n int) string {
+			if n <= 1 {
+				return "sonnet"
+			}
+			return "opus"
+		},
+		Store:     store,
+		Launcher:  h.l,
+		Verifier:  h.v,
+		Workspace: h.w,
 		BuildLaunch: func(t state.TaskRow, ref core.AttemptRef, prompt, sessionID, model string, wt core.Prepared) core.LaunchRequest {
 			return core.LaunchRequest{Argv: []string{"fakeclaude", "-p", prompt, "--session-id", sessionID, "--model", model}}
 		},

@@ -24,8 +24,8 @@ import (
 
 // Exec is the real core.Verifier: it runs `<NRBin> verify ...`.
 type Exec struct {
-	NRBin   string        // path to nr; default os.Executable()
-	Timeout time.Duration // default 2h
+	NRBin   string        // path to nr (required; runner resolves os.Executable)
+	Timeout time.Duration // required
 	OutDir  string        // where <task>.<n>.json / .stderr / .exit are kept
 }
 
@@ -83,15 +83,11 @@ func couldNot(format string, args ...any) core.VerifyOutcome {
 func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOutcome, error) {
 	bin := e.NRBin
 	if bin == "" {
-		exe, err := os.Executable()
-		if err != nil || exe == "" {
-			return core.VerifyOutcome{}, fmt.Errorf("verifyexec: no NRBin and os.Executable failed: %v", err)
-		}
-		bin = exe
+		return core.VerifyOutcome{}, errors.New("verifyexec: NRBin is empty")
 	}
 	timeout := e.Timeout
 	if timeout <= 0 {
-		timeout = 2 * time.Hour
+		return core.VerifyOutcome{}, errors.New("verifyexec: Timeout is zero")
 	}
 	if e.OutDir == "" {
 		return core.VerifyOutcome{}, errors.New("verifyexec: OutDir is empty")

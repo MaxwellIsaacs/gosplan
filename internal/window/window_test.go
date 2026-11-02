@@ -3,6 +3,7 @@ package window
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,15 +14,25 @@ import (
 	"forgejo.local/max/nightrunner/internal/state"
 )
 
-var fakeBin string
+// fakeBin is the conformance suite's fake claude; fakeDir holds the
+// usage.json it prints for `claude -p /usage`.
+var fakeBin, fakeDir string
+
+// usageText is a recorded /usage reply (undocumented format).
+const usageText = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 43% used · resets Oct 27, 10:20pm (America/New_York)\nCurrent week (all models): 11% used · resets Oct 31, 5pm (America/New_York)\nCurrent week (Fable): 0% used · resets Oct 31, 4:59pm (America/New_York)\n\nWhat's contributing to your limits usage?"
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "window-fake")
 	if err != nil {
 		panic(err)
 	}
-	fakeBin = filepath.Join(dir, "fakeclaude")
-	if out, err := exec.Command("go", "build", "-o", fakeBin, "../../cmd/fakeclaude").CombinedOutput(); err != nil {
+	fakeBin, fakeDir = filepath.Join(dir, "fakeclaude"), dir
+	usage, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false,
+		"num_turns": 0, "local_command": "usage", "result": usageText})
+	if err := os.WriteFile(filepath.Join(dir, "usage.json"), usage, 0o644); err != nil {
+		panic(err)
+	}
+	if out, err := exec.Command("go", "build", "-o", fakeBin, "../../conformance/fakeclaude").CombinedOutput(); err != nil {
 		os.Stderr.Write(out)
 		os.RemoveAll(dir)
 		os.Exit(1)
@@ -207,7 +218,7 @@ func TestProberDue(t *testing.T) {
 func TestProberUsesFake(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	p := Prober{ClaudeBin: fakeBin, Now: func() time.Time { return t0 }}
+	p := Prober{ClaudeBin: fakeBin, Env: append(os.Environ(), "CONF_FAKE_DIR="+fakeDir), Now: func() time.Time { return t0 }}
 	obs, err := p.Probe(ctx, s)
 	if err != nil || len(obs) != 3 {
 		t.Fatalf("probe: %v %+v", err, obs)

@@ -15,21 +15,21 @@ import (
 	"forgejo.local/max/nightrunner/internal/attest"
 	"forgejo.local/max/nightrunner/internal/events"
 	"forgejo.local/max/nightrunner/internal/report"
-	"forgejo.local/max/nightrunner/internal/runner"
 	"forgejo.local/max/nightrunner/internal/state"
 )
 
 // runBuilt holds the binaries built once for the `nr run` tests.
 type runBuilt struct{ nr, fake string }
 
-// runBins builds this nr and cmd/fakeclaude once per test binary.
+// runBins builds this nr and the conformance suite's fake claude once per
+// test binary.
 var runBins = sync.OnceValues(func() (runBuilt, error) {
 	dir, err := os.MkdirTemp("", "nr-run-test-bin-*")
 	if err != nil {
 		return runBuilt{}, err
 	}
 	b := runBuilt{nr: filepath.Join(dir, "nr"), fake: filepath.Join(dir, "fakeclaude")}
-	for _, x := range [][2]string{{b.nr, "."}, {b.fake, "../fakeclaude"}} {
+	for _, x := range [][2]string{{b.nr, "."}, {b.fake, "../../conformance/fakeclaude"}} {
 		cmd := exec.Command("go", "build", "-o", x[0], x[1])
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -123,25 +123,37 @@ func runKey(t *testing.T) string {
 	return k
 }
 
-// runScenario writes <dir>/<task>.json for cmd/fakeclaude.
+// runScenario adds task's steps to <dir>/scenario.json for the conformance
+// fake: attempt "*" is every attempt of the task, "1" only attempt 1.
 func runScenario(t *testing.T, dir, task string, attempts map[string][]map[string]any) {
 	t.Helper()
-	b, err := json.Marshal(map[string]any{"attempts": attempts})
+	sc := map[string][]map[string]any{}
+	if b, err := os.ReadFile(filepath.Join(dir, "scenario.json")); err == nil {
+		if err := json.Unmarshal(b, &sc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, steps := range attempts {
+		key := task
+		if k != "*" {
+			key += "." + k
+		}
+		sc[key] = steps
+	}
+	b, err := json.Marshal(sc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, dir, task+".json", string(b))
+	write(t, dir, "scenario.json", string(b))
 }
 
 // runCommitSteps are the default fake steps: commit fake-<task>.txt with content.
 func runCommitSteps(task, content string) []map[string]any {
-	return []map[string]any{
-		{"op": "emit_init"},
-		{"op": "write", "path": "fake-" + task + ".txt", "content": content},
-		{"op": "commit", "message": "fake work " + task},
-		{"op": "result", "result": "done"},
-	}
+	return []map[string]any{{"op": "commit", "file": "fake-" + task + ".txt", "content": content}}
 }
+
+// runUsageText is the recorded /usage reply the fake prints.
+const runUsageText = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 43% used · resets Oct 27, 10:20pm (America/New_York)\nCurrent week (all models): 11% used · resets Oct 31, 5pm (America/New_York)\n"
 
 // runFix is one spec + project + state dir + scenario dir.
 type runFix struct {
@@ -155,6 +167,9 @@ func runNewFix(t *testing.T, specName string) *runFix {
 	t.Helper()
 	f := &runFix{t: t, bins: runBinaries(t), spec: runCopySpec(t, specName), state: t.TempDir(), scn: t.TempDir(), key: runKey(t)}
 	f.project, f.master = runProject(t)
+	usage, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false,
+		"num_turns": 0, "local_command": "usage", "result": runUsageText})
+	write(t, f.scn, "usage.json", string(usage))
 	return f
 }
 
@@ -179,7 +194,7 @@ func (f *runFix) exec(env []string, args ...string) runResult {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, f.bins.nr, args...)
 	cmd.Dir = f.project
-	cmd.Env = append(append(os.Environ(), "FAKECLAUDE_SCENARIOS="+f.scn), env...)
+	cmd.Env = append(append(os.Environ(), "CONF_FAKE_DIR="+f.scn), env...)
 	var so, se bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &so, &se
 	_ = cmd.Run()
@@ -263,7 +278,7 @@ func TestRunE2EComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := json.RawMessage(strings.SplitN(strings.TrimSpace(string(rl)), "\n", 2)[0])
-	steps := append([]map[string]any{{"op": "emit", "line": line}}, runCommitSteps("1.a", "ok\n")...)
+	steps := append([]map[string]any{{"op": "emit", "line": string(line)}}, runCommitSteps("1.a", "ok\n")...)
 	runScenario(t, f.scn, "1.a", map[string][]map[string]any{"*": steps})
 	runScenario(t, f.scn, "2.a", map[string][]map[string]any{"1": {{"op": "hang"}}, "*": runCommitSteps("2.a", "ok\n")})
 
@@ -369,7 +384,7 @@ func TestRunE2EComplete(t *testing.T) {
 
 func TestRunE2EHaltedNoBarrier(t *testing.T) {
 	f := runNewFix(t, "e2e-spec")
-	slow := append([]map[string]any{{"op": "sleep_ms", "ms": 1500}}, runCommitSteps("1.a", "ok\n")...)
+	slow := append([]map[string]any{{"op": "sleep", "seconds": 2, "heartbeat": true}}, runCommitSteps("1.a", "ok\n")...)
 	runScenario(t, f.scn, "1.a", map[string][]map[string]any{"*": slow})
 	runScenario(t, f.scn, "2.b", map[string][]map[string]any{"*": runCommitSteps("2.b", "BAD\n")})
 
@@ -412,8 +427,7 @@ func TestRunE2EHaltedNoBarrier(t *testing.T) {
 func TestRunE2EBlockedRequest(t *testing.T) {
 	f := runNewFix(t, "e2e-spec")
 	runScenario(t, f.scn, "2.a", map[string][]map[string]any{"*": {
-		{"op": "emit_init"},
-		{"op": "result", "result": "I stopped here.\nNR_BLOCKED: cannot"},
+		{"op": "result", "text": "I stopped here.\nNR_BLOCKED: cannot"},
 	}})
 	f.mustExit(f.run("--mutation", "off"), 1)
 	r := f.report()
@@ -431,8 +445,8 @@ func TestRunE2EBlockedRequest(t *testing.T) {
 
 func TestRunWorkerEnvHasNoAttestKey(t *testing.T) {
 	f := runNewFix(t, "e2e-spec")
-	envFile := filepath.Join(t.TempDir(), "env-1.a.txt")
-	steps := append([]map[string]any{{"op": "write_env", "path": envFile}}, runCommitSteps("1.a", "ok\n")...)
+	envFile := filepath.Join(f.scn, "env-1.a-1.txt") // where the fake's write_env puts it
+	steps := append([]map[string]any{{"op": "write_env"}}, runCommitSteps("1.a", "ok\n")...)
 	runScenario(t, f.scn, "1.a", map[string][]map[string]any{"*": steps})
 	res := f.exec([]string{"NR_ATTEST_KEY=" + f.key, "NIGHTRUNNER_X=1"}, f.args("--mutation", "off", "--usage-probe=false")...)
 	f.mustExit(res, 0)
@@ -455,7 +469,7 @@ func TestRunWorkerEnvHasNoAttestKey(t *testing.T) {
 	}
 
 	dir := f.runDir()
-	ab, err := os.ReadFile(runner.ArgvPath(dir, "1.a", 1))
+	ab, err := os.ReadFile(filepath.Join(dir, "attempts", "1.a.1.argv.json"))
 	if err != nil {
 		t.Fatalf("recorded argv: %v", err)
 	}

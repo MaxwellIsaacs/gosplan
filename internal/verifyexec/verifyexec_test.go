@@ -206,7 +206,7 @@ func TestVerifyExecKeepsOutputFiles(t *testing.T) {
 	t.Setenv("FAKE_STDOUT", failJSON)
 	t.Setenv("FAKE_STDERR", "some stderr")
 	dir := t.TempDir()
-	if _, err := (Exec{NRBin: bin, OutDir: dir}).Verify(context.Background(), req()); err != nil {
+	if _, err := (Exec{NRBin: bin, OutDir: dir, Timeout: time.Minute}).Verify(context.Background(), req()); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"t1.1.json": failJSON, "t1.1.stderr": "some stderr\n", "t1.1.exit": "1\n"} {
@@ -245,7 +245,7 @@ func TestVerifyExecCancelKillsGroup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	out, err := Exec{NRBin: bin, OutDir: t.TempDir()}.Verify(ctx, req())
+	out, err := Exec{NRBin: bin, OutDir: t.TempDir(), Timeout: time.Minute}.Verify(ctx, req())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,12 +296,12 @@ func TestVerifyExecRejectsRefs(t *testing.T) {
 	}
 }
 
-func TestVerifyExecEmptyNRBinDefaults(t *testing.T) {
-	// Defaulting to os.Executable is fine; an empty OutDir is a programming error.
-	if _, err := (Exec{NRBin: "x"}).Verify(context.Background(), req()); err == nil {
+func TestVerifyExecEmptyOutDirAndMissingBin(t *testing.T) {
+	// An empty OutDir is a programming error; a missing binary is could-not-verify.
+	if _, err := (Exec{NRBin: "x", Timeout: time.Minute}).Verify(context.Background(), req()); err == nil {
 		t.Error("empty OutDir: want error")
 	}
-	out, err := Exec{NRBin: filepath.Join(t.TempDir(), "missing"), OutDir: t.TempDir()}.Verify(context.Background(), req())
+	out, err := Exec{NRBin: filepath.Join(t.TempDir(), "missing"), OutDir: t.TempDir(), Timeout: time.Minute}.Verify(context.Background(), req())
 	if err != nil || out.Exit != 2 {
 		t.Errorf("missing binary: %+v, %v", out, err)
 	}

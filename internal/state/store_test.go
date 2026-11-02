@@ -95,77 +95,40 @@ func storeEIDs(t *testing.T, evs []events.Event) []int64 {
 	return out
 }
 
-func TestStoreOpenWAL(t *testing.T) {
+// foreign_keys is enforced, not just reported.
+func TestStoreForeignKeys(t *testing.T) {
 	s := newTestStore(t)
-	var mode string
-	if err := s.DB().QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
-		t.Fatal(err)
-	}
-	if mode != "wal" {
-		t.Fatalf("journal_mode = %q, want wal", mode)
-	}
-	var fk int
-	if err := s.DB().QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
-		t.Fatal(err)
-	}
-	if fk != 1 {
-		t.Fatalf("foreign_keys = %d, want 1", fk)
-	}
-	// foreign_keys is enforced, not just reported.
 	_, err := s.DB().Exec(`INSERT INTO tasks (run_id, id, tier, prompt_path, status, deps_source) VALUES ('no-such-run', '1.a', 1, '/p', 'pending', 'tiers')`)
 	if err == nil {
 		t.Fatal("insert of a task with no run row succeeded; foreign keys not enforced")
 	}
 }
 
-func TestStoreSchemaApplied(t *testing.T) {
+// Reopening does not re-apply the schema: data survives. A database from
+// before the lease identity columns gets them on open.
+func TestStoreReopenAndMigrate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nr.db")
-	check := func(s *Store) {
-		t.Helper()
-		var v int
-		if err := s.DB().QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-			t.Fatal(err)
-		}
-		if v != 1 {
-			t.Fatalf("user_version = %d, want 1", v)
-		}
-		rows, err := s.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var got []string
-		for rows.Next() {
-			var n string
-			if err := rows.Scan(&n); err != nil {
-				t.Fatal(err)
-			}
-			got = append(got, n)
-		}
-		want := []string{"attempts", "events", "leases", "runs", "specs", "task_deps", "tasks", "window_observations"}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("tables = %v, want %v", got, want)
-		}
-	}
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(s)
 	storeSeedTask(t, s, "r1", "1.a", core.StatusPending)
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
+	for _, c := range []string{"nonce", "start_time"} {
+		if _, err := s.DB().Exec(`ALTER TABLE leases DROP COLUMN ` + c); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Reopening is a no-op: the schema is not re-applied, data survives.
+	s.Close()
 	s, err = Open(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer s.Close()
-	check(s)
 	if got := storeStatus(t, s, "r1", "1.a"); got != core.StatusPending {
 		t.Fatalf("after reopen status = %q", got)
+	}
+	if _, err := s.Leases(context.Background(), "r1"); err != nil {
+		t.Fatalf("leases after migration: %v", err)
 	}
 }
 

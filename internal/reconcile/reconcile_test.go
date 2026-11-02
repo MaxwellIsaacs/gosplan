@@ -371,7 +371,7 @@ func TestReconcileVerifyFailRetriesThenFails(t *testing.T) {
 	if strings.Contains(p1, "gate_unit_tests") {
 		t.Error("attempt 1 prompt already mentions the failed gate")
 	}
-	if !strings.Contains(p2, "Previous attempt failed verification:") || !strings.Contains(p2, "gate_unit_tests") {
+	if !strings.Contains(p2, "Previous attempt did not pass:\nattempt 1 failed verification.") || !strings.Contains(p2, "gate_unit_tests") {
 		t.Errorf("attempt 2 prompt lacks the failure summary:\n%s", p2)
 	}
 	if launches[0].req.Argv[6] != "sonnet" || launches[1].req.Argv[6] != "opus" {
@@ -738,7 +738,7 @@ func TestDefaultPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(second, "Previous attempt failed verification:\nfailed gates: gate_q") {
+	if !strings.Contains(second, "Previous attempt did not pass:\nfailed gates: gate_q") {
 		t.Errorf("attempt 2 prompt:\n%s", second)
 	}
 	if _, err := DefaultPrompt(state.TaskRow{ID: "x", PromptPath: filepath.Join(t.TempDir(), "missing.md")}, 1, ""); err == nil {

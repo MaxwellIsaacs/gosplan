@@ -35,7 +35,6 @@ import (
 	"forgejo.local/max/nightrunner/internal/report"
 	"forgejo.local/max/nightrunner/internal/spec"
 	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/verify"
 	"forgejo.local/max/nightrunner/internal/verifyexec"
 	"forgejo.local/max/nightrunner/internal/window"
 	"forgejo.local/max/nightrunner/internal/wt"
@@ -47,10 +46,10 @@ const (
 	MutationOff      = "off"
 )
 
-// NoteUnsigned is the report note when no attest key is in use.
-const NoteUnsigned = "Verdicts are unsigned: signing off until D7 (pass --attest-key PATH to opt in)."
+// noteUnsigned is the report note when no attest key is in use.
+const noteUnsigned = "Verdicts are unsigned: signing off until D7 (pass --attest-key PATH to opt in)."
 
-// Options configures Run. Zero values take the defaults noted on each field.
+// Options configures Run. Zero values take Defaults.
 type Options struct {
 	SpecDir, Project, StateDir string        // StateDir default state.DefaultDir(Project)
 	BaseRef                    string        // default "HEAD"; resolved once to a full SHA
@@ -77,48 +76,56 @@ type Options struct {
 // docs/nr-run.md, "Halt reasons").
 type Outcome struct{ Run, Status, Reason, ReportPath, IntegrationBranch, IntegrationSHA string }
 
+// Defaults are nr run's defaults, in one place: cmd/nr shows them as flag
+// defaults and withDefaults fills any zero field from them.
+var Defaults = Options{
+	BaseRef:       "HEAD",
+	MaxParallel:   3,
+	MaxAttempts:   3,
+	StallTimeout:  core.StallTimeout,
+	RetryBase:     core.BaseRetryDelay,
+	Claude:        "claude",
+	Model:         "sonnet",
+	RetryModel:    "opus",
+	MaxTurns:      200,
+	VerifyTimeout: 2 * time.Hour,
+	Mutation:      MutationAdvisory,
+	Gremlins:      "gremlins",
+	NRVersion:     "dev",
+}
+
 func (o Options) withDefaults() (Options, error) {
-	if o.BaseRef == "" {
-		o.BaseRef = "HEAD"
+	d := Defaults
+	str := func(v *string, def string) {
+		if *v == "" {
+			*v = def
+		}
 	}
-	if o.MaxParallel <= 0 {
-		o.MaxParallel = 3
+	num := func(v *int, def int) {
+		if *v <= 0 {
+			*v = def
+		}
 	}
-	if o.MaxAttempts <= 0 {
-		o.MaxAttempts = 3
+	dur := func(v *time.Duration, def time.Duration) {
+		if *v <= 0 {
+			*v = def
+		}
 	}
-	if o.StallTimeout <= 0 {
-		o.StallTimeout = core.StallTimeout
-	}
-	if o.RetryBase <= 0 {
-		o.RetryBase = core.BaseRetryDelay
-	}
-	if o.Claude == "" {
-		o.Claude = "claude"
-	}
-	if o.Model == "" {
-		o.Model = "sonnet"
-	}
-	if o.RetryModel == "" {
-		o.RetryModel = "opus"
-	}
-	if o.MaxTurns <= 0 {
-		o.MaxTurns = 200
-	}
-	if o.VerifyTimeout <= 0 {
-		o.VerifyTimeout = 2 * time.Hour
-	}
-	if o.Mutation == "" {
-		o.Mutation = MutationAdvisory
-	}
+	str(&o.BaseRef, d.BaseRef)
+	num(&o.MaxParallel, d.MaxParallel)
+	num(&o.MaxAttempts, d.MaxAttempts)
+	dur(&o.StallTimeout, d.StallTimeout)
+	dur(&o.RetryBase, d.RetryBase)
+	str(&o.Claude, d.Claude)
+	str(&o.Model, d.Model)
+	str(&o.RetryModel, d.RetryModel)
+	num(&o.MaxTurns, d.MaxTurns)
+	dur(&o.VerifyTimeout, d.VerifyTimeout)
+	str(&o.Mutation, d.Mutation)
+	str(&o.Gremlins, d.Gremlins)
+	str(&o.NRVersion, d.NRVersion)
 	if o.Mutation != MutationAdvisory && o.Mutation != MutationOff {
 		return o, fmt.Errorf("--mutation must be %q or %q, got %q", MutationAdvisory, MutationOff, o.Mutation)
-	}
-	if o.Gremlins == "" {
-		o.Gremlins = "gremlins"
-	}
-	if o.NRVersion == "" {
-		o.NRVersion = "dev"
 	}
 	if o.Stdout == nil {
 		o.Stdout = io.Discard
@@ -173,8 +180,8 @@ func RetryDelay(base time.Duration) func(n int) time.Duration {
 	}
 }
 
-// WorkerArgv is the claude argv of spec.md §8 (argv[0] is the binary).
-func WorkerArgv(claude, prompt, sessionID, model string, maxTurns int) []string {
+// workerArgv is the claude argv of spec.md §8 (argv[0] is the binary).
+func workerArgv(claude, prompt, sessionID, model string, maxTurns int) []string {
 	return []string{claude, "-p", prompt,
 		"--output-format", "stream-json", "--verbose",
 		"--permission-mode", "bypassPermissions",
@@ -194,9 +201,9 @@ func secretEnv(name string) bool {
 	return strings.HasPrefix(name, "NR_ATTEST") || strings.HasPrefix(name, "NIGHTRUNNER_")
 }
 
-// FilterEnv returns base without any NR_ATTEST* or NIGHTRUNNER_* variable
+// filterEnv returns base without any NR_ATTEST* or NIGHTRUNNER_* variable
 // (and without NR_RUN, NR_TASK, NR_ATTEMPT).
-func FilterEnv(base []string) []string {
+func filterEnv(base []string) []string {
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
 		name, _, _ := strings.Cut(kv, "=")
@@ -208,13 +215,13 @@ func FilterEnv(base []string) []string {
 	return out
 }
 
-// WorkerEnv is FilterEnv(base) plus NR_RUN, NR_TASK and NR_ATTEMPT.
-func WorkerEnv(base []string, run, task string, attempt int) []string {
-	return append(FilterEnv(base), "NR_RUN="+run, "NR_TASK="+task, "NR_ATTEMPT="+strconv.Itoa(attempt))
+// workerEnv is filterEnv(base) plus NR_RUN, NR_TASK and NR_ATTEMPT.
+func workerEnv(base []string, run, task string, attempt int) []string {
+	return append(filterEnv(base), "NR_RUN="+run, "NR_TASK="+task, "NR_ATTEMPT="+strconv.Itoa(attempt))
 }
 
-// NewRunID returns a run id in the events schema form YYYYMMDD-HHMMSS-<rand4>.
-func NewRunID(now time.Time) string {
+// newRunID returns a run id in the events schema form YYYYMMDD-HHMMSS-<rand4>.
+func newRunID(now time.Time) string {
 	var b [2]byte
 	_, _ = rand.Read(b[:])
 	return now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
@@ -232,11 +239,6 @@ func (l attemptLauncher) Launch(ctx context.Context, req core.LaunchRequest) (co
 		_ = os.WriteFile(strings.TrimSuffix(req.StreamPath, ".stream.jsonl")+".argv.json", append(b, '\n'), 0o600)
 	}
 	return l.next.Launch(ctx, req)
-}
-
-// ArgvPath is where the runner records the argv of one attempt.
-func ArgvPath(runDir, task string, attempt int) string {
-	return filepath.Join(runDir, "attempts", fmt.Sprintf("%s.%d.argv.json", task, attempt))
 }
 
 // runDirs are the spec.md §15 directories of one run.
@@ -279,14 +281,14 @@ func loadKey(opt Options) (ed25519.PrivateKey, []string, error) {
 		if opt.RequireAttest {
 			return nil, nil, errors.New("--require-attest needs --attest-key PATH")
 		}
-		return nil, []string{NoteUnsigned}, nil
+		return nil, []string{noteUnsigned}, nil
 	}
 	if _, err := os.Stat(opt.AttestKey); errors.Is(err, os.ErrNotExist) {
 		if opt.RequireAttest {
 			return nil, nil, fmt.Errorf("--require-attest: attest key %s does not exist", opt.AttestKey)
 		}
 		fmt.Fprintf(opt.Stderr, "nr run: warning: attest key %s does not exist; verdicts will be unsigned\n", opt.AttestKey)
-		return nil, []string{NoteUnsigned, "The attest key given with --attest-key was missing; verdicts are unsigned."}, nil
+		return nil, []string{noteUnsigned, "The attest key given with --attest-key was missing; verdicts are unsigned."}, nil
 	}
 	key, err := attest.LoadPrivateKey(opt.AttestKey)
 	if err != nil {
@@ -340,7 +342,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 
 	run := opt.RunID
 	if run == "" {
-		run = NewRunID(store.Now())
+		run = newRunID(store.Now())
 		if err := store.ImportRun(ctx, run, opt.Project, base, sp); err != nil {
 			return Outcome{}, err
 		}
@@ -374,7 +376,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	fmt.Fprintf(opt.Stderr, "nr run: run %s, state %s\n", run, opt.StateDir)
 
 	if opt.UsageProbe {
-		p := window.Prober{ClaudeBin: opt.Claude, Env: FilterEnv(os.Environ()), Now: store.Now}
+		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Now: store.Now}
 		due, err := p.Due(ctx, store)
 		if err != nil {
 			fmt.Fprintf(opt.Stderr, "nr run: warning: usage probe: %v\n", err)
@@ -470,9 +472,9 @@ func buildConfig(opt Options, store *state.Store, run, runDir string, key ed2551
 		},
 		BuildLaunch: func(t state.TaskRow, ref core.AttemptRef, prompt, sessionID, model string, p core.Prepared) core.LaunchRequest {
 			return core.LaunchRequest{
-				Argv: WorkerArgv(opt.Claude, prompt, sessionID, model, opt.MaxTurns),
+				Argv: workerArgv(opt.Claude, prompt, sessionID, model, opt.MaxTurns),
 				Dir:  p.Dir,
-				Env:  WorkerEnv(base, run, t.ID, ref.Attempt),
+				Env:  workerEnv(base, run, t.ID, ref.Attempt),
 			}
 		},
 		OnLine: func(ref core.AttemptRef, line []byte) {
@@ -516,16 +518,9 @@ func buildConfig(opt Options, store *state.Store, run, runDir string, key ed2551
 
 // sign writes the DSSE envelope for one verdict and records its path.
 func sign(ctx context.Context, store *state.Store, key ed25519.PrivateKey, version, runDir string, ref core.AttemptRef, verdictJSON []byte) error {
-	var v verify.Verdict
-	if err := json.Unmarshal(verdictJSON, &v); err != nil {
-		return fmt.Errorf("parse verdict: %w", err)
-	}
-	env, err := attest.Sign(ctx, key, attest.Input{Run: ref.Run, Attempt: ref.Attempt, Verdict: v, NRVersion: version, Time: store.Now()})
-	if err != nil {
-		return err
-	}
 	path := filepath.Join(runDir, "attest", fmt.Sprintf("%s.%d.dsse.json", ref.Task, ref.Attempt))
-	if err := attest.WriteEnvelope(path, env); err != nil {
+	in := attest.Input{Run: ref.Run, Attempt: ref.Attempt, NRVersion: version, Time: store.Now()}
+	if err := attest.SignVerdictJSON(ctx, key, verdictJSON, in, path); err != nil {
 		return err
 	}
 	return store.SetAttestation(context.WithoutCancel(ctx), ref, path)

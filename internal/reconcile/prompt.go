@@ -26,11 +26,13 @@ Rules:
   and stop. Do not fake a result.
 `
 
-// failureHeader introduces the previous attempt's failure summary.
-const failureHeader = "Previous attempt failed verification:"
+// failureHeader introduces the previous attempt's failure summary. The
+// summary says how it failed (verification, exit code, stall, ...); the
+// header must not claim it was verification.
+const failureHeader = "Previous attempt did not pass:"
 
 // DefaultPrompt returns Preamble, then (for attempt > 1 with a non-empty
-// lastFailure) a "Previous attempt failed verification:" section, then the
+// lastFailure) a "Previous attempt did not pass:" section, then the
 // task prompt file read from t.PromptPath (the spec directory, never the
 // worktree).
 func DefaultPrompt(t state.TaskRow, attempt int, lastFailure string) (string, error) {

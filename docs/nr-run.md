@@ -8,9 +8,12 @@ and the rate-limit windows it observed, merges the passed work into an
 integration branch and writes a run report.
 
 **Status: tested only with the fake claude.** `nr run` has been exercised
-end to end only with `cmd/fakeclaude` (in `cmd/nr/run_test.go`) and the
-conformance suite's fake. It has never run real work. The **bash
-orchestrator remains the launcher** for real runs.
+end to end only with fake `claude` workers: the conformance suite's
+`conformance/fakeclaude` (also used by `cmd/nr/run_test.go`) and the
+adversarial shell fakes in `cmd/nr/tamper_test.go`. It has never run real
+work. The **bash orchestrator remains the launcher** for real runs. Until
+D7, workers share this user's uid: read
+[trust-until-d7.md](trust-until-d7.md) for what that leaves open.
 
 ## What it does
 
@@ -242,6 +245,12 @@ changed lines**. It is stored on the attempt and shown with `advisory: true`.
 It never changes a task's status, never blocks a dependent and never enters
 the signed verdict. A missing gremlins binary is status `unavailable`. The run
 waits for in-flight mutation runs before it writes the report.
+
+Where it runs: each mutation run makes a temp dir `$TMPDIR/mutation-*` (Go's
+`os.TempDir()`, usually `/tmp`), holding the detached worktree of the head
+(`tree/`, registered in the project repo with `git worktree add --detach`)
+and its `gremlins.yaml`. The dir and the worktree registration are removed
+when the run ends. The report is `<state>/runs/<run>/mutation/<task>.<n>.json`.
 
 ## Windows and cost
 

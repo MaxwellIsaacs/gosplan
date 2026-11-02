@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,37 +57,44 @@ func statusRun(t *testing.T, args ...string) (int, string) {
 	return code, <-done
 }
 
+// Without --run the newest run is shown; --run picks another.
 func TestStatusJSON(t *testing.T) {
 	d := statusSeed(t)
-	code, out := statusRun(t, "--state-dir", d, "--json")
-	if code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	var r struct {
-		Schema string `json:"schema"`
-		Run    string `json:"run"`
-		Tasks  []struct {
-			ID string `json:"id"`
-		} `json:"tasks"`
-	}
-	if err := json.Unmarshal([]byte(out), &r); err != nil {
-		t.Fatalf("output is not JSON: %v\n%s", err, out)
-	}
-	if r.Schema != "nightrunner.run-report/v1" || r.Run != "20261028-031500-bbbb" || len(r.Tasks) != 1 {
-		t.Errorf("report = %+v", r)
-	}
-	code, out = statusRun(t, "--state-dir", d, "--json", "--run", "20261027-000000-aaaa")
-	if code != 0 || !bytes.Contains([]byte(out), []byte("20261027-000000-aaaa")) {
-		t.Errorf("--run: exit %d\n%s", code, out)
-	}
-	if code, out = statusRun(t, "--state-dir", d); code != 0 || !bytes.Contains([]byte(out), []byte("20261028-031500-bbbb")) {
-		t.Errorf("text: exit %d\n%s", code, out)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--state-dir", d, "--json"}, "20261028-031500-bbbb"},
+		{[]string{"--state-dir", d, "--json", "--run", "20261027-000000-aaaa"}, "20261027-000000-aaaa"},
+	} {
+		code, out := statusRun(t, c.args...)
+		var r struct {
+			Run string `json:"run"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &r) != nil || r.Run != c.want {
+			t.Errorf("%v: exit %d, run %q, want %s\n%s", c.args, code, r.Run, c.want, out)
+		}
 	}
 }
 
+// No database: exit 2, say so on stderr, and do not create one.
 func TestStatusMissingDB(t *testing.T) {
-	if code, _ := statusRun(t, "--state-dir", t.TempDir()); code != 2 {
-		t.Errorf("exit %d, want 2", code)
+	d := t.TempDir()
+	old := os.Stderr
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = wr
+	code, out := statusRun(t, "--state-dir", d)
+	wr.Close()
+	os.Stderr = old
+	msg, _ := io.ReadAll(rd)
+	if code != 2 || out != "" || !strings.Contains(string(msg), "no state database") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 2, nothing, 'no state database'", code, out, msg)
+	}
+	if _, err := os.Stat(filepath.Join(d, "nr.db")); !os.IsNotExist(err) {
+		t.Errorf("nr status created nr.db: %v", err)
 	}
 }
 

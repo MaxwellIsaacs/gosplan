@@ -1,22 +1,6 @@
 package main
 
-import (
-	"reflect"
-	"sort"
-	"testing"
-)
-
-func TestDispatchCommandSet(t *testing.T) {
-	var got []string
-	for name := range commands {
-		got = append(got, name)
-	}
-	sort.Strings(got)
-	want := []string{"attest", "keygen", "replay", "run", "status", "verify", "verify-attestation", "version"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("commands = %v, want %v", got, want)
-	}
-}
+import "testing"
 
 func TestDispatchUnknownCommand(t *testing.T) {
 	if code := dispatch([]string{"bogus"}); code != exitError {

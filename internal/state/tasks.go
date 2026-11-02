@@ -202,53 +202,6 @@ func ListTasksTx(tx *sql.Tx, run string) ([]TaskRow, error) {
 	return tasksLoadQ(context.Background(), tx, ` WHERE run_id = ?`, run)
 }
 
-// tasksReadyWhere is the readiness rule: pending, every dep passed, and
-// not_before NULL or not after ?3 (an RFC 3339 UTC string; the fixed-width
-// format is not guaranteed by RFC3339Nano, so compare with julianday).
-const tasksReadyWhere = `t.status = 'pending'
-	AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks p ON p.run_id = d.run_id AND p.id = d.dep_id
-	                WHERE d.run_id = t.run_id AND d.task_id = t.id AND p.status != 'passed')
-	AND (t.not_before IS NULL OR julianday(t.not_before) <= julianday(?))`
-
-// ReadyTasks: pending, all deps passed, not_before NULL or <= now; (tier, id) order.
-func (s *Store) ReadyTasks(ctx context.Context, run string, now time.Time) ([]string, error) {
-	rows, err := s.writer.QueryContext(ctx, `SELECT t.id FROM tasks t WHERE t.run_id = ? AND `+tasksReadyWhere+` ORDER BY t.tier, t.id`,
-		run, timestamp(now))
-	if err != nil {
-		return nil, fmt.Errorf("state: ready %s: %w", run, err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// IsReady re-checks one task inside an apply transaction (same rule).
-func IsReady(tx *sql.Tx, run, id string, now time.Time) (bool, error) {
-	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM tasks t WHERE t.run_id = ? AND t.id = ? AND `+tasksReadyWhere,
-		run, id, timestamp(now)).Scan(&n)
-	if err != nil {
-		return false, fmt.Errorf("state: is ready %s/%s: %w", run, id, err)
-	}
-	return n > 0, nil
-}
-
-// CountActive counts tasks in running or verifying (capacity check), inside a tx.
-func CountActive(tx *sql.Tx, run string) (int, error) {
-	var n int
-	if err := tx.QueryRow(`SELECT count(*) FROM tasks WHERE run_id = ? AND status IN ('running','verifying')`, run).Scan(&n); err != nil {
-		return 0, fmt.Errorf("state: count active %s: %w", run, err)
-	}
-	return n, nil
-}
-
 // TaskUpdate sets only the non-nil fields.
 type TaskUpdate struct {
 	NotBefore                          **time.Time // pointer to nil pointer clears it

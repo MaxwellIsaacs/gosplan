@@ -373,6 +373,23 @@ func signBody(ctx context.Context, key ed25519.PrivateKey, payloadType string, b
 
 // WriteEnvelope writes env as JSON (0644) via a temp file and rename.
 func WriteEnvelope(path string, env *dsse.Envelope) error {
+	return writeEnvelope(path, env)
+}
+
+// SignVerdictJSON parses verdictJSON (`nr verify --json` output), signs it
+// as in.Verdict and writes the envelope to path. in.Verdict is ignored.
+func SignVerdictJSON(ctx context.Context, key ed25519.PrivateKey, verdictJSON []byte, in Input, path string) error {
+	if err := json.Unmarshal(verdictJSON, &in.Verdict); err != nil {
+		return fmt.Errorf("parse verdict: %w", err)
+	}
+	env, err := Sign(ctx, key, in)
+	if err != nil {
+		return err
+	}
+	return writeEnvelope(path, env)
+}
+
+func writeEnvelope(path string, env *dsse.Envelope) error {
 	data, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return err

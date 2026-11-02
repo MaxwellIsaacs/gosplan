@@ -156,97 +156,6 @@ func TestTasksImportAtomic(t *testing.T) {
 	}
 }
 
-func TestTasksReadyHonoursNotBefore(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	if err := s.ImportRun(ctx, "r1", "/p", "abc", tasksTestSpec(t)); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	future := now.Add(time.Minute)
-	nb := &future
-	if err := s.Immediate(ctx, func(tx *sql.Tx) error {
-		return UpdateTask(tx, "r1", "1.a", TaskUpdate{NotBefore: &nb})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.ReadyTasks(ctx, "r1", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"2.b"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("before backoff ends: %v, want %v", got, want)
-	}
-	got, _ = s.ReadyTasks(ctx, "r1", future.Add(time.Second))
-	if want := []string{"1.a", "2.b"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("after: %v, want %v", got, want)
-	}
-}
-
-func TestTasksReadyNeedsAllDeps(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	if err := s.ImportRun(ctx, "r1", "/p", "abc", tasksTestSpec(t)); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	tasksSetStatus(t, s, "r1", "1.a", "passed")
-	tasksSetStatus(t, s, "r1", "2.a", "passed")
-	tasksSetStatus(t, s, "r1", "2.b", "running")
-	got, _ := s.ReadyTasks(ctx, "r1", now)
-	if len(got) != 0 {
-		t.Errorf("3.a ready with 2.b running: %v", got)
-	}
-	tasksSetStatus(t, s, "r1", "2.b", "passed")
-	got, _ = s.ReadyTasks(ctx, "r1", now)
-	if want := []string{"3.a"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
-	}
-}
-
-func TestTasksIsReadyMatchesReadyTasks(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	if err := s.ImportRun(ctx, "r1", "/p", "abc", tasksTestSpec(t)); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	future := now.Add(time.Hour)
-	nb := &future
-	tasksSetStatus(t, s, "r1", "1.a", "passed")
-	tasksSetStatus(t, s, "r1", "2.a", "failed")
-	if err := s.Immediate(ctx, func(tx *sql.Tx) error {
-		return UpdateTask(tx, "r1", "2.b", TaskUpdate{NotBefore: &nb})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, at := range []time.Time{now, future} {
-		ready, err := s.ReadyTasks(ctx, "r1", at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		in := map[string]bool{}
-		for _, id := range ready {
-			in[id] = true
-		}
-		err = s.Immediate(ctx, func(tx *sql.Tx) error {
-			for _, id := range []string{"1.a", "2.a", "2.b", "3.a"} {
-				ok, err := IsReady(tx, "r1", id, at)
-				if err != nil {
-					return err
-				}
-				if ok != in[id] {
-					t.Errorf("at %v: IsReady(%s) = %v, ReadyTasks has it = %v", at, id, ok, in[id])
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestTasksUpdateTask(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
@@ -301,10 +210,6 @@ func TestTasksFinishRunAndIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Immediate(ctx, func(tx *sql.Tx) error {
-		n, err := CountActive(tx, "r1")
-		if err != nil || n != 0 {
-			t.Errorf("CountActive = %d, %v", n, err)
-		}
 		return FinishRun(tx, time.Now(), "r1", "halted", "stop")
 	}); err != nil {
 		t.Fatal(err)
@@ -313,13 +218,4 @@ func TestTasksFinishRunAndIntegration(t *testing.T) {
 	if err != nil || run.Status != "halted" || run.FinishedAt == nil || run.IntegrationBranch != "nr/r1" || run.IntegrationSHA != "feed" {
 		t.Errorf("run = %+v err=%v", run, err)
 	}
-	tasksSetStatus(t, s, "r1", "1.a", "running")
-	tasksSetStatus(t, s, "r1", "2.a", "verifying")
-	tasksSetStatus(t, s, "r1", "2.b", "passed")
-	_ = s.Immediate(ctx, func(tx *sql.Tx) error {
-		if n, _ := CountActive(tx, "r1"); n != 2 {
-			t.Errorf("CountActive = %d, want 2", n)
-		}
-		return nil
-	})
 }

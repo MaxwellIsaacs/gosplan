@@ -42,7 +42,7 @@ const exitBelowThreshold = 10
 type Options struct {
 	Project           string
 	BaseSHA, HeadSHA  string        // full SHAs
-	Gremlins          string        // binary; default "gremlins"
+	Gremlins          string        // binary (runner.Defaults has nr run's)
 	Workers           int           // default 2
 	TimeoutCoeff      int           // default 60
 	ThresholdEfficacy float64       // 0 = none; written to the YAML only
@@ -76,9 +76,6 @@ type Report struct {
 }
 
 func (o Options) withDefaults() Options {
-	if o.Gremlins == "" {
-		o.Gremlins = "gremlins"
-	}
 	if o.Workers <= 0 {
 		o.Workers = 2
 	}

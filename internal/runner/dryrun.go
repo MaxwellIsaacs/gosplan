@@ -25,15 +25,15 @@ func DryRun(dir string, w io.Writer) error {
 		fmt.Fprintf(w, "  %-8s tier %d  deps [%s] (%s)\n", t.ID, t.Tier, strings.Join(t.Deps, ", "), t.DepsSource)
 	}
 	fmt.Fprintln(w, "ready order if every task passes:")
-	for i, wave := range ReadyWaves(sp) {
+	for i, wave := range readyWaves(sp) {
 		fmt.Fprintf(w, "  %d: %s\n", i+1, strings.Join(wave, " "))
 	}
 	return nil
 }
 
-// ReadyWaves simulates a run in which every task passes: each wave is the set
+// readyWaves simulates a run in which every task passes: each wave is the set
 // of tasks ready once every earlier wave has passed, in (tier, id) order.
-func ReadyWaves(sp *spec.Spec) [][]string {
+func readyWaves(sp *spec.Spec) [][]string {
 	status := map[string]string{}
 	for _, t := range sp.Tasks {
 		status[t.ID] = "pending"

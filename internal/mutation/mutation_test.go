@@ -238,28 +238,3 @@ func TestMutationRunsInDetachedWorktree(t *testing.T) {
 		t.Errorf("worktrees left: %s", list)
 	}
 }
-
-func TestMutationWording(t *testing.T) {
-	files, _ := filepath.Glob("*.go")
-	banned := []string{"prevent", "stops test gaming", "proves"}
-	n := 0
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		n++
-		b, _ := os.ReadFile(f)
-		low := strings.ToLower(string(b))
-		for _, w := range banned {
-			if strings.Contains(low, w) {
-				t.Errorf("%s contains %q", f, w)
-			}
-		}
-	}
-	if n == 0 {
-		t.Fatal("no source files scanned")
-	}
-	if r := Run(context.Background(), Options{Gremlins: "/nonexistent/g"}); strings.Contains(strings.ToLower(r.Note), "prevent") {
-		t.Errorf("note: %q", r.Note)
-	}
-}

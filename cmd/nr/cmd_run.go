@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
-	"time"
 
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/runner"
@@ -43,22 +42,23 @@ func cmdRun(args []string) int {
 	fs.StringVar(&o.SpecDir, "spec", "", "spec directory (prompts/sequence.txt, prompts/<id>.md)")
 	fs.StringVar(&o.Project, "project", "", "project git repo")
 	fs.StringVar(&o.StateDir, "state-dir", "", "state directory (default $XDG_STATE_HOME/nightrunner/<project>-<hash>)")
-	fs.StringVar(&o.BaseRef, "base", "HEAD", "base ref of a new run, resolved once to a full SHA")
+	d := runner.Defaults
+	fs.StringVar(&o.BaseRef, "base", d.BaseRef, "base ref of a new run, resolved once to a full SHA")
 	fs.StringVar(&o.RunID, "run", "", "resume this run id")
-	fs.IntVar(&o.MaxParallel, "max-parallel", 3, "most tasks running or verifying at once")
-	fs.IntVar(&o.MaxAttempts, "max-attempts", 3, "attempts per task")
-	fs.DurationVar(&o.StallTimeout, "stall-timeout", core.StallTimeout, "kill a worker silent for this long")
-	fs.DurationVar(&o.RetryBase, "retry-base", core.BaseRetryDelay, "retry backoff base: min(base*2^(n-1), 5m)")
-	fs.StringVar(&o.Claude, "claude", "claude", "claude binary")
-	fs.StringVar(&o.Model, "model", "sonnet", "model for attempt 1")
-	fs.StringVar(&o.RetryModel, "retry-model", "opus", "model for later attempts")
-	fs.IntVar(&o.MaxTurns, "max-turns", 200, "claude --max-turns")
+	fs.IntVar(&o.MaxParallel, "max-parallel", d.MaxParallel, "most tasks running or verifying at once")
+	fs.IntVar(&o.MaxAttempts, "max-attempts", d.MaxAttempts, "attempts per task")
+	fs.DurationVar(&o.StallTimeout, "stall-timeout", d.StallTimeout, "kill a worker silent for this long")
+	fs.DurationVar(&o.RetryBase, "retry-base", d.RetryBase, "retry backoff base: min(base*2^(n-1), 5m)")
+	fs.StringVar(&o.Claude, "claude", d.Claude, "claude binary")
+	fs.StringVar(&o.Model, "model", d.Model, "model for attempt 1")
+	fs.StringVar(&o.RetryModel, "retry-model", d.RetryModel, "model for later attempts")
+	fs.IntVar(&o.MaxTurns, "max-turns", d.MaxTurns, "claude --max-turns")
 	fs.StringVar(&o.NRBin, "nr-bin", "", "nr binary used for `nr verify` (default: this binary)")
-	fs.DurationVar(&o.VerifyTimeout, "verify-timeout", 2*time.Hour, "stop one `nr verify` after this long (could not verify)")
+	fs.DurationVar(&o.VerifyTimeout, "verify-timeout", d.VerifyTimeout, "stop one `nr verify` after this long (could not verify)")
 	fs.StringVar(&o.AttestKey, "attest-key", "", "ed25519 private key to sign verdicts (default: unsigned)")
 	fs.BoolVar(&o.RequireAttest, "require-attest", false, "fail before any task runs when no key is usable")
-	fs.StringVar(&o.Mutation, "mutation", runner.MutationAdvisory, "advisory|off: gremlins after each pass (never decides)")
-	fs.StringVar(&o.Gremlins, "gremlins", "gremlins", "gremlins binary")
+	fs.StringVar(&o.Mutation, "mutation", d.Mutation, "advisory|off: gremlins after each pass (never decides)")
+	fs.StringVar(&o.Gremlins, "gremlins", d.Gremlins, "gremlins binary")
 	probe := onOff(true)
 	fs.Var(&probe, "usage-probe", "run the $0 `claude -p /usage` probe when windows are stale (true|false)")
 	dry := fs.Bool("dry-run", false, "validate the spec, print tasks and ready order; touch nothing")
