@@ -1,0 +1,108 @@
+# Trust model until D7: workers share the orchestrator's uid
+
+Until D7 gives workers a separate uid (and a cgroup), every `claude` worker
+runs as the same OS user as `nr run`. A worker that wants to can read and
+write anything that user can reach: `nr.db`, `events.jsonl`, the state
+directory, the project repo's `.git` (objects, refs, config), the attest key
+file, other workers' worktrees. Nothing in this document makes the
+orchestrator's state protected from the worker. What `nr run` does instead
+is defence in depth plus detection: it keeps the facts it decides on in its
+own memory, re-derives what it can from content-addressed git objects, and
+halts loudly when what is on disk disagrees.
+
+Where things live:
+
+- `<state>/nr.db`, `<state>/runs/<run>/` and the task worktrees
+  `<state>/worktrees/<run>/<task>` are all under one state directory. A
+  worker's cwd is its worktree, so `nr.db` is three directories up.
+- The state dir is created `0700` and `nr.db*`, `events.jsonl`, `state.json`
+  and `report.json` `0600`. That is hygiene against other local users only;
+  it is not a boundary against a worker, which runs as the owner.
+- Task branches `nr/<run>/<task>` and the integration branch
+  `nr/<run>/integration` are refs in the project repo. A worktree made with
+  `git worktree add` shares the project's object store, refs and config, so
+  a worker can move any ref, including the integration branch and other
+  tasks' branches.
+- The worker environment carries `NR_RUN`, `NR_TASK` and `NR_ATTEMPT`
+  (conformance `TestRunWorkerEnv` requires all three). No state path is
+  exported; the worker can find the state dir from its cwd anyway.
+
+## Defended: a tampered result cannot pass without a halt
+
+- **Forged task status, base, head, scope, attempt counts in `nr.db`.**
+  Dispatch, verify inputs, integration and completion read the
+  orchestrator's in-memory copy of the run, not the DB. Every transaction
+  first reads every task row and the run row and compares them with memory;
+  any difference rolls back and halts the run `halted`, reason
+  `state_tampered: <table> row <id>: <field> db=… mem=…`, exit 1. The
+  run key re-checks every 2s even when nothing is being written. (The
+  reviewer's `dbother`, `dbbase2` and `dbpass` cases.)
+- **Verify base.** A task's base is recomputed, never read back: the run
+  base with the dependencies' verified heads merged in order, by
+  `wt.ComputeBase` (plumbing only: `merge-base`, `merge-tree`,
+  `commit-tree`, fixed identity and dates), so the same SHAs give the same
+  base every time. The recomputed base is what `nr verify --base` gets; it
+  is written to the DB for the record.
+- **Verify head.** The head is resolved once, through gitx, when the worker
+  exits, and held in memory. Verify and integration use that SHA. Moving the
+  task branch afterwards changes nothing the orchestrator uses.
+- **Integration.** A task is merged only if this process's in-memory
+  verdict for its attempt is a pass for exactly its recomputed base and its
+  resolved head, and the verdict JSON names that same base and head. Heads
+  are merged by SHA (no ref name is resolved), and afterwards the tip is
+  recomputed from the same SHAs and the branch re-resolved; any difference
+  halts `state_inconsistent`.
+- **Resume (`nr run --run ID`) treats the DB as untrusted.** Before
+  anything runs: the event log must replay to the DB's task statuses, the
+  DB's integration tip must equal the one the log's `run_finished` records
+  (and the branch), and each task's `base_sha` must equal the base its last
+  `launch` event names. Then every task recorded `passed` is verified again
+  by SHA against its recomputed base. `nr run` never passes `--cache` to
+  `nr verify`, so no cached verdict is consulted, on resume or otherwise.
+  Any failure halts `state_tampered` or `state_inconsistent`.
+- **End of run.** `nr run` runs the `nr replay --check` logic in-process:
+  the DB must still equal memory, `events.jsonl` must replay to memory's
+  statuses, and the branch and the log must name the tip this process
+  produced. A mismatch halts `state_inconsistent`, exit 1.
+
+## Detected: halts loudly
+
+- Any write to `tasks` or `runs` between two orchestrator steps
+  (`state_tampered`).
+- A forged pass that survives into a resume (the re-verify fails).
+- An integration branch moved after integration, or a log/DB tip mismatch
+  (`state_inconsistent` at the end of the run, `state_tampered` on resume).
+- A worker holding the SQLite lock: past one minute of `SQLITE_BUSY` the run
+  halts `state_locked` instead of retrying forever.
+- A run that can no longer progress (a task ready but never dispatched,
+  running with no worker, or verifying with no verify for two minutes) halts
+  `no_progress`, naming the tasks.
+
+## Still open until D7
+
+- **Consistent forgery of DB and log together while `nr run` is down.** The
+  resume checks compare the DB with `events.jsonl`; a worker (or a process it
+  left behind) that edits both the same way, and keeps every `passed` task's
+  recorded head pointing at a commit that really does pass `nr verify`, is
+  not detected. The re-verify still means only content that passes the
+  verifier can be integrated.
+- **Denial of service.** A worker can halt the run at will (any DB write
+  does it), hold the DB lock (halts after a minute), fill the disk, or kill
+  the orchestrator. It can reset its own or another task's attempt counters
+  while `nr run` is down, buying extra retries (quota).
+- **The project repo's shared object store, refs and config.** Objects are
+  content-addressed, so a worker cannot change what a SHA names. But it can
+  write `.git/config` (gitx disables only system and global config, hooks,
+  fsmonitor, attributes files and replace objects), add
+  `objects/info/alternates`, or graft history with `info/grafts`, which can
+  change merge bases and `rev-list` counts that `nr verify` and
+  `ComputeBase` see. It can move every ref, including `main`, which
+  `nr run` never writes but does not guard either.
+- **Escaping the process group.** A child that calls `setsid()` leaves the
+  worker's process group and is not killed with it; it can keep running,
+  editing worktrees and the DB, after the attempt ends. D7 scopes workers
+  with a cgroup (kill the cgroup, not the group).
+- **The attest key file** is readable by the worker if it is anywhere the
+  user can read. A signed verdict means only that the key holder made the
+  statement.
+- **Reading other tasks' worktrees and the spec.** Nothing stops it.

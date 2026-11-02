@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -172,14 +173,25 @@ func (h *fakeHandle) Kill() error {
 
 // fakeVerifier returns scripted outcomes and records every request.
 type fakeVerifier struct {
-	outcome func(task string, call int) core.VerifyOutcome
+	outcome    func(task string, call int) core.VerifyOutcome
+	outcomeReq func(req core.VerifyRequest) core.VerifyOutcome // wins over outcome
 
 	mu    sync.Mutex
 	calls []core.VerifyRequest
 	times []time.Time
 }
 
-var passOutcome = core.VerifyOutcome{Exit: 0, Result: "pass", VerdictJSON: []byte(`{"result":"pass"}`)}
+var passOutcome = core.VerifyOutcome{Exit: 0, Result: "pass"}
+
+// verdictFor fills VerdictJSON (when the script left it empty) the way
+// nr verify would: it names the base and head it was asked about.
+func verdictFor(o core.VerifyOutcome, req core.VerifyRequest) core.VerifyOutcome {
+	if o.VerdictJSON == nil && o.Exit != 2 {
+		b, _ := json.Marshal(map[string]any{"result": o.Result, "base_sha": req.Base, "head_sha": req.Head})
+		o.VerdictJSON = b
+	}
+	return o
+}
 
 func (v *fakeVerifier) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOutcome, error) {
 	v.mu.Lock()
@@ -192,10 +204,13 @@ func (v *fakeVerifier) Verify(ctx context.Context, req core.VerifyRequest) (core
 	v.calls = append(v.calls, req)
 	v.times = append(v.times, time.Now())
 	v.mu.Unlock()
-	if v.outcome == nil {
-		return passOutcome, nil
+	if v.outcomeReq != nil {
+		return verdictFor(v.outcomeReq(req), req), nil
 	}
-	return v.outcome(req.Task, n+1), nil
+	if v.outcome == nil {
+		return verdictFor(passOutcome, req), nil
+	}
+	return verdictFor(v.outcome(req.Task, n+1), req), nil
 }
 
 func (v *fakeVerifier) callsFor(task string) []core.VerifyRequest {
@@ -210,12 +225,29 @@ func (v *fakeVerifier) callsFor(task string) []core.VerifyRequest {
 	return out
 }
 
-// fakeWorkspace makes temp dirs and returns a fixed head per task.
+// fakeWorkspace makes temp dirs and returns a fixed head per task. Bases
+// and integration tips are strings naming their inputs, so they are
+// deterministic like wt's.
 type fakeWorkspace struct {
 	prepareErr map[string]error
+	heads      map[string]string // branch base name -> head override
+	computeErr func(base string, heads []string) error
 
 	mu       sync.Mutex
 	prepares []core.PrepareRequest
+	refs     map[string]string // integration branches
+}
+
+func (w *fakeWorkspace) ComputeBase(ctx context.Context, project, base string, heads []string) (string, error) {
+	if w.computeErr != nil {
+		if err := w.computeErr(base, heads); err != nil {
+			return "", err
+		}
+	}
+	if len(heads) == 0 {
+		return base, nil
+	}
+	return "merge(" + base + "+" + strings.Join(heads, "+") + ")", nil
 }
 
 func (w *fakeWorkspace) Prepare(ctx context.Context, req core.PrepareRequest) (core.Prepared, error) {
@@ -229,17 +261,33 @@ func (w *fakeWorkspace) Prepare(ctx context.Context, req core.PrepareRequest) (c
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return core.Prepared{}, err
 	}
-	return core.Prepared{Dir: dir, Branch: "nr/" + req.Run + "/" + req.Task, BaseSHA: "base-" + req.Task}, nil
+	base, _ := w.ComputeBase(ctx, req.Project, req.BaseSHA, req.DepHeads)
+	return core.Prepared{Dir: dir, Branch: "nr/" + req.Run + "/" + req.Task, BaseSHA: base}, nil
 }
 
 func (w *fakeWorkspace) Head(ctx context.Context, project, branch string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if tip, ok := w.refs[branch]; ok {
+		return tip, nil
+	}
+	if h, ok := w.heads[path.Base(branch)]; ok {
+		return h, nil
+	}
 	return "head-" + path.Base(branch), nil
 }
 
 func (w *fakeWorkspace) Remove(ctx context.Context, project, dir string) error { return nil }
 
 func (w *fakeWorkspace) Integrate(ctx context.Context, project, branch, baseSHA string, heads []string) (string, error) {
-	return "", fmt.Errorf("fakeWorkspace: Integrate not used")
+	tip, _ := w.ComputeBase(ctx, project, baseSHA, heads)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.refs == nil {
+		w.refs = map[string]string{}
+	}
+	w.refs[branch] = tip
+	return tip, nil
 }
 
 func (w *fakeWorkspace) prepareFor(task string) (core.PrepareRequest, bool) {
@@ -320,23 +368,49 @@ func newHarness(t *testing.T, tasks ...spec.Task) *harness {
 	return h
 }
 
-// run runs a fresh Reconciler to completion (20s cap) and returns the status.
+// run runs a fresh Reconciler to completion (40s cap) and returns the status.
 func (h *harness) run() string {
+	h.t.Helper()
+	return h.runOutcome().Status
+}
+
+// runOutcome is run, returning the whole Outcome.
+func (h *harness) runOutcome() Outcome {
 	h.t.Helper()
 	r, err := New(h.cfg)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	status, err := r.Run(ctx)
 	if err != nil {
 		h.t.Fatalf("Run: %v", err)
 	}
 	if ctx.Err() != nil {
-		h.t.Fatalf("Run did not finish within 20s (status %s)", status)
+		h.t.Fatalf("Run did not finish within 40s (status %s)", status)
 	}
-	return status
+	o := r.Outcome()
+	if o.Status != status {
+		h.t.Fatalf("Run returned %s, Outcome says %s", status, o.Status)
+	}
+	return o
+}
+
+func openSecond(h *harness) (*state.Store, error) { return state.Open(h.dbPath) }
+
+// exec runs SQL on nr.db through a second connection, as a worker could.
+func (h *harness) exec(q string, args ...any) {
+	h.t.Helper()
+	s, err := state.Open(h.dbPath)
+	if err != nil {
+		h.t.Error(err)
+		return
+	}
+	defer s.Close()
+	if _, err := s.DB().Exec(q, args...); err != nil {
+		h.t.Error(err)
+	}
 }
 
 func (h *harness) task(id string) state.TaskRow {

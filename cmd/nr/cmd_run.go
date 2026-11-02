@@ -89,7 +89,11 @@ func cmdRun(args []string) int {
 		fmt.Fprintln(os.Stderr, "nr run:", err)
 		return exitError
 	}
-	fmt.Fprintf(os.Stderr, "nr run: run %s %s; report %s\n", out.Run, out.Status, out.ReportPath)
+	status := out.Status
+	if out.Reason != "" && out.Status == core.RunHalted {
+		status += " (" + out.Reason + ")"
+	}
+	fmt.Fprintf(os.Stderr, "nr run: run %s %s; report %s\n", out.Run, status, out.ReportPath)
 	switch out.Status {
 	case core.RunComplete:
 		return exitPass

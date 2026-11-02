@@ -205,7 +205,7 @@ func run(ctx context.Context, opt Options) Report {
 	if out == "" {
 		out = filepath.Join(tmp, "mutation.json")
 	}
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
 		return fail(StatusError, "output dir: %v", err)
 	}
 	if err := os.WriteFile(cfg, []byte(ConfigYAML(opt)), 0o644); err != nil {

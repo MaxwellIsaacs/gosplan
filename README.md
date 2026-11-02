@@ -31,5 +31,9 @@ binary builds with `CGO_ENABLED=0`.
 
 ## Trust boundary
 
+Workers run as the same uid as `nr run` until D7; see
+[docs/trust-until-d7.md](docs/trust-until-d7.md) for what is defended,
+what is detected and what is still open.
+
 `internal/verify`, `internal/gitx` and `testdata/golden` change only by
 human-reviewed commits.

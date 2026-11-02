@@ -1,0 +1,244 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"forgejo.local/max/nightrunner/internal/core"
+)
+
+// wantHalt checks the run halted with a reason containing every want.
+func wantHalt(t *testing.T, o Outcome, want ...string) {
+	t.Helper()
+	if o.Status != core.RunHalted {
+		t.Fatalf("status = %s (%q), want halted", o.Status, o.Reason)
+	}
+	for _, w := range want {
+		if !strings.Contains(o.Reason, w) {
+			t.Fatalf("halt reason %q lacks %q", o.Reason, w)
+		}
+	}
+}
+
+func (h *harness) launched(task string) int {
+	ls, _ := h.l.snapshot()
+	n := 0
+	for _, l := range ls {
+		if l.task == task {
+			n++
+		}
+	}
+	return n
+}
+
+// A worker marks another task passed: the next pre-check halts the run and
+// the forged task is never launched, verified or integrated.
+func TestReconcileTamperStatusHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
+	h.l.onLaunch = func(req core.LaunchRequest) {
+		if req.Ref.Task == "1.a" {
+			h.exec(`UPDATE tasks SET status = 'passed', head_sha = 'evil' WHERE id = '2.a'`)
+		}
+	}
+	o := h.runOutcome()
+	wantHalt(t, o, ReasonTampered+": ", "tasks row 2.a: status db=\"passed\" mem=\"pending\"", "head_sha")
+	if h.launched("2.a") != 0 || len(h.v.callsFor("2.a")) != 0 {
+		t.Errorf("2.a launched %d / verified %d times", h.launched("2.a"), len(h.v.callsFor("2.a")))
+	}
+	if h.w.refs[h.cfg.IntegrationBranch] != "" {
+		t.Errorf("integration ran: %v", h.w.refs)
+	}
+}
+
+// A worker moves its own task's base_sha (to hide a protected edit below
+// it): the run halts before any verify sees the forged base.
+func TestReconcileTamperBaseSHAHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.l.script = func(string, int) step {
+		s := okStep
+		s.lineGap = 100 * time.Millisecond
+		return s
+	}
+	h.l.onLaunch = func(req core.LaunchRequest) {
+		h.exec(`UPDATE tasks SET base_sha = 'forged' WHERE id = '1.a'`)
+	}
+	o := h.runOutcome()
+	wantHalt(t, o, "tasks row 1.a: base_sha db=\"forged\" mem=\"runbase\"")
+	if n := len(h.v.callsFor("1.a")); n != 0 {
+		t.Errorf("verifier called %d times after the base was forged", n)
+	}
+}
+
+// head_sha forged while the verify runs: the verdict is not recorded as a
+// pass; the run halts naming head_sha.
+func TestReconcileTamperHeadSHAHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.v.outcomeReq = func(req core.VerifyRequest) core.VerifyOutcome {
+		h.exec(`UPDATE tasks SET head_sha = 'evil' WHERE id = '1.a'`)
+		return passOutcome
+	}
+	o := h.runOutcome()
+	wantHalt(t, o, "tasks row 1.a: head_sha db=\"evil\" mem=\"head-1.a\"")
+	if st := h.task("1.a").Status; st == core.StatusPassed {
+		t.Errorf("1.a reached passed")
+	}
+	if vc := h.v.callsFor("1.a"); len(vc) != 1 || vc[0].Head != "head-1.a" {
+		t.Errorf("verify requests %+v, want one for the resolved head-1.a", vc)
+	}
+}
+
+// The integration tip in the runs row is forged mid-run (halt), and after a
+// complete run (a resume cross-checks it against events.jsonl and halts).
+func TestReconcileTamperIntegrationTipHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.l.onLaunch = func(core.LaunchRequest) {
+		h.exec(`UPDATE runs SET integration_sha = 'forged'`)
+	}
+	wantHalt(t, h.runOutcome(), "integration_sha db=\"forged\" mem=\"\"")
+
+	h2 := newHarness(t, task("1.a", 1))
+	if o := h2.runOutcome(); o.Status != core.RunComplete || o.IntegrationSHA != "merge(runbase+head-1.a)" {
+		t.Fatalf("first run = %+v", o)
+	}
+	h2.exec(`UPDATE runs SET integration_sha = 'forged'`)
+	h2.cfg.Resume = true
+	wantHalt(t, h2.runOutcome(), ReasonTampered, "integration_sha db=\"forged\", events.jsonl=\"merge(runbase+head-1.a)\"")
+}
+
+// A task that is ready but can never be dispatched halts the run
+// no_progress, naming it, instead of idling forever.
+func TestReconcileLivenessHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1), task("1.b", 1))
+	h.cfg.ProgressTimeout = 300 * time.Millisecond
+	h.w.computeErr = func(base string, heads []string) error {
+		return errors.New("git exploded")
+	}
+	o := h.runOutcome()
+	wantHalt(t, o, ReasonNoProgress+": ", "1.a (ready but not dispatched", "1.b (ready but not dispatched")
+}
+
+// Resume does not trust a recorded pass: 1.a's head is forged to an
+// unverified commit in tasks and attempts (consistent with the event log,
+// which carries no heads). The re-verify of the forged head fails and the
+// run halts state_tampered; 2.a is not relaunched.
+func TestReconcileResumeReverifiesForgedPass(t *testing.T) {
+	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
+	h.l.script = func(id string, n int) step {
+		if id == "2.a" {
+			return step{hang: true, heartbeat: 50 * time.Millisecond}
+		}
+		return okStep
+	}
+	h.v.outcomeReq = func(req core.VerifyRequest) core.VerifyOutcome {
+		if req.Head == "bad" {
+			return failOutcome("cmd:test")
+		}
+		return passOutcome
+	}
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for h.launched("2.a") == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if st, err := r.Run(ctx); err != nil || st != core.RunAborted {
+		t.Fatalf("first run = %s, %v", st, err)
+	}
+	// Crash-like state (status running), then the forgery.
+	h.exec(`UPDATE runs SET status = 'running'`)
+	h.exec(`UPDATE tasks SET head_sha = 'bad' WHERE id = '1.a'`)
+	h.exec(`UPDATE attempts SET head_sha = 'bad' WHERE task_id = '1.a'`)
+	launchesBefore := h.launched("2.a")
+
+	h.cfg.Resume = true
+	o := h.runOutcome()
+	wantHalt(t, o, ReasonTampered, "task 1.a is recorded passed, but re-verifying runbase..bad fails")
+	vc := h.v.callsFor("1.a")
+	if last := vc[len(vc)-1]; last.Head != "bad" || last.Base != "runbase" {
+		t.Errorf("re-verify request %+v", last)
+	}
+	if h.launched("2.a") != launchesBefore {
+		t.Errorf("2.a relaunched after a failed re-verify")
+	}
+}
+
+// A clean resume re-verifies the passed task (once) and finishes.
+func TestReconcileResumeReverifiesPass(t *testing.T) {
+	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.l.script = func(id string, n int) step {
+		if id == "2.a" && n == 1 {
+			return step{hang: true, heartbeat: 50 * time.Millisecond}
+		}
+		return okStep
+	}
+	go func() {
+		for h.launched("2.a") == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if st, _ := r.Run(ctx); st != core.RunAborted {
+		t.Fatalf("first run = %s", st)
+	}
+	h.exec(`UPDATE runs SET status = 'running'`)
+	h.cfg.Resume = true
+	if o := h.runOutcome(); o.Status != core.RunComplete {
+		t.Fatalf("resume = %+v", o)
+	}
+	if n := len(h.v.callsFor("1.a")); n != 2 {
+		t.Errorf("1.a verified %d times, want 2 (run, then resume)", n)
+	}
+	if h.launched("1.a") != 1 {
+		t.Errorf("1.a relaunched on resume")
+	}
+}
+
+// Another process holding the SQLite write lock past LockTimeout halts the
+// run state_locked instead of retrying forever.
+func TestReconcileStateLockedHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.LockTimeout = 200 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	locked := make(chan struct{})
+	h.l.onLaunch = func(core.LaunchRequest) {
+		go func() {
+			s, err := openSecond(h)
+			if err != nil {
+				t.Error(err)
+				close(locked)
+				return
+			}
+			defer s.Close()
+			tx, err := s.DB().Begin() // BEGIN IMMEDIATE: holds the write lock
+			if err != nil {
+				t.Error(err)
+				close(locked)
+				return
+			}
+			close(locked)
+			<-release
+			_ = tx.Rollback()
+		}()
+		<-locked
+	}
+	start := time.Now()
+	o := h.runOutcome()
+	wantHalt(t, o, ReasonLocked+": nr.db stayed locked")
+	if d := time.Since(start); d > 25*time.Second {
+		t.Errorf("halt took %v", d)
+	}
+}

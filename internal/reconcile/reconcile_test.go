@@ -59,8 +59,8 @@ func TestReconcileDiamondCompletes(t *testing.T) {
 		t.Errorf("3.a Prepare BaseSHA = %q, want the run base", p.BaseSHA)
 	}
 	vc := h.v.callsFor("3.a")
-	if len(vc) != 1 || vc[0].Base != "base-3.a" || vc[0].Head != "head-3.a" || vc[0].EventLog != h.cfg.EventLog {
-		t.Errorf("3.a verify requests = %+v, want one with base-3.a..head-3.a", vc)
+	if want := "merge(runbase+head-2.a+head-2.b)"; len(vc) != 1 || vc[0].Base != want || vc[0].Head != "head-3.a" || vc[0].EventLog != h.cfg.EventLog {
+		t.Errorf("3.a verify requests = %+v, want one with %s..head-3.a", vc, want)
 	}
 	evs, err := events.ReadFile(h.cfg.EventLog) // validates
 	if err != nil {
@@ -233,6 +233,10 @@ func TestReconcileMaxParallel(t *testing.T) {
 	}
 }
 
+// Two reconcilers on one run (the run lock normally prevents this): both
+// plan a dispatch before either applies. The winner's write is foreign to
+// the loser, whose pre-check halts the run state_tampered without starting
+// a second attempt.
 func TestReconcileDispatchRecheck(t *testing.T) {
 	h := newHarness(t, task("1.a", 1), task("1.b", 1))
 	h.cfg.MaxParallel = 1
@@ -251,6 +255,12 @@ func TestReconcileDispatchRecheck(t *testing.T) {
 	r2, err := New(cfg2)
 	if err != nil {
 		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, r := range []*Reconciler{r1, r2} {
+		if err := r.load(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Both reconcilers finish planning (both see 0 active) before either applies.
@@ -277,13 +287,14 @@ func TestReconcileDispatchRecheck(t *testing.T) {
 	r1.afterReconcile, r2.afterReconcile = record, record
 	r1.queue.Add("task/1.a")
 	r2.queue.Add("task/1.b")
-	ctx := context.Background()
 	var wg sync.WaitGroup
 	for _, r := range []*Reconciler{r1, r2} {
 		wg.Add(1)
 		go func(r *Reconciler) { defer wg.Done(); r.processNextWorkItem(ctx) }(r)
 	}
 	wg.Wait()
+	r1.cancelChildren()
+	r2.cancelChildren()
 	r1.bg.Wait()
 	r2.bg.Wait()
 	r1.queue.ShutDown()
@@ -293,20 +304,15 @@ func TestReconcileDispatchRecheck(t *testing.T) {
 	if n1+n2 != 1 {
 		t.Fatalf("attempt rows: 1.a=%d 1.b=%d, want exactly one in total (MaxParallel 1)", n1, n2)
 	}
-	winner, loser, lq := "task/1.a", "task/1.b", r2.queue
+	// The winner's next write may then see the loser's halt as foreign too.
+	loser, lr := "task/1.b", r2
 	if n2 == 1 {
-		winner, loser, lq = "task/1.b", "task/1.a", r1.queue
+		loser, lr = "task/1.a", r1
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if errs[winner] != nil {
-		t.Errorf("%s: %v, want nil", winner, errs[winner])
-	}
-	if !errors.Is(errs[loser], core.ErrConflict) {
-		t.Errorf("%s: %v, want core.ErrConflict", loser, errs[loser])
-	}
-	if got := lq.NumRequeues(loser); got != 1 {
-		t.Errorf("%s requeues = %d, want 1 (AddRateLimited)", loser, got)
+	if !errors.Is(errs[loser], errHalted) || !strings.HasPrefix(lr.haltReason, ReasonTampered+": tasks row") {
+		t.Errorf("%s: %v, halt %q; want a state_tampered halt naming the tasks row", loser, errs[loser], lr.haltReason)
 	}
 }
 
@@ -506,6 +512,7 @@ func TestReconcileRecoversLostLease(t *testing.T) {
 	if err := h.store.SetLeaseProcess(ctx, ref, pid, pid); err != nil {
 		t.Fatal(err)
 	}
+	h.cfg.Resume = true
 
 	if got := h.run(); got != core.RunComplete {
 		t.Fatalf("run status = %s", got)

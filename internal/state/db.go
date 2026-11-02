@@ -64,7 +64,13 @@ func Open(path string) (*Store, error) {
 	if err := checkPath(path); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// 0700 dir, 0600 files: hygiene against other local users only. A
+	// worker runs as this same uid and can still read and write all of it
+	// (docs/trust-until-d7.md).
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("state: %w", err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("state: %w", err)
 	}
 	db, err := sql.Open("sqlite", writerDSN(path))
@@ -76,6 +82,12 @@ func Open(path string) (*Store, error) {
 	if err := s.init(context.Background()); err != nil {
 		db.Close()
 		return nil, err
+	}
+	for _, f := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(f, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			db.Close()
+			return nil, fmt.Errorf("state: %w", err)
+		}
 	}
 	return s, nil
 }
@@ -134,6 +146,23 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, fmt.Errorf("state: %s has schema version %d, want %d", path, v, schemaVersion)
 	}
 	return &Store{Now: time.Now, writer: db, path: path, readOnly: true}, nil
+}
+
+// IsBusy reports whether err is SQLITE_BUSY or SQLITE_LOCKED: another
+// connection holds a lock this one waited busy_timeout for.
+func IsBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	var c interface{ Code() int }
+	if errors.As(err, &c) {
+		switch c.Code() & 0xff {
+		case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
 }
 
 // Close closes the database.

@@ -12,9 +12,11 @@ import (
 	"forgejo.local/max/nightrunner/internal/events"
 )
 
-// AttemptStart is the input of StartAttempt.
+// AttemptStart is the input of StartAttempt. BaseSHA and Branch go into the
+// launch event, so the log records the base each attempt started from.
 type AttemptStart struct {
 	Run, Task, SessionID, Model, Owner, StreamPath string
+	BaseSHA, Branch                                string
 }
 
 // StartAttempt (inside the dispatch tx): n = tasks.attempts_used + 1,
@@ -51,7 +53,9 @@ func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, e
 	if _, err := tx.Exec(`UPDATE tasks SET attempts_used = ? WHERE run_id = ? AND id = ?`, n, a.Run, a.Task); err != nil {
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: %w", a.Run, a.Task, err)
 	}
-	if err := AppendEvent(tx, now, a.Run, a.Task, events.Launch, events.LaunchData{Attempt: n, Model: a.Model, SessionID: a.SessionID}); err != nil {
+	if err := AppendEvent(tx, now, a.Run, a.Task, events.Launch, events.LaunchData{
+		Attempt: n, Model: a.Model, SessionID: a.SessionID, BaseSHA: a.BaseSHA, Branch: a.Branch,
+	}); err != nil {
 		return core.AttemptRef{}, err
 	}
 	return core.AttemptRef{Run: a.Run, Task: a.Task, Attempt: n, AttemptID: id}, nil

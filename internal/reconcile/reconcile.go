@@ -12,6 +12,7 @@ package reconcile
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -33,22 +34,30 @@ import (
 // Config wires a Reconciler. Zero durations and counts take the defaults
 // documented on each field.
 type Config struct {
-	Run              string
-	Project          string                    // absolute
-	WorktreeRoot     string                    // <state>/worktrees
-	RunDir           string                    // <state>/runs/<run>
-	MaxParallel      int                       // default 3
-	MaxAttempts      int                       // default 3
-	StallTimeout     time.Duration             // default core.StallTimeout
-	LeaseCheck       time.Duration             // default 15s
-	VerifyRetryDelay time.Duration             // default 30s
-	RetryDelay       func(n int) time.Duration // default core.RetryDelay
-	Workers          int                       // queue workers, default 2
+	Run               string
+	Project           string                    // absolute
+	WorktreeRoot      string                    // <state>/worktrees
+	RunDir            string                    // <state>/runs/<run>
+	IntegrationBranch string                    // default nr/<run>/integration
+	Resume            bool                      // the run existed before this process: treat the DB as untrusted
+	MaxParallel       int                       // default 3
+	MaxAttempts       int                       // default 3
+	StallTimeout      time.Duration             // default core.StallTimeout
+	LeaseCheck        time.Duration             // default 15s
+	VerifyRetryDelay  time.Duration             // default 30s
+	LockTimeout       time.Duration             // default 1m: nr.db busy this long halts state_locked
+	ProgressTimeout   time.Duration             // default 2m: a task stuck this long halts no_progress
+	RetryDelay        func(n int) time.Duration // default core.RetryDelay
+	Workers           int                       // queue workers, default 2
 
-	Store     *state.Store
-	Launcher  core.Launcher
-	Verifier  core.Verifier
+	Store    *state.Store
+	Launcher core.Launcher
+	Verifier core.Verifier
+	// Workspace must also implement BaseComputer.
 	Workspace core.Workspace
+	// ResetWorktree, if set, puts a worktree back at base before every
+	// launch, so a retry (or a reused worktree) starts clean.
+	ResetWorktree func(ctx context.Context, dir, base string) error
 	// BuildLaunch turns a task + attempt into argv/env (5.a supplies the real
 	// claude argv). Prompt text comes from BuildPrompt. The reconciler
 	// overrides Ref and StreamPath, and fills Dir and StderrPath when empty.
@@ -59,6 +68,29 @@ type Config struct {
 	OnVerdict   core.VerdictHook                                                       // optional, runs after the verdict is recorded
 	EventLog    string                                                                 // default <RunDir>/events.jsonl, flushed after each applied step
 	Now         func() time.Time                                                       // default time.Now
+}
+
+// BaseComputer recomputes a task base from the run base and the dependency
+// heads (wt.Git.ComputeBase). It must be deterministic: the same inputs give
+// the same SHA, so a base is recomputed, never read back from the DB.
+type BaseComputer interface {
+	ComputeBase(ctx context.Context, project, base string, heads []string) (string, error)
+}
+
+// conflictInfo is implemented by merge-conflict errors that name the head
+// and the paths (wt.MergeConflict).
+type conflictInfo interface {
+	ConflictHead() string
+	ConflictPaths() []string
+}
+
+// Outcome is how Run ended.
+type Outcome struct {
+	Status            string
+	Reason            string // halt reason (one of the Reason* prefixes, or "not passed: ...")
+	IntegrationBranch string
+	IntegrationSHA    string
+	Notes             []string
 }
 
 // Result tells the worker loop when to look at the key again.
@@ -98,13 +130,28 @@ type verifyTask struct {
 // Reconciler drives one run. Create it with New; call Run once.
 type Reconciler struct {
 	cfg   Config
+	base  BaseComputer
 	owner string
 	queue workqueue.TypedRateLimitingInterface[string]
+
+	// stateMu serialises every DB write that touches tasks or runs with the
+	// memory update that mirrors it (see apply).
+	stateMu    sync.Mutex
+	mem        *memState
+	haltReason string
+	busySince  time.Time
+	stuckSince map[string]time.Time
+	notes      []string
 
 	mu       sync.Mutex
 	live     map[string]*liveTask   // task id -> worker started by this process
 	verifies map[string]*verifyTask // task id -> verify started by this process
 	verifyAt map[string]time.Time   // task id -> earliest verify retry
+
+	mine map[int64]bool // attempt ids this process started and has not finished
+
+	childCtx       context.Context // launches and verifies; cancelled on halt
+	cancelChildren context.CancelFunc
 
 	finished   chan struct{}
 	finishOnce sync.Once
@@ -128,6 +175,13 @@ func New(cfg Config) (*Reconciler, error) {
 	case cfg.BuildLaunch == nil:
 		return nil, errors.New("reconcile: Config.BuildLaunch is required")
 	}
+	bc, ok := cfg.Workspace.(BaseComputer)
+	if !ok {
+		return nil, errors.New("reconcile: Config.Workspace must implement BaseComputer")
+	}
+	if cfg.IntegrationBranch == "" {
+		cfg.IntegrationBranch = "nr/" + cfg.Run + "/integration"
+	}
 	if cfg.MaxParallel <= 0 {
 		cfg.MaxParallel = 3
 	}
@@ -142,6 +196,12 @@ func New(cfg Config) (*Reconciler, error) {
 	}
 	if cfg.VerifyRetryDelay <= 0 {
 		cfg.VerifyRetryDelay = 30 * time.Second
+	}
+	if cfg.LockTimeout <= 0 {
+		cfg.LockTimeout = time.Minute
+	}
+	if cfg.ProgressTimeout <= 0 {
+		cfg.ProgressTimeout = 2 * time.Minute
 	}
 	if cfg.RetryDelay == nil {
 		cfg.RetryDelay = core.RetryDelay
@@ -166,20 +226,35 @@ func New(cfg Config) (*Reconciler, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.RunDir, "attempts"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(cfg.RunDir, "attempts"), 0o700); err != nil {
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}
 	r := &Reconciler{
-		cfg:      cfg,
-		owner:    driver.LeaseOwner(),
-		queue:    workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
-		live:     map[string]*liveTask{},
-		verifies: map[string]*verifyTask{},
-		verifyAt: map[string]time.Time{},
-		finished: make(chan struct{}),
+		cfg:        cfg,
+		base:       bc,
+		owner:      driver.LeaseOwner(),
+		queue:      workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]()),
+		live:       map[string]*liveTask{},
+		verifies:   map[string]*verifyTask{},
+		verifyAt:   map[string]time.Time{},
+		stuckSince: map[string]time.Time{},
+		finished:   make(chan struct{}),
 	}
+	r.childCtx, r.cancelChildren = context.WithCancel(context.Background())
 	r.reconcileFn = r.Reconcile
 	return r, nil
+}
+
+// Outcome reports how the run ended (valid after Run returns).
+func (r *Reconciler) Outcome() Outcome {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	o := Outcome{Reason: r.haltReason, Notes: append([]string(nil), r.notes...)}
+	if r.mem != nil {
+		o.Status = r.mem.run.Status
+		o.IntegrationBranch, o.IntegrationSHA = r.mem.run.IntegrationBranch, r.mem.run.IntegrationSHA
+	}
+	return o
 }
 
 func taskKey(id string) string { return taskPrefix + id }
@@ -187,22 +262,50 @@ func taskKey(id string) string { return taskPrefix + id }
 // Run seeds the queue with every task key and "run", processes keys with
 // cfg.Workers goroutines until the run reaches a terminal status (complete,
 // halted) or ctx is cancelled (then: kill every live group, finish attempts
-// as killed, run aborted). Returns the final run status. Cancellation is a
-// normal outcome: it returns core.RunAborted with a nil error.
+// as killed, run aborted). Returns the final run status; Outcome has the
+// rest. Cancellation is a normal outcome: it returns core.RunAborted with a
+// nil error.
+//
+// A new run's rows are loaded once at the start: this process imported
+// them and no worker has run yet. On resume (Config.Resume) the DB is
+// untrusted: the log is replayed against it, the integration tip is
+// cross-checked, and every passed task is verified again by SHA before
+// anything is dispatched.
 func (r *Reconciler) Run(ctx context.Context) (string, error) {
-	run, err := r.cfg.Store.GetRun(ctx, r.cfg.Run)
-	if err != nil {
+	defer r.cancelChildren()
+	stop := context.AfterFunc(ctx, r.cancelChildren)
+	defer stop()
+
+	if err := r.flush(ctx); err != nil {
 		return "", err
+	}
+	if err := r.load(ctx); err != nil {
+		return "", err
+	}
+	run := r.snapshot().run
+	tasks := r.snapshot().rows()
+	if r.cfg.Resume {
+		reason, err := r.resumeChecks(ctx)
+		if err != nil {
+			return "", err
+		}
+		if reason != "" {
+			r.halt(ctx, reason)
+			return core.RunHalted, nil
+		}
 	}
 	if run.Status != core.RunRunning {
 		return run.Status, nil
 	}
-	tasks, err := r.cfg.Store.ListTasks(ctx, r.cfg.Run)
-	if err != nil {
-		return "", err
-	}
-	if err := r.flush(ctx); err != nil {
-		return "", err
+	if r.cfg.Resume {
+		reason, err := r.loadResume(ctx)
+		if err != nil {
+			return "", err
+		}
+		if reason != "" {
+			r.halt(ctx, reason)
+			return core.RunHalted, nil
+		}
 	}
 	for _, t := range tasks {
 		r.queue.Add(taskKey(t.ID))
@@ -214,7 +317,7 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for r.processNextWorkItem(ctx) {
+			for r.processNextWorkItem(r.childCtx) {
 			}
 		}()
 	}
@@ -224,16 +327,46 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		r.queue.ShutDown()
 		workers.Wait()
 		r.bg.Wait()
-		run, err := r.cfg.Store.GetRun(context.WithoutCancel(ctx), r.cfg.Run)
-		if err != nil {
-			return "", err
+		if !r.isHalted() {
+			if reason := r.selfCheck(context.WithoutCancel(ctx)); reason != "" {
+				r.halt(ctx, reason)
+			}
 		}
-		return run.Status, nil
+		return r.Outcome().Status, nil
 	case <-ctx.Done():
 		r.queue.ShutDown()
 		workers.Wait()
 		return r.abort(context.WithoutCancel(ctx))
 	}
+}
+
+// load reads the run and task rows into memory.
+func (r *Reconciler) load(ctx context.Context) error {
+	run, err := r.cfg.Store.GetRun(ctx, r.cfg.Run)
+	if err != nil {
+		return err
+	}
+	tasks, err := r.cfg.Store.ListTasks(ctx, r.cfg.Run)
+	if err != nil {
+		return err
+	}
+	r.stateMu.Lock()
+	r.mem = newMemState(run, tasks)
+	r.stateMu.Unlock()
+	return nil
+}
+
+func (r *Reconciler) isHalted() bool {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	return r.halted()
+}
+
+// snapshot is a copy of memory for planning outside the lock.
+func (r *Reconciler) snapshot() *memState {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	return r.mem.clone()
 }
 
 // abort kills every live group, finishes this process's open attempts as
@@ -251,35 +384,31 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 	}
 	r.bg.Wait()
 
-	leases, err := r.cfg.Store.Leases(ctx, r.cfg.Run)
-	if err != nil {
-		return "", err
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if r.mem.run.Status != core.RunRunning || r.halted() {
+		return r.mem.run.Status, nil // halted (or finished) before the cancel
 	}
 	now := r.cfg.Now()
 	status := core.RunAborted
-	err = r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-		for _, l := range leases {
-			if l.Owner != r.owner {
+	err := r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
+		for id, ref := range r.mem.attempt {
+			if t := r.mem.tasks[id]; t == nil || t.Status != core.StatusRunning || !r.isMine(ref) {
 				continue
 			}
 			end := state.AttemptEnd{Outcome: "killed"}
 			r.mu.Lock()
-			if lt := lives[l.Task]; lt != nil && lt.exited {
+			if lt := lives[id]; lt != nil && lt.exited {
 				code := lt.exit.Code
 				end.ExitCode = &code
 			}
 			r.mu.Unlock()
-			ref := core.AttemptRef{Run: l.Run, Task: l.Task, Attempt: l.Attempt, AttemptID: l.AttemptID}
 			if err := state.FinishAttempt(tx, now, ref, end); err != nil {
 				return err
 			}
 		}
-		var cur string
-		if err := tx.QueryRow(`SELECT status FROM runs WHERE id = ?`, r.cfg.Run).Scan(&cur); err != nil {
-			return fmt.Errorf("reconcile: abort: %w", err)
-		}
-		if cur != core.RunRunning {
-			status = cur
+		if r.mem.run.Status != core.RunRunning {
+			status = r.mem.run.Status
 			return nil
 		}
 		return state.FinishRun(tx, now, r.cfg.Run, core.RunAborted, "context cancelled")
@@ -287,6 +416,7 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	r.mem.run.Status = status
 	r.mu.Lock()
 	r.live = map[string]*liveTask{}
 	r.mu.Unlock()
@@ -294,6 +424,21 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 		return status, err
 	}
 	return status, nil
+}
+
+func (r *Reconciler) markMine(ref core.AttemptRef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mine == nil {
+		r.mine = map[int64]bool{}
+	}
+	r.mine[ref.AttemptID] = true
+}
+
+func (r *Reconciler) isMine(ref core.AttemptRef) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.mine[ref.AttemptID]
 }
 
 // processNextWorkItem handles one key with the controller-runtime contract.
@@ -309,6 +454,8 @@ func (r *Reconciler) processNextWorkItem(ctx context.Context) bool {
 		r.afterReconcile(key, res, err)
 	}
 	switch {
+	case errors.Is(err, errHalted):
+		r.queue.Forget(key)
 	case err != nil:
 		r.queue.AddRateLimited(key)
 	case res.RequeueAfter > 0:
@@ -334,55 +481,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, key string) (Result, error) 
 }
 
 func (r *Reconciler) reconcileTask(ctx context.Context, id string) (Result, error) {
-	run, err := r.cfg.Store.GetRun(ctx, r.cfg.Run)
-	if err != nil {
-		return Result{}, err
-	}
-	if run.Status != core.RunRunning {
+	snap := r.snapshot()
+	if r.isHalted() || snap.run.Status != core.RunRunning {
 		return Result{}, nil
 	}
-	tasks, err := r.cfg.Store.ListTasks(ctx, r.cfg.Run)
-	if err != nil {
-		return Result{}, err
-	}
-	var t *state.TaskRow
-	for i := range tasks {
-		if tasks[i].ID == id {
-			t = &tasks[i]
-		}
-	}
-	if t == nil {
+	tp := snap.tasks[id]
+	if tp == nil {
 		return Result{}, fmt.Errorf("reconcile: no task %s in run %s", id, r.cfg.Run)
 	}
+	t := *tp
 	switch t.Status {
 	case core.StatusPending:
-		return r.reconcilePending(ctx, run, tasks, *t)
+		return r.reconcilePending(ctx, snap, t)
 	case core.StatusRunning:
-		return r.reconcileRunning(ctx, tasks, *t)
+		return r.reconcileRunning(ctx, snap, t)
 	case core.StatusVerifying:
-		return r.reconcileVerifying(ctx, tasks, *t)
+		return r.reconcileVerifying(ctx, snap, t)
 	default:
 		return Result{}, nil
 	}
 }
 
-// depsPassed reports whether every dep of t is passed in tasks.
-func depsPassed(tasks []state.TaskRow, t state.TaskRow) bool {
-	status := map[string]string{}
-	for _, x := range tasks {
-		status[x.ID] = x.Status
-	}
+// depsPassed reports whether every dep of t is passed in m.
+func depsPassed(m *memState, t state.TaskRow) bool {
 	for _, d := range t.Deps {
-		if status[d] != core.StatusPassed {
+		if x := m.tasks[d]; x == nil || x.Status != core.StatusPassed {
 			return false
 		}
 	}
 	return true
 }
 
-func countActive(tasks []state.TaskRow) int {
+func countActive(m *memState) int {
 	n := 0
-	for _, t := range tasks {
+	for _, t := range m.tasks {
 		if t.Status == core.StatusRunning || t.Status == core.StatusVerifying {
 			n++
 		}
@@ -390,101 +522,139 @@ func countActive(tasks []state.TaskRow) int {
 	return n
 }
 
-// reconcilePending plans a dispatch from the rows read outside any tx.
-func (r *Reconciler) reconcilePending(ctx context.Context, run state.RunRow, tasks []state.TaskRow, t state.TaskRow) (Result, error) {
+// depHeads are the heads of t's deps, in dependency order, from memory.
+func depHeads(m *memState, t state.TaskRow) []string {
+	var heads []string
+	for _, d := range t.Deps {
+		heads = append(heads, m.tasks[d].HeadSHA)
+	}
+	return heads
+}
+
+// computeBase is t's base: the run base with its deps' verified heads
+// merged in order. It is recomputed from memory every time it is needed.
+func (r *Reconciler) computeBase(ctx context.Context, m *memState, t state.TaskRow) (string, error) {
+	return r.base.ComputeBase(ctx, r.cfg.Project, m.run.BaseSHA, depHeads(m, t))
+}
+
+// reconcilePending plans a dispatch from memory.
+func (r *Reconciler) reconcilePending(ctx context.Context, snap *memState, t state.TaskRow) (Result, error) {
 	now := r.cfg.Now()
 	if t.NotBefore != nil && t.NotBefore.After(now) {
 		return Result{RequeueAfter: t.NotBefore.Sub(now)}, nil
 	}
-	if !depsPassed(tasks, t) {
+	if !depsPassed(snap, t) {
 		return Result{}, nil // a dep's step Adds this key
 	}
-	if countActive(tasks) >= r.cfg.MaxParallel {
+	if countActive(snap) >= r.cfg.MaxParallel {
 		return Result{RequeueAfter: pollInterval}, nil
 	}
 	if r.afterPlan != nil {
 		r.afterPlan(taskKey(t.ID))
 	}
-	return r.dispatch(ctx, run, tasks, t)
+	return r.dispatch(ctx, snap, t)
 }
 
-// dispatch applies the plan in one IMMEDIATE tx with a re-check, then
-// prepares the worktree and launches the worker.
-func (r *Reconciler) dispatch(ctx context.Context, run state.RunRow, tasks []state.TaskRow, t state.TaskRow) (Result, error) {
-	now := r.cfg.Now()
+// dispatch recomputes the base, applies the plan in one IMMEDIATE tx with a
+// re-check, then prepares the worktree and launches the worker.
+func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskRow) (Result, error) {
+	base, err := r.computeBase(ctx, snap, t)
+	if errors.Is(err, core.ErrMergeConflict) {
+		reason := truncate("merge conflict preparing worktree: " + err.Error())
+		err := r.apply(ctx, func(x *txn) error {
+			if err := x.transition(t.ID, core.StatusPending, core.StatusBlocked, reason); err != nil {
+				return err
+			}
+			return x.update(t.ID, state.TaskUpdate{BlockedReason: &reason})
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		r.addPending(snap, t.ID)
+		return Result{}, r.afterStep(ctx)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if t.BaseSHA != "" && t.BaseSHA != base {
+		r.halt(ctx, fmt.Sprintf("%s: task %s: recomputed base %s differs from the base its earlier attempt used (%s)",
+			ReasonInconsistent, t.ID, base, t.BaseSHA))
+		return Result{}, errHalted
+	}
 	sessionID, err := newUUID()
 	if err != nil {
 		return Result{}, err
 	}
 	var ref core.AttemptRef
 	var model, streamPath string
-	err = r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-		ready, err := state.IsReady(tx, r.cfg.Run, t.ID, now)
-		if err != nil {
-			return err
-		}
-		if !ready {
+	err = r.apply(ctx, func(x *txn) error {
+		m := x.m.tasks[t.ID]
+		if m.Status != core.StatusPending || !depsPassed(x.m, *m) || (m.NotBefore != nil && m.NotBefore.After(x.now)) {
 			return core.ErrConflict
 		}
-		active, err := state.CountActive(tx, r.cfg.Run)
-		if err != nil {
-			return err
-		}
-		if active >= r.cfg.MaxParallel {
+		if countActive(x.m) >= r.cfg.MaxParallel {
 			return core.ErrConflict
 		}
-		var used int
-		if err := tx.QueryRow(`SELECT attempts_used FROM tasks WHERE run_id = ? AND id = ?`, r.cfg.Run, t.ID).Scan(&used); err != nil {
-			return err
-		}
-		n := used + 1
+		n := m.AttemptsUsed + 1
 		model = r.cfg.Model(n)
 		streamPath = filepath.Join(r.cfg.RunDir, "attempts", fmt.Sprintf("%s.%d.stream.jsonl", t.ID, n))
-		if err := state.Transition(tx, now, r.cfg.Run, t.ID, core.StatusPending, core.StatusRunning, fmt.Sprintf("attempt %d", n)); err != nil {
+		if err := x.transition(t.ID, core.StatusPending, core.StatusRunning, fmt.Sprintf("attempt %d", n)); err != nil {
 			return err
 		}
-		ref, err = state.StartAttempt(tx, now, state.AttemptStart{
+		var err error
+		ref, err = state.StartAttempt(x.tx, x.now, state.AttemptStart{
 			Run: r.cfg.Run, Task: t.ID, SessionID: sessionID, Model: model, Owner: r.owner, StreamPath: streamPath,
+			BaseSHA: base, Branch: m.Branch,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		m.AttemptsUsed = ref.Attempt
+		x.m.attempt[t.ID] = ref
+		delete(x.m.verdicts, t.ID)
+		return x.update(t.ID, state.TaskUpdate{BaseSHA: &base})
 	})
 	if err != nil {
 		return Result{}, err
 	}
-	t.Status = core.StatusRunning
-	t.AttemptsUsed = ref.Attempt
+	r.markMine(ref)
+	t.Status, t.AttemptsUsed, t.BaseSHA = core.StatusRunning, ref.Attempt, base
 	if err := r.afterStep(ctx); err != nil {
 		return Result{}, err
 	}
 
-	wt := core.Prepared{Dir: t.Worktree, Branch: t.Branch, BaseSHA: t.BaseSHA}
-	if t.Worktree == "" {
-		heads := map[string]string{}
-		for _, x := range tasks {
-			heads[x.ID] = x.HeadSHA
-		}
-		var depHeads []string
-		for _, d := range t.Deps {
-			depHeads = append(depHeads, heads[d])
-		}
-		wt, err = r.cfg.Workspace.Prepare(ctx, core.PrepareRequest{
-			Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, BaseSHA: run.BaseSHA, DepHeads: depHeads, Root: r.cfg.WorktreeRoot,
+	wt, err := r.cfg.Workspace.Prepare(ctx, core.PrepareRequest{
+		Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, BaseSHA: snap.run.BaseSHA, DepHeads: depHeads(snap, t), Root: r.cfg.WorktreeRoot,
+	})
+	switch {
+	case err != nil:
+		return r.startFailed(ctx, snap, t, ref, err, errors.Is(err, core.ErrMergeConflict))
+	case wt.BaseSHA != base:
+		return r.startFailed(ctx, snap, t, ref, fmt.Errorf("workspace prepared base %s, recomputed %s", wt.BaseSHA, base), false)
+	case t.Worktree != "" && wt.Dir != t.Worktree:
+		return r.startFailed(ctx, snap, t, ref, fmt.Errorf("workspace moved the worktree from %s to %s", t.Worktree, wt.Dir), false)
+	}
+	if wt.Branch != t.Branch || wt.Dir != t.Worktree {
+		err = r.apply(ctx, func(x *txn) error {
+			return x.update(t.ID, state.TaskUpdate{Branch: &wt.Branch, Worktree: &wt.Dir})
 		})
 		if err != nil {
-			return r.startFailed(ctx, tasks, t, ref, err, errors.Is(err, core.ErrMergeConflict))
+			if errors.Is(err, errHalted) {
+				return Result{}, err
+			}
+			return r.startFailed(ctx, snap, t, ref, err, false)
 		}
-		err = r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-			return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{BaseSHA: &wt.BaseSHA, Branch: &wt.Branch, Worktree: &wt.Dir})
-		})
-		if err != nil {
-			return r.startFailed(ctx, tasks, t, ref, err, false)
+		t.Branch, t.Worktree = wt.Branch, wt.Dir
+	}
+	if r.cfg.ResetWorktree != nil {
+		if err := r.cfg.ResetWorktree(ctx, wt.Dir, base); err != nil {
+			return r.startFailed(ctx, snap, t, ref, err, false)
 		}
-		t.BaseSHA, t.Branch, t.Worktree = wt.BaseSHA, wt.Branch, wt.Dir
 	}
 
 	prompt, err := r.cfg.BuildPrompt(t, ref.Attempt, t.LastFailure)
 	if err != nil {
-		return r.startFailed(ctx, tasks, t, ref, err, false)
+		return r.startFailed(ctx, snap, t, ref, err, false)
 	}
 	req := r.cfg.BuildLaunch(t, ref, prompt, sessionID, model, wt)
 	req.Ref = ref
@@ -497,7 +667,7 @@ func (r *Reconciler) dispatch(ctx context.Context, run state.RunRow, tasks []sta
 	}
 	h, err := r.cfg.Launcher.Launch(ctx, req)
 	if err != nil {
-		return r.startFailed(ctx, tasks, t, ref, err, false)
+		return r.startFailed(ctx, snap, t, ref, err, false)
 	}
 	lt := &liveTask{ref: ref, h: h, streamPath: streamPath, lastLine: r.cfg.Now()}
 	r.mu.Lock()
@@ -537,49 +707,49 @@ func (r *Reconciler) supervise(ctx context.Context, id string, lt *liveTask) {
 
 // startFailed finishes the attempt as start_failed, then blocks the task
 // (merge conflict) or takes the retry path.
-func (r *Reconciler) startFailed(ctx context.Context, tasks []state.TaskRow, t state.TaskRow, ref core.AttemptRef, cause error, block bool) (Result, error) {
-	now := r.cfg.Now()
-	err := r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-		if err := state.FinishAttempt(tx, now, ref, state.AttemptEnd{Outcome: "start_failed"}); err != nil {
+func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.TaskRow, ref core.AttemptRef, cause error, block bool) (Result, error) {
+	err := r.apply(ctx, func(x *txn) error {
+		if err := state.FinishAttempt(x.tx, x.now, ref, state.AttemptEnd{Outcome: "start_failed"}); err != nil {
 			return err
 		}
 		if block {
 			reason := truncate("merge conflict preparing worktree: " + cause.Error())
-			if err := state.Transition(tx, now, r.cfg.Run, t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
+			if err := x.transition(t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
 				return err
 			}
-			return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{BlockedReason: &reason})
+			return x.update(t.ID, state.TaskUpdate{BlockedReason: &reason})
 		}
-		return r.retryPath(tx, now, t, core.StatusRunning, fmt.Sprintf("attempt %d failed to start: %v", ref.Attempt, cause))
+		return r.retryPath(x, t.ID, core.StatusRunning, fmt.Sprintf("attempt %d failed to start: %v", ref.Attempt, cause))
 	})
 	if err != nil {
 		return Result{}, err
 	}
-	r.addPending(tasks, t.ID)
+	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
 }
 
 // retryPath (inside a tx): back to pending with backoff while attempts
-// remain, else failed. t.AttemptsUsed must count the attempt just ended.
-func (r *Reconciler) retryPath(tx *sql.Tx, now time.Time, t state.TaskRow, from, failure string) error {
+// remain, else failed. Memory's attempts_used counts the attempt just ended.
+func (r *Reconciler) retryPath(x *txn, id, from, failure string) error {
 	failure = truncate(failure)
 	zero := 0
-	if t.AttemptsUsed < r.cfg.MaxAttempts {
-		if err := state.Transition(tx, now, r.cfg.Run, t.ID, from, core.StatusPending, "retry: "+firstLine(failure)); err != nil {
+	used := x.m.tasks[id].AttemptsUsed
+	if used < r.cfg.MaxAttempts {
+		if err := x.transition(id, from, core.StatusPending, "retry: "+firstLine(failure)); err != nil {
 			return err
 		}
-		nb := now.Add(r.cfg.RetryDelay(t.AttemptsUsed))
+		nb := x.now.Add(r.cfg.RetryDelay(used))
 		p := &nb
-		return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{NotBefore: &p, LastFailure: &failure, VerifyErrors: &zero})
+		return x.update(id, state.TaskUpdate{NotBefore: &p, LastFailure: &failure, VerifyErrors: &zero})
 	}
-	reason := fmt.Sprintf("attempts exhausted (%d/%d): %s", t.AttemptsUsed, r.cfg.MaxAttempts, firstLine(failure))
-	if err := state.Transition(tx, now, r.cfg.Run, t.ID, from, core.StatusFailed, reason); err != nil {
+	reason := fmt.Sprintf("attempts exhausted (%d/%d): %s", used, r.cfg.MaxAttempts, firstLine(failure))
+	if err := x.transition(id, from, core.StatusFailed, reason); err != nil {
 		return err
 	}
-	return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{LastFailure: &failure, VerifyErrors: &zero})
+	return x.update(id, state.TaskUpdate{LastFailure: &failure, VerifyErrors: &zero})
 }
 
-func (r *Reconciler) reconcileRunning(ctx context.Context, tasks []state.TaskRow, t state.TaskRow) (Result, error) {
+func (r *Reconciler) reconcileRunning(ctx context.Context, snap *memState, t state.TaskRow) (Result, error) {
 	r.mu.Lock()
 	lt := r.live[t.ID]
 	var exited, stallKill bool
@@ -591,9 +761,9 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, tasks []state.TaskRow
 	r.mu.Unlock()
 	switch {
 	case lt == nil:
-		return r.recoverLost(ctx, tasks, t)
+		return r.recoverLost(ctx, snap, t)
 	case exited:
-		return r.handleExit(ctx, tasks, t, lt, exit, stallKill)
+		return r.handleExit(ctx, snap, t, lt, exit, stallKill)
 	case r.cfg.Now().Sub(lastLine) > r.cfg.StallTimeout:
 		// Backstop for the Supervisor's own stall timer; the exit path
 		// records the outcome as stalled and Adds the key.
@@ -607,9 +777,10 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, tasks []state.TaskRow
 	}
 }
 
-// handleExit records a finished worker and routes the task.
-func (r *Reconciler) handleExit(ctx context.Context, tasks []state.TaskRow, t state.TaskRow, lt *liveTask, exit core.Exit, stallKill bool) (Result, error) {
-	now := r.cfg.Now()
+// handleExit records a finished worker and routes the task. The head is
+// resolved here, once, and kept in memory: verify and integration use this
+// SHA, never the branch ref or the DB.
+func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.TaskRow, lt *liveTask, exit core.Exit, stallKill bool) (Result, error) {
 	outcome := "exited"
 	switch {
 	case exit.Stalled || stallKill:
@@ -639,34 +810,34 @@ func (r *Reconciler) handleExit(ctx context.Context, tasks []state.TaskRow, t st
 		end.DurationMS, end.CostUSDEstimate, end.Usage = res.DurationMS, res.CostUSDEstimate, res.Usage
 	}
 	toVerify := false
-	err := r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-		if err := state.FinishAttempt(tx, now, lt.ref, end); err != nil {
+	err := r.apply(ctx, func(x *txn) error {
+		if err := state.FinishAttempt(x.tx, x.now, lt.ref, end); err != nil {
 			return err
 		}
 		if headErr == nil {
-			if err := state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{HeadSHA: &head}); err != nil {
+			if err := x.update(t.ID, state.TaskUpdate{HeadSHA: &head}); err != nil {
 				return err
 			}
 		}
 		switch {
 		case blocked:
 			reason := truncate("NR_BLOCKED: " + blockedReason)
-			if err := state.Transition(tx, now, r.cfg.Run, t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
+			if err := x.transition(t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
 				return err
 			}
-			if err := state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{BlockedReason: &reason}); err != nil {
+			if err := x.update(t.ID, state.TaskUpdate{BlockedReason: &reason}); err != nil {
 				return err
 			}
-			return state.AppendEvent(tx, now, r.cfg.Run, t.ID, events.Blocker, events.BlockerData{Reason: blockedReason})
+			return state.AppendEvent(x.tx, x.now, r.cfg.Run, t.ID, events.Blocker, events.BlockerData{Reason: blockedReason})
 		case outcome == "exited" && code == 0 && headErr == nil:
 			toVerify = true
 			zero := 0
-			if err := state.Transition(tx, now, r.cfg.Run, t.ID, core.StatusRunning, core.StatusVerifying, ""); err != nil {
+			if err := x.transition(t.ID, core.StatusRunning, core.StatusVerifying, ""); err != nil {
 				return err
 			}
-			return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{VerifyErrors: &zero})
+			return x.update(t.ID, state.TaskUpdate{VerifyErrors: &zero})
 		default:
-			return r.retryPath(tx, now, t, core.StatusRunning, describeExit(lt.ref.Attempt, outcome, code, res, found, headErr, r.cfg.StallTimeout))
+			return r.retryPath(x, t.ID, core.StatusRunning, describeExit(lt.ref.Attempt, outcome, code, res, found, headErr, r.cfg.StallTimeout))
 		}
 	})
 	if err != nil {
@@ -678,7 +849,7 @@ func (r *Reconciler) handleExit(ctx context.Context, tasks []state.TaskRow, t st
 	if toVerify {
 		r.queue.Add(taskKey(t.ID)) // start the verify at once
 	} else {
-		r.addPending(tasks, t.ID)
+		r.addPending(snap, t.ID)
 	}
 	return Result{}, r.afterStep(ctx)
 }
@@ -706,14 +877,17 @@ func describeExit(n int, outcome string, code int, res streamjson.Result, found 
 }
 
 // recoverLost handles a running task with no live handle in this process.
-func (r *Reconciler) recoverLost(ctx context.Context, tasks []state.TaskRow, t state.TaskRow) (Result, error) {
+// The attempt comes from memory; the lease row only supplies the process to
+// kill, and only when it names that same attempt.
+func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.TaskRow) (Result, error) {
+	ref, haveRef := snap.attempt[t.ID]
 	leases, err := r.cfg.Store.Leases(ctx, r.cfg.Run)
 	if err != nil {
 		return Result{}, err
 	}
 	var lease *state.LeaseRow
 	for i := range leases {
-		if leases[i].Task == t.ID {
+		if leases[i].Task == t.ID && haveRef && leases[i].AttemptID == ref.AttemptID {
 			lease = &leases[i]
 		}
 	}
@@ -722,23 +896,25 @@ func (r *Reconciler) recoverLost(ctx context.Context, tasks []state.TaskRow, t s
 			return Result{}, err
 		}
 	}
-	now := r.cfg.Now()
-	err = r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-		if lease == nil {
-			return r.retryPath(tx, now, t, core.StatusRunning,
+	err = r.apply(ctx, func(x *txn) error {
+		if !haveRef {
+			return r.retryPath(x, t.ID, core.StatusRunning,
 				fmt.Sprintf("attempt %d ended without a recorded exit", t.AttemptsUsed))
 		}
-		ref := core.AttemptRef{Run: lease.Run, Task: lease.Task, Attempt: lease.Attempt, AttemptID: lease.AttemptID}
-		if err := state.FinishAttempt(tx, now, ref, state.AttemptEnd{Outcome: "lost"}); err != nil {
+		if err := state.FinishAttempt(x.tx, x.now, ref, state.AttemptEnd{Outcome: "lost"}); err != nil {
 			return err
 		}
-		return r.retryPath(tx, now, t, core.StatusRunning,
-			fmt.Sprintf("attempt %d lost: lease owner %s has no live worker in this orchestrator", lease.Attempt, lease.Owner))
+		owner := "unknown"
+		if lease != nil {
+			owner = lease.Owner
+		}
+		return r.retryPath(x, t.ID, core.StatusRunning,
+			fmt.Sprintf("attempt %d lost: lease owner %s has no live worker in this orchestrator", ref.Attempt, owner))
 	})
 	if err != nil {
 		return Result{}, err
 	}
-	r.addPending(tasks, t.ID)
+	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
 }
 
@@ -765,7 +941,23 @@ func classify(out core.VerifyOutcome, err error) verdictKind {
 	}
 }
 
-func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskRow, t state.TaskRow) (Result, error) {
+// verdictNames reports whether the verdict JSON is about exactly base and
+// head. A pass for any other pair is not this attempt's pass.
+func verdictNames(raw []byte, base, head string) error {
+	var v struct {
+		BaseSHA string `json:"base_sha"`
+		HeadSHA string `json:"head_sha"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return fmt.Errorf("verdict JSON: %w", err)
+	}
+	if v.BaseSHA != base || v.HeadSHA != head {
+		return fmt.Errorf("verdict is for %s..%s, the orchestrator asked about %s..%s", v.BaseSHA, v.HeadSHA, base, head)
+	}
+	return nil
+}
+
+func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t state.TaskRow) (Result, error) {
 	now := r.cfg.Now()
 	r.mu.Lock()
 	vt := r.verifies[t.ID]
@@ -782,20 +974,26 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskR
 		if at.After(now) {
 			return Result{RequeueAfter: at.Sub(now)}, nil
 		}
-		att, ok, err := r.cfg.Store.LatestAttempt(ctx, r.cfg.Run, t.ID)
-		if err != nil {
-			return Result{}, err
-		}
+		ref, ok := snap.attempt[t.ID]
 		if !ok {
 			return Result{}, fmt.Errorf("reconcile: task %s is verifying with no attempt", t.ID)
 		}
+		base, err := r.computeBase(ctx, snap, t)
+		if err != nil {
+			return Result{}, err
+		}
+		if base != t.BaseSHA {
+			r.halt(ctx, fmt.Sprintf("%s: task %s: recomputed base %s differs from the base its attempt ran on (%s)",
+				ReasonInconsistent, t.ID, base, t.BaseSHA))
+			return Result{}, errHalted
+		}
 		vt = &verifyTask{
-			ref: core.AttemptRef{Run: r.cfg.Run, Task: t.ID, Attempt: att.N, AttemptID: att.ID},
+			ref: ref,
 			req: core.VerifyRequest{
-				Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, Attempt: att.N,
-				Base: t.BaseSHA, Head: t.HeadSHA, Scope: t.Scope, AllowNewProtected: t.AllowNewProtected,
+				Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, Attempt: ref.Attempt,
+				Base: base, Head: t.HeadSHA, Scope: t.Scope, AllowNewProtected: t.AllowNewProtected,
 				EventLog: r.cfg.EventLog,
-				LogsDir:  filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(att.N)),
+				LogsDir:  filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
 			},
 		}
 		r.mu.Lock()
@@ -821,12 +1019,17 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskR
 	if verr != nil {
 		out = core.VerifyOutcome{Exit: 2, Detail: verr.Error()}
 	}
+	if kind == verdictPass {
+		if err := verdictNames(out.VerdictJSON, vt.req.Base, vt.req.Head); err != nil {
+			kind, out.Detail = verdictError, err.Error()
+		}
+	}
 	detail := out.Detail
 	if kind == verdictError && detail == "" {
 		detail = fmt.Sprintf("verifier exit %d, result %q", out.Exit, out.Result)
 	}
 	retryVerify := false
-	err := r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
+	err := r.apply(ctx, func(x *txn) error {
 		rec := state.VerdictRecord{VerdictJSON: out.VerdictJSON, FailedGates: out.FailedGates, HeadSHA: vt.req.Head}
 		switch kind {
 		case verdictPass:
@@ -836,23 +1039,24 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskR
 		default:
 			rec.Result = "error"
 		}
-		if err := state.SetVerdict(tx, vt.ref, rec); err != nil {
+		if err := state.SetVerdict(x.tx, vt.ref, rec); err != nil {
 			return err
 		}
+		x.m.verdicts[t.ID] = verdictMem{attempt: vt.ref.Attempt, result: rec.Result, base: vt.req.Base, head: vt.req.Head, tree: out.TreeSHA}
 		switch kind {
 		case verdictPass:
 			zero := 0
-			if err := state.Transition(tx, now, r.cfg.Run, t.ID, core.StatusVerifying, core.StatusPassed, ""); err != nil {
+			if err := x.transition(t.ID, core.StatusVerifying, core.StatusPassed, ""); err != nil {
 				return err
 			}
-			return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{VerifyErrors: &zero})
+			return x.update(t.ID, state.TaskUpdate{VerifyErrors: &zero})
 		case verdictFail:
 			failure := fmt.Sprintf("attempt %d failed verification.\nfailed gates: %s\n%s",
 				vt.ref.Attempt, strings.Join(out.FailedGates, ", "), detail)
-			return r.retryPath(tx, now, t, core.StatusVerifying, failure)
+			return r.retryPath(x, t.ID, core.StatusVerifying, failure)
 		default:
-			n := t.VerifyErrors + 1
-			if err := state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{VerifyErrors: &n}); err != nil {
+			n := x.m.tasks[t.ID].VerifyErrors + 1
+			if err := x.update(t.ID, state.TaskUpdate{VerifyErrors: &n}); err != nil {
 				return err
 			}
 			if n < verifyErrorLimit {
@@ -860,10 +1064,10 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskR
 				return nil
 			}
 			reason := truncate("could not verify: " + detail)
-			if err := state.Transition(tx, now, r.cfg.Run, t.ID, core.StatusVerifying, core.StatusBlocked, reason); err != nil {
+			if err := x.transition(t.ID, core.StatusVerifying, core.StatusBlocked, reason); err != nil {
 				return err
 			}
-			return state.UpdateTask(tx, r.cfg.Run, t.ID, state.TaskUpdate{BlockedReason: &reason})
+			return x.update(t.ID, state.TaskUpdate{BlockedReason: &reason})
 		}
 	})
 	if errors.Is(err, core.ErrConflict) {
@@ -887,27 +1091,33 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, tasks []state.TaskR
 	if retryVerify {
 		return Result{RequeueAfter: r.cfg.VerifyRetryDelay}, r.afterStep(ctx)
 	}
-	r.addPending(tasks, t.ID)
+	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
 }
 
 var badStatus = map[string]bool{core.StatusFailed: true, core.StatusBlocked: true, core.StatusAbandoned: true}
 
-// reconcileRun is spec.md §7 "Run completion".
+// reconcileRun is spec.md §7 "Run completion", plus the tamper check, the
+// lock and liveness watchdogs, and integration.
 func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
-	run, err := r.cfg.Store.GetRun(ctx, r.cfg.Run)
-	if err != nil {
-		return Result{}, err
-	}
-	if run.Status != core.RunRunning {
+	if r.isHalted() || r.snapshot().run.Status != core.RunRunning {
 		r.signalDone()
 		return Result{}, nil
 	}
-	tasks, err := r.cfg.Store.ListTasks(ctx, r.cfg.Run)
-	if err != nil {
-		return Result{}, err
+	r.busyExpired(ctx)
+	if err := r.check(ctx); err != nil {
+		if errors.Is(err, errHalted) {
+			return Result{}, nil
+		}
+		return Result{RequeueAfter: pollInterval}, nil
+	}
+	snap := r.snapshot()
+	if reason := r.liveness(snap); reason != "" {
+		r.halt(ctx, reason)
+		return Result{}, nil
 	}
 	now := r.cfg.Now()
+	tasks := snap.rows()
 	for _, t := range tasks {
 		switch {
 		case t.Status == core.StatusRunning, t.Status == core.StatusVerifying:
@@ -915,7 +1125,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		case t.Status != core.StatusPending:
 		case t.NotBefore != nil && t.NotBefore.After(now):
 			return Result{RequeueAfter: pollInterval}, nil
-		case depsPassed(tasks, t):
+		case depsPassed(snap, t):
 			return Result{RequeueAfter: pollInterval}, nil
 		}
 	}
@@ -923,10 +1133,8 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	// Pending tasks with a failed/blocked/abandoned ancestor are abandoned;
 	// the reason names the first such ancestor in (tier, id) order.
 	sp := &spec.Spec{}
-	status := map[string]string{}
 	for _, t := range tasks {
 		sp.Tasks = append(sp.Tasks, spec.Task{ID: t.ID, Tier: t.Tier, Deps: t.Deps})
-		status[t.ID] = t.Status
 	}
 	type abandon struct{ id, reason string }
 	var abandons []abandon
@@ -936,7 +1144,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 			continue
 		}
 		for _, d := range sp.Descendants(t.ID) {
-			if status[d] == core.StatusPending && !seen[d] {
+			if snap.tasks[d].Status == core.StatusPending && !seen[d] {
 				seen[d] = true
 				abandons = append(abandons, abandon{d, fmt.Sprintf("dependency %s is %s", t.ID, t.Status)})
 			}
@@ -957,37 +1165,40 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		final, reason = core.RunHalted, "not passed: "+strings.Join(notPassed, ", ")
 	}
 
-	err = r.cfg.Store.Immediate(ctx, func(tx *sql.Tx) error {
-		active, err := state.CountActive(tx, r.cfg.Run)
-		if err != nil {
-			return err
-		}
-		if active > 0 {
+	tip, err := r.integrate(ctx, snap)
+	if err != nil {
+		return Result{}, err
+	}
+
+	err = r.apply(ctx, func(x *txn) error {
+		if countActive(x.m) > 0 {
 			return core.ErrConflict
 		}
-		for _, t := range tasks {
-			if t.Status != core.StatusPending {
-				continue
-			}
-			ready, err := state.IsReady(tx, r.cfg.Run, t.ID, now)
-			if err != nil {
-				return err
-			}
-			if ready {
+		for _, t := range x.m.rows() {
+			if t.Status == core.StatusPending && depsPassed(x.m, t) && (t.NotBefore == nil || !t.NotBefore.After(x.now)) {
 				return core.ErrConflict
 			}
 		}
 		for _, a := range abandons {
-			if err := state.Transition(tx, now, r.cfg.Run, a.id, core.StatusPending, core.StatusAbandoned, a.reason); err != nil {
+			if err := x.transition(a.id, core.StatusPending, core.StatusAbandoned, a.reason); err != nil {
 				return err
 			}
 			reason := a.reason
-			if err := state.UpdateTask(tx, r.cfg.Run, a.id, state.TaskUpdate{BlockedReason: &reason}); err != nil {
+			if err := x.update(a.id, state.TaskUpdate{BlockedReason: &reason}); err != nil {
 				return err
 			}
 		}
-		return state.FinishRun(tx, now, r.cfg.Run, final, reason)
+		if tip != "" {
+			if err := state.SetIntegrationTx(x.tx, r.cfg.Run, r.cfg.IntegrationBranch, tip); err != nil {
+				return err
+			}
+			x.m.run.IntegrationBranch, x.m.run.IntegrationSHA = r.cfg.IntegrationBranch, tip
+		}
+		return x.finishRun(final, withIntegration(reason, tip))
 	})
+	if errors.Is(err, errHalted) {
+		return Result{}, nil
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -998,14 +1209,134 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	return Result{}, nil
 }
 
+// liveness names tasks that have been stuck for ProgressTimeout: running
+// with no worker in this process, verifying with no verify, or ready with a
+// free slot but never dispatched. A stuck run halts no_progress instead of
+// idling all night.
+func (r *Reconciler) liveness(snap *memState) string {
+	now := time.Now()
+	active := countActive(snap)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var stuck []string
+	for _, t := range snap.rows() {
+		why := ""
+		switch t.Status {
+		case core.StatusRunning:
+			if r.live[t.ID] == nil {
+				why = "running with no worker"
+			}
+		case core.StatusVerifying:
+			if r.verifies[t.ID] == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) {
+				why = "verifying with no verify running"
+			}
+		case core.StatusPending:
+			if (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel {
+				why = "ready but not dispatched"
+			}
+		}
+		if why == "" {
+			delete(r.stuckSince, t.ID)
+			continue
+		}
+		since, ok := r.stuckSince[t.ID]
+		if !ok {
+			r.stuckSince[t.ID] = now
+			continue
+		}
+		if now.Sub(since) > r.cfg.ProgressTimeout {
+			stuck = append(stuck, fmt.Sprintf("%s (%s for %s)", t.ID, why, now.Sub(since).Round(time.Second)))
+		}
+	}
+	if len(stuck) == 0 {
+		return ""
+	}
+	return ReasonNoProgress + ": " + strings.Join(stuck, ", ")
+}
+
+// withIntegration appends the integration tip to a run_finished reason, so
+// the event log carries it for the resume cross-check.
+func withIntegration(reason, tip string) string {
+	if tip == "" {
+		return reason
+	}
+	if reason == "" {
+		return "integration_sha=" + tip
+	}
+	return reason + "; integration_sha=" + tip
+}
+
+// integrate merges the passed tasks' verified heads, in (tier, id) order,
+// into the integration branch from the run base. Only a task whose
+// in-memory verdict is a pass for exactly its recomputed base and its
+// resolved head is merged, and it is merged by that SHA. Afterwards the tip
+// is recomputed from the same SHAs and the branch re-resolved; both must
+// equal what Integrate returned. A merge conflict is a note (the branch
+// stays at the last good merge).
+func (r *Reconciler) integrate(ctx context.Context, snap *memState) (string, error) {
+	var heads []string
+	for _, t := range snap.rows() {
+		if t.Status != core.StatusPassed {
+			continue
+		}
+		v, ok := snap.verdicts[t.ID]
+		if !ok || v.result != "pass" || v.head != t.HeadSHA || v.base != t.BaseSHA {
+			r.halt(ctx, fmt.Sprintf("%s: task %s is passed without a pass verdict from this orchestrator for %s..%s",
+				ReasonTampered, t.ID, t.BaseSHA, t.HeadSHA))
+			return "", errHalted
+		}
+		base, err := r.computeBase(ctx, snap, t)
+		if err != nil {
+			return "", err
+		}
+		if base != v.base {
+			r.halt(ctx, fmt.Sprintf("%s: task %s: recomputed base %s differs from its verdict's base %s", ReasonInconsistent, t.ID, base, v.base))
+			return "", errHalted
+		}
+		heads = append(heads, v.head)
+	}
+	branch := r.cfg.IntegrationBranch
+	tip, err := r.cfg.Workspace.Integrate(ctx, r.cfg.Project, branch, snap.run.BaseSHA, heads)
+	switch {
+	case errors.Is(err, core.ErrMergeConflict):
+		r.addNote(fmt.Sprintf("Integration: merge conflict on %s; the branch holds the passed heads merged before the conflict (%v).", branch, err))
+		tip, _ = r.cfg.Workspace.Head(ctx, r.cfg.Project, branch)
+		return tip, nil
+	case err != nil:
+		r.addNote(fmt.Sprintf("Integration of %s failed: %v", branch, err))
+		tip, _ = r.cfg.Workspace.Head(ctx, r.cfg.Project, branch)
+		return tip, nil
+	}
+	want, err := r.base.ComputeBase(ctx, r.cfg.Project, snap.run.BaseSHA, heads)
+	if err != nil {
+		return "", err
+	}
+	got, err := r.cfg.Workspace.Head(ctx, r.cfg.Project, branch)
+	if err != nil {
+		return "", err
+	}
+	if tip != want || got != tip {
+		r.halt(ctx, fmt.Sprintf("%s: integration: Integrate returned %s, the verified heads give %s, branch %s is at %s",
+			ReasonInconsistent, tip, want, branch, got))
+		return "", errHalted
+	}
+	return tip, nil
+}
+
+func (r *Reconciler) addNote(n string) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	r.notes = append(r.notes, n)
+}
+
 func (r *Reconciler) signalDone() { r.finishOnce.Do(func() { close(r.finished) }) }
 
 // addPending Adds self and every task that was pending in the snapshot: a
 // slot freed or a dependency may have passed, and self may now be pending
 // with a backoff to wait out.
-func (r *Reconciler) addPending(tasks []state.TaskRow, self string) {
+func (r *Reconciler) addPending(snap *memState, self string) {
 	r.queue.Add(taskKey(self))
-	for _, t := range tasks {
+	for _, t := range snap.tasks {
 		if t.Status == core.StatusPending {
 			r.queue.Add(taskKey(t.ID))
 		}

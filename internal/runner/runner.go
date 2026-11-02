@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,8 +73,9 @@ type Options struct {
 	Stdout, Stderr             io.Writer     // default io.Discard
 }
 
-// Outcome is how a run ended.
-type Outcome struct{ Run, Status, ReportPath, IntegrationBranch, IntegrationSHA string }
+// Outcome is how a run ended. Reason is the halt reason (see
+// docs/nr-run.md, "Halt reasons").
+type Outcome struct{ Run, Status, Reason, ReportPath, IntegrationBranch, IntegrationSHA string }
 
 func (o Options) withDefaults() (Options, error) {
 	if o.BaseRef == "" {
@@ -231,34 +231,23 @@ func ResolveBase(ctx context.Context, project, ref string) (string, error) {
 	return sha, nil
 }
 
-// attemptLauncher wraps the real launcher. Before attempt n > 1 it resets the
-// task worktree to tasks.base_sha (git reset --hard + clean -fdx), so every
-// retry starts fresh from the task base with only the failure summary in its
-// prompt (spec.md §8, D5). It records each attempt's argv next to its stream
-// file (<task>.<n>.argv.json) before launching. The environment is not
-// recorded.
+// attemptLauncher wraps the real launcher. It records each attempt's argv
+// next to its stream file (<task>.<n>.argv.json) before launching. The
+// environment is not recorded.
 type attemptLauncher struct {
-	next  core.Launcher
-	store *state.Store
+	next core.Launcher
 }
 
 func (l attemptLauncher) Launch(ctx context.Context, req core.LaunchRequest) (core.Handle, error) {
-	if req.Ref.Attempt > 1 {
-		t, err := l.store.GetTask(ctx, req.Ref.Run, req.Ref.Task)
-		if err != nil {
-			return nil, err
-		}
-		if err := resetWorktree(ctx, req.Dir, t.BaseSHA); err != nil {
-			return nil, err
-		}
-	}
 	if b, err := json.Marshal(req.Argv); err == nil {
 		_ = os.WriteFile(strings.TrimSuffix(req.StreamPath, ".stream.jsonl")+".argv.json", append(b, '\n'), 0o600)
 	}
 	return l.next.Launch(ctx, req)
 }
 
-// resetWorktree puts the worktree (and its task branch) back at base.
+// resetWorktree puts the worktree (and its task branch) back at base, so
+// every attempt starts fresh from the task base with only the failure
+// summary in its prompt (spec.md §8, D5).
 func resetWorktree(ctx context.Context, dir, base string) error {
 	if dir == "" || len(base) != 40 {
 		return fmt.Errorf("reset worktree %q: no task base recorded", dir)
@@ -379,7 +368,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}
 	runDir := filepath.Join(opt.StateDir, "runs", run)
 	for _, d := range runDirs(opt.StateDir, run) {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := os.MkdirAll(d, 0o700); err != nil {
 			return Outcome{}, err
 		}
 	}
@@ -408,22 +397,15 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	if err != nil {
 		return Outcome{Run: run}, err
 	}
+	ro := rec.Outcome()
+	out := Outcome{Run: run, Status: status, Reason: ro.Reason, IntegrationBranch: ro.IntegrationBranch, IntegrationSHA: ro.IntegrationSHA}
+	for _, n := range ro.Notes {
+		notes = append(notes, n)
+		fmt.Fprintf(opt.Stderr, "nr run: warning: %s\n", n)
+	}
 
 	// Bookkeeping below must finish even after a cancel.
 	post := context.WithoutCancel(ctx)
-	out := Outcome{Run: run, Status: status}
-	if status == core.RunComplete || status == core.RunHalted {
-		branch, tip, note, err := integrate(post, store, run)
-		if err != nil {
-			return out, err
-		}
-		if note != "" {
-			notes = append(notes, note)
-			fmt.Fprintf(opt.Stderr, "nr run: warning: %s\n", note)
-		}
-		out.IntegrationBranch, out.IntegrationSHA = branch, tip
-	}
-
 	logPath := filepath.Join(runDir, "events.jsonl")
 	if _, err := store.FlushEvents(post, run, logPath); err != nil {
 		return out, err
@@ -449,20 +431,23 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 func buildConfig(opt Options, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup) reconcile.Config {
 	base := os.Environ()
 	return reconcile.Config{
-		Run:          run,
-		Project:      opt.Project,
-		WorktreeRoot: filepath.Join(opt.StateDir, "worktrees"),
-		RunDir:       runDir,
-		MaxParallel:  opt.MaxParallel,
-		MaxAttempts:  opt.MaxAttempts,
-		StallTimeout: opt.StallTimeout,
-		RetryDelay:   RetryDelay(opt.RetryBase),
-		Store:        store,
-		Launcher:     attemptLauncher{next: driver.Exec{}, store: store},
-		Verifier:     verifyexec.Exec{NRBin: opt.NRBin, Timeout: opt.VerifyTimeout, OutDir: filepath.Join(runDir, "verify")},
-		Workspace:    wt.Git{},
-		EventLog:     filepath.Join(runDir, "events.jsonl"),
-		Now:          store.Now,
+		Run:               run,
+		Project:           opt.Project,
+		WorktreeRoot:      filepath.Join(opt.StateDir, "worktrees"),
+		RunDir:            runDir,
+		IntegrationBranch: IntegrationBranch(run),
+		Resume:            opt.RunID != "",
+		MaxParallel:       opt.MaxParallel,
+		MaxAttempts:       opt.MaxAttempts,
+		StallTimeout:      opt.StallTimeout,
+		RetryDelay:        RetryDelay(opt.RetryBase),
+		Store:             store,
+		Launcher:          attemptLauncher{next: driver.Exec{}},
+		Verifier:          verifyexec.Exec{NRBin: opt.NRBin, Timeout: opt.VerifyTimeout, OutDir: filepath.Join(runDir, "verify")},
+		Workspace:         wt.Git{},
+		ResetWorktree:     resetWorktree,
+		EventLog:          filepath.Join(runDir, "events.jsonl"),
+		Now:               store.Now,
 		Model: func(n int) string {
 			if n <= 1 {
 				return opt.Model
@@ -532,49 +517,6 @@ func sign(ctx context.Context, store *state.Store, key ed25519.PrivateKey, versi
 
 // IntegrationBranch is the branch passed heads are merged into.
 func IntegrationBranch(run string) string { return "nr/" + run + "/integration" }
-
-// integrate merges the passed tasks' head SHAs, in (tier, id) order, into
-// nr/<run>/integration from the run base. A merge conflict is returned as a
-// note (the branch stays at the last good merge), not an error.
-func integrate(ctx context.Context, store *state.Store, run string) (branch, tip, note string, err error) {
-	rr, err := store.GetRun(ctx, run)
-	if err != nil {
-		return "", "", "", err
-	}
-	tasks, err := store.ListTasks(ctx, run)
-	if err != nil {
-		return "", "", "", err
-	}
-	sort.SliceStable(tasks, func(i, j int) bool {
-		if tasks[i].Tier != tasks[j].Tier {
-			return tasks[i].Tier < tasks[j].Tier
-		}
-		return tasks[i].ID < tasks[j].ID
-	})
-	var heads []string
-	for _, t := range tasks {
-		if t.Status == core.StatusPassed && t.HeadSHA != "" {
-			heads = append(heads, t.HeadSHA)
-		}
-	}
-	branch = IntegrationBranch(run)
-	tip, err = wt.Git{}.Integrate(ctx, rr.Project, branch, rr.BaseSHA, heads)
-	switch {
-	case errors.Is(err, core.ErrMergeConflict):
-		note = fmt.Sprintf("Integration: merge conflict on %s; the branch holds the passed heads merged before the conflict (%v).", branch, err)
-	case err != nil:
-		note = fmt.Sprintf("Integration of %s failed: %v", branch, err)
-	}
-	if tip == "" {
-		if tip, err = (wt.Git{}).Head(ctx, rr.Project, branch); err != nil {
-			return branch, "", note, nil
-		}
-	}
-	if err := store.SetIntegration(ctx, run, branch, tip); err != nil {
-		return branch, tip, note, err
-	}
-	return branch, tip, note, nil
-}
 
 func short(sha string) string {
 	if len(sha) > 12 {

@@ -25,19 +25,42 @@ orchestrator remains the launcher** for real runs.
    the $0 `claude -p /usage` probe (failures are warnings).
 5. Runs the reconciler: dispatches ready tasks up to `--max-parallel`,
    launches workers, kills stalled ones, verifies finished ones, retries with
-   backoff, abandons descendants of failed/blocked tasks.
-6. Waits for in-flight mutation runs, merges the passed head SHAs in
-   (tier, id) order into `nr/<run>/integration` from the run base.
-7. Flushes `events.jsonl`, writes `state.json` and `report.json`, prints the
-   report text.
+   backoff, abandons descendants of failed/blocked tasks. Decisions read the
+   orchestrator's in-memory copy of the run; every DB transaction first
+   checks that `nr.db` still says what this process wrote
+   ([trust-until-d7.md](trust-until-d7.md)).
+6. When every task is terminal, merges the passed tasks' verified head SHAs
+   in (tier, id) order into `nr/<run>/integration` from the run base, then
+   finishes the run.
+7. Runs the `nr replay --check` logic in-process (DB, log and integration
+   tip must agree with memory), waits for in-flight mutation runs, flushes
+   `events.jsonl`, writes `state.json` and `report.json`, prints the report
+   text.
 
 Exit codes: **0** run `complete` (every task passed), **1** run `halted`
-(some task failed, blocked or was abandoned), **2** usage/setup error or run
-`aborted` (SIGINT/SIGTERM).
+(some task failed, blocked or was abandoned, or the orchestrator halted the
+run for one of the reasons below), **2** usage/setup error or run `aborted`
+(SIGINT/SIGTERM).
+
+### Halt reasons
+
+When the orchestrator itself stops a run, the run ends `halted` (exit 1)
+and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
+`run_finished` event's reason.
+
+| reason | meaning |
+|---|---|
+| `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with `events.jsonl`, the integration branch, or a re-verify. The detail names table, row and fields. |
+| `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
+| `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The run row may still say `running`. |
+| `no_progress` | a task was ready but never dispatched, running with no worker, or verifying with no verify, for two minutes. The detail names the tasks. |
 
 `nr run` never writes `main`, `master` or the project's checked-out branch.
 Task branches are `nr/<run>/<task>`; the integration branch is
 `nr/<run>/integration`.
+
+A run's `run_finished` reason ends with `integration_sha=<tip>` when the
+integration branch was written; resume cross-checks it against `nr.db`.
 
 ## Flags
 
@@ -116,8 +139,8 @@ Environment: the orchestrator's environment minus every variable whose name
 starts with `NR_ATTEST` or `NIGHTRUNNER_`, plus `NR_RUN`, `NR_TASK`,
 `NR_ATTEMPT`. The attest key path is never in the argv, prompt or environment.
 
-**Retries start fresh.** Before attempt n > 1, the runner resets the task
-worktree and branch to the task base (`git reset --hard <tasks.base_sha>`,
+**Retries start fresh.** Before every launch, the runner resets the task
+worktree and branch to the recomputed task base (`git reset --hard <base>`,
 `git clean -fdx`). The new attempt sees the previous failure only as a summary
 in its prompt.
 
@@ -136,17 +159,20 @@ its descendants are abandoned.
 - `nr verify` exit 2 (could not verify) retries the verify once after 30s;
   two in a row block the task ("could not verify"). Could-not-verify is never
   a pass.
-- **Resume.** `nr run --run ID` after a crash kills orphaned worker groups
-  recorded in the leases, ends those attempts `lost` and continues. Passed
-  tasks are not re-run. Resuming a run that already ended only rebuilds its
-  report (and, for `complete` or `halted`, its integration branch). An
+- **Resume.** `nr run --run ID` after a crash treats `nr.db` as untrusted:
+  the log must replay to it, the integration tip must match, and every
+  passed task is verified again by SHA (no cache) before anything runs.
+  Then it kills orphaned worker groups recorded in the leases, ends those
+  attempts `lost` and continues. Passed tasks are not re-run. Resuming a run
+  that already ended only runs those checks and rebuilds its report. An
   `aborted` run cannot be continued.
 
 ## Verdicts
 
-The verdict comes only from `nr verify --base <tasks.base_sha> --head <branch
-tip SHA>`, run as a subprocess, never with `--cache`. Nothing in the worktree
-(`DONE.md`, `VERDICT`, ...) counts.
+The verdict comes only from `nr verify --base <recomputed task base> --head
+<head SHA resolved at worker exit>`, run as a subprocess, never with
+`--cache`. A pass counts only if its JSON names that same base and head.
+Nothing in the worktree (`DONE.md`, `VERDICT`, ...) counts.
 
 ## Signing: what a signature does and does not mean
 

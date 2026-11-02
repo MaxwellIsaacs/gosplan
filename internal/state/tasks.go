@@ -132,7 +132,11 @@ func tasksScan(sc tasksScanner) (TaskRow, error) {
 // tasksLoad reads task rows matching where (may be empty), ordered by (tier, id),
 // and fills in Deps.
 func (s *Store) tasksLoad(ctx context.Context, where string, args ...any) ([]TaskRow, error) {
-	rows, err := s.writer.QueryContext(ctx, tasksSelect+where+` ORDER BY tier, id`, args...)
+	return tasksLoadQ(ctx, s.writer, where, args...)
+}
+
+func tasksLoadQ(ctx context.Context, q tasksQuerier, where string, args ...any) ([]TaskRow, error) {
+	rows, err := q.QueryContext(ctx, tasksSelect+where+` ORDER BY tier, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("state: tasks: %w", err)
 	}
@@ -150,7 +154,7 @@ func (s *Store) tasksLoad(ctx context.Context, where string, args ...any) ([]Tas
 		return nil, fmt.Errorf("state: tasks: %w", err)
 	}
 	for i := range out {
-		deps, err := tasksDeps(ctx, s.writer, out[i].Run, out[i].ID)
+		deps, err := tasksDeps(ctx, q, out[i].Run, out[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -191,6 +195,11 @@ func (s *Store) GetTask(ctx context.Context, run, id string) (TaskRow, error) {
 // ListTasks returns every task of the run in (tier, id) order.
 func (s *Store) ListTasks(ctx context.Context, run string) ([]TaskRow, error) {
 	return s.tasksLoad(ctx, ` WHERE run_id = ?`, run)
+}
+
+// ListTasksTx is ListTasks inside a transaction.
+func ListTasksTx(tx *sql.Tx, run string) ([]TaskRow, error) {
+	return tasksLoadQ(context.Background(), tx, ` WHERE run_id = ?`, run)
 }
 
 // tasksReadyWhere is the readiness rule: pending, every dep passed, and
@@ -313,10 +322,19 @@ func (s *Store) LatestRun(ctx context.Context) (string, error) {
 
 // GetRun returns one run, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetRun(ctx context.Context, id string) (RunRow, error) {
+	return getRunQ(ctx, s.writer, id)
+}
+
+// GetRunTx is GetRun inside a transaction.
+func GetRunTx(tx *sql.Tx, id string) (RunRow, error) {
+	return getRunQ(context.Background(), tx, id)
+}
+
+func getRunQ(ctx context.Context, q tasksQuerier, id string) (RunRow, error) {
 	var r RunRow
 	var started string
 	var finished, ibranch, isha sql.NullString
-	err := s.writer.QueryRowContext(ctx, `SELECT r.id, sp.dir, r.project, r.base_sha, r.status, r.started_at, r.finished_at,
+	err := q.QueryRowContext(ctx, `SELECT r.id, sp.dir, r.project, r.base_sha, r.status, r.started_at, r.finished_at,
 		r.integration_branch, r.integration_sha FROM runs r JOIN specs sp ON sp.id = r.spec_id WHERE r.id = ?`, id).
 		Scan(&r.ID, &r.SpecDir, &r.Project, &r.BaseSHA, &r.Status, &started, &finished, &ibranch, &isha)
 	if err != nil {
@@ -350,14 +368,17 @@ func FinishRun(tx *sql.Tx, now time.Time, run, status, reason string) error {
 
 // SetIntegration records the integration branch and tip.
 func (s *Store) SetIntegration(ctx context.Context, run, branch, sha string) error {
-	return s.Immediate(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE runs SET integration_branch = ?, integration_sha = ? WHERE id = ?`, branch, sha, run)
-		if err != nil {
-			return fmt.Errorf("state: set integration %s: %w", run, err)
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return fmt.Errorf("state: set integration %s: %w", run, sql.ErrNoRows)
-		}
-		return nil
-	})
+	return s.Immediate(ctx, func(tx *sql.Tx) error { return SetIntegrationTx(tx, run, branch, sha) })
+}
+
+// SetIntegrationTx is SetIntegration inside a transaction.
+func SetIntegrationTx(tx *sql.Tx, run, branch, sha string) error {
+	res, err := tx.Exec(`UPDATE runs SET integration_branch = ?, integration_sha = ? WHERE id = ?`, branch, sha, run)
+	if err != nil {
+		return fmt.Errorf("state: set integration %s: %w", run, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("state: set integration %s: %w", run, sql.ErrNoRows)
+	}
+	return nil
 }

@@ -93,7 +93,7 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 	if !fullSHA.MatchString(req.Base) || !fullSHA.MatchString(req.Head) {
 		return couldNot("base %q and head %q must be full 40-char SHAs", req.Base, req.Head), nil
 	}
-	if err := os.MkdirAll(e.OutDir, 0o755); err != nil {
+	if err := os.MkdirAll(e.OutDir, 0o700); err != nil {
 		return couldNot("create out dir: %v", err), nil
 	}
 	prefix := filepath.Join(e.OutDir, req.Task+"."+strconv.Itoa(req.Attempt))
@@ -156,7 +156,7 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 			sigDesc = waitErr.Error()
 		}
 	}
-	_ = os.WriteFile(prefix+".exit", []byte(strconv.Itoa(code)+"\n"), 0o644)
+	_ = os.WriteFile(prefix+".exit", []byte(strconv.Itoa(code)+"\n"), 0o600)
 
 	fail := func(reason string) (core.VerifyOutcome, error) {
 		return couldNot("%s%s", reason, tailStderr(prefix+".stderr")), nil

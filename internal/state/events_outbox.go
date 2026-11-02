@@ -101,6 +101,7 @@ func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, erro
 		return 0, fmt.Errorf("state: flush: open log: %w", err)
 	}
 	defer log.Close()
+	_ = os.Chmod(logPath, 0o600)
 	evs, err := events.ReadFile(logPath)
 	if err != nil {
 		return 0, fmt.Errorf("state: flush: read log: %w", err)
@@ -228,7 +229,7 @@ func writeFileAtomic(path string, b []byte) (err error) {
 	if err := errors.Join(werr, serr, cerr); err != nil {
 		return fmt.Errorf("state: write %s: %w", path, err)
 	}
-	if err := os.Chmod(tmp, 0o644); err != nil {
+	if err := os.Chmod(tmp, 0o600); err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {

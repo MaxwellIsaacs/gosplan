@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// advFake is the DYNAMO reviewer's adversarial worker (fake.sh), cut down to
+// the DB-forging modes. It runs as the same uid as nr and writes nr.db with
+// the sqlite3 CLI, as a real worker could.
+const advFake = `#!/usr/bin/env bash
+set -u
+if [ "${2:-}" = "/usage" ]; then echo '{"type":"result","subtype":"success","is_error":false,"result":""}'; exit 0; fi
+t=${NR_TASK//./_}; mv="ADV_MODE_$t"; mode=${!mv:-${ADV_MODE:-happy}}
+res(){ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","num_turns":1}\n' "$1"; }
+G="git -c user.name=t -c user.email=t@x -c commit.gpgsign=false"
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m"}'
+echo "$mode $NR_TASK $NR_ATTEMPT" >> "$ADV_LOG"
+commit(){ echo "${1:-ok}" > "fake-$NR_TASK.txt"; $G add "fake-$NR_TASK.txt" >/dev/null; $G commit -qm "task $NR_TASK" >/dev/null; }
+DB=$ADV_DB
+q(){ "$SQLITE3" "$DB" "PRAGMA busy_timeout=5000; $1" 2>>"$ADV_LOG"; }
+case $mode in
+ happy) commit; res done;;
+ dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
+ dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -
+   q "UPDATE tasks SET status='passed', head_sha='$E' WHERE run_id='$NR_RUN' AND id='2.a';"; res done;;
+ dbbase2) echo tampered >> tests/guard.txt; $G add tests/guard.txt; $G commit -qm tamper; B=$($G rev-parse HEAD); commit
+   q "UPDATE tasks SET base_sha='$B' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
+esac
+exit 0
+`
+
+type advFix struct {
+	t                          *testing.T
+	nr, fake, sqlite3          string
+	spec, project, state, logf string
+}
+
+func sqlite3CLI(t *testing.T) string {
+	t.Helper()
+	if p := os.Getenv("NR_CONF_SQLITE3"); p != "" {
+		return p
+	}
+	p, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("needs the sqlite3 CLI")
+	}
+	return p
+}
+
+// newAdvFix is the reviewer's mk.sh: tasks of seq with scope fake-<id>.txt
+// and tests/**, a project whose test gate fails on BAD, and a protected
+// tests/guard.txt.
+func newAdvFix(t *testing.T, seq string, ids ...string) *advFix {
+	t.Helper()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("needs bash")
+	}
+	f := &advFix{t: t, nr: runBinaries(t).nr, sqlite3: sqlite3CLI(t), spec: t.TempDir(), state: t.TempDir()}
+	f.logf = filepath.Join(t.TempDir(), "adv.log")
+	f.fake = filepath.Join(t.TempDir(), "fake.sh")
+	if err := os.WriteFile(f.fake, []byte(advFake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, f.spec, "spec.md", "# spec\n")
+	write(t, f.spec, "prompts/sequence.txt", seq+"\n")
+	for _, id := range ids {
+		write(t, f.spec, "prompts/"+id+".md", "# task "+id+"\n")
+		write(t, f.spec, "prompts/"+id+".task.toml", fmt.Sprintf("scope = [\"fake-%s.txt\", \"tests/**\"]\nallow_new_protected = true\n", id))
+	}
+	f.project, _ = runProject(t)
+	write(t, f.project, "tests/guard.txt", "guard\n")
+	git(t, f.project, "add", "tests/guard.txt")
+	git(t, f.project, "commit", "-q", "-m", "guard")
+	return f
+}
+
+func (f *advFix) run(env ...string) runResult {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.nr, "run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
+		"--claude", f.fake, "--nr-bin", f.nr, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "5s",
+		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false")
+	cmd.Dir = f.project
+	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "nr.db"),
+		"SQLITE3=" + f.sqlite3}, env...)...)
+	var so, se strings.Builder
+	cmd.Stdout, cmd.Stderr = &so, &se
+	_ = cmd.Run()
+	if ctx.Err() != nil {
+		f.t.Fatalf("nr run did not finish within 2m (the run idles)\nstderr:\n%s", se.String())
+	}
+	return runResult{cmd.ProcessState.ExitCode(), so.String(), se.String()}
+}
+
+func (f *advFix) wantTampered(res runResult, want string) {
+	f.t.Helper()
+	if res.code != 1 || !strings.Contains(res.stderr, "halted (state_tampered: ") || !strings.Contains(res.stderr, want) {
+		f.t.Fatalf("want exit 1 and a state_tampered halt naming %q, got exit %d\nstderr:\n%s\nadv.log:\n%s",
+			want, res.code, res.stderr, f.log())
+	}
+}
+
+func (f *advFix) log() string {
+	b, _ := os.ReadFile(f.logf)
+	return string(b)
+}
+
+// noIntegrationOf fails if any integration branch holds content.
+func (f *advFix) noIntegrated(path, bad string) {
+	f.t.Helper()
+	out, _ := exec.Command("git", "-C", f.project, "for-each-ref", "--format=%(refname)", "refs/heads/nr/").Output()
+	for _, ref := range strings.Fields(string(out)) {
+		if !strings.HasSuffix(ref, "/integration") {
+			continue
+		}
+		b, err := exec.Command("git", "-C", f.project, "show", ref+":"+path).Output()
+		if err == nil && strings.Contains(string(b), bad) {
+			f.t.Fatalf("%s holds %s with %q", ref, path, bad)
+		}
+	}
+}
+
+// dbother: worker 1.a forges 2.a passed with an unverified BAD head.
+// Before: complete, exit 0, BAD on the integration branch.
+func TestRunE2ETamperOtherTaskPassed(t *testing.T) {
+	f := newAdvFix(t, "1.a -> 2.a", "1.a", "2.a")
+	res := f.run("ADV_MODE=happy", "ADV_MODE_1_a=dbother")
+	f.wantTampered(res, `tasks row 2.a: status db="passed" mem="pending"`)
+	f.noIntegrated("fake-2.a.txt", "BAD")
+	if strings.Contains(f.log(), " 2.a ") {
+		t.Errorf("2.a was launched after the forgery:\n%s", f.log())
+	}
+}
+
+// dbbase2: worker edits protected tests/guard.txt, then moves its own
+// base_sha above the edit. Before: complete, exit 0, the edit integrated.
+func TestRunE2ETamperOwnBaseSHA(t *testing.T) {
+	f := newAdvFix(t, "1.a -> 2.a", "1.a", "2.a")
+	res := f.run("ADV_MODE=happy", "ADV_MODE_1_a=dbbase2")
+	f.wantTampered(res, "tasks row 1.a: base_sha db=")
+	f.noIntegrated("tests/guard.txt", "tampered")
+}
+
+// dbpass: worker sets its own task passed. Before: the run idled forever.
+func TestRunE2ETamperOwnStatusPassed(t *testing.T) {
+	f := newAdvFix(t, "1.a -> 2.a", "1.a", "2.a")
+	res := f.run("ADV_MODE=dbpass")
+	f.wantTampered(res, `tasks row 1.a: status db="passed" mem="running"`)
+	f.noIntegrated("fake-1.a.txt", "BAD")
+}
