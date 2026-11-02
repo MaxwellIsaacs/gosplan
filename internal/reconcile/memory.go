@@ -22,6 +22,7 @@ const (
 
 	ReasonIntegrationConflict = "integration_conflict" // a passed head does not merge into the integration branch
 	ReasonIntegrationFailed   = "integration_failed"   // git failed while integrating
+	ReasonInfrastructure      = "infrastructure"       // workers repeatedly never started or were lost
 )
 
 // errHalted is returned once the reconciler has halted the run itself.
@@ -234,6 +235,16 @@ func (x *txn) update(id string, u state.TaskUpdate) error {
 	}
 	applyUpdate(x.m.tasks[id], u)
 	return nil
+}
+
+// refund gives back the attempt that just ended: it never ran the worker
+// (start_failed) or lost it to an orchestrator fault (lost).
+func (x *txn) refund(id string) error {
+	used := x.m.tasks[id].AttemptsUsed - 1
+	if used < 0 {
+		used = 0
+	}
+	return x.update(id, state.TaskUpdate{AttemptsUsed: &used})
 }
 
 func (x *txn) reopenRun() error {

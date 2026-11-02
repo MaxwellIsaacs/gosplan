@@ -56,6 +56,7 @@ and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
 | `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The run row may still say `running`. |
 | `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
 | `integration_failed` | git failed while writing the integration branch. |
+| `infrastructure` | 10 infrastructure failures in a row (worker never started or lost) with no launch in between. No task is failed for them. |
 | `no_progress` | a task was ready but never dispatched, running with no worker, or verifying with no verify, for two minutes. The detail names the tasks. |
 
 `nr run` never writes `main`, `master` or the project's checked-out branch.
@@ -164,10 +165,16 @@ its descendants are abandoned.
   most 2s (stdout) + 10s (workers, verifies) and then records the run
   `aborted` and exits 2; with a responsive `nr.db` that is within about 15s.
   A second signal ends `nr run` at once.
-- A non-zero exit, a stall, a lost worker (orchestrator restart) or a `fail`
-  verdict takes the retry path: back to `pending` with
-  `not_before = now + min(retry-base*2^(n-1), 5m)` while attempts remain,
-  else `failed`.
+- A non-zero exit, a stall or a `fail` verdict takes the retry path: back to
+  `pending` with `not_before = now + min(retry-base*2^(n-1), 5m)` while
+  attempts remain, else `failed`.
+- **Infrastructure failures do not use up attempts.** An attempt whose
+  worker never started (`start_failed`: worktree, prompt, launch, or
+  `events.jsonl` not writable) or was lost with a crashed orchestrator
+  (`lost`) is given back: `attempts_used` is not consumed and the task is
+  retried after the backoff. These count toward a run-level counter
+  instead; 10 in a row with no worker launched in between halt the run
+  `infrastructure`. A worker that never started cannot have failed.
 - `nr verify` exit 2 (could not verify) retries the verify once after 30s;
   two in a row block the task ("could not verify"). Could-not-verify is never
   a pass.

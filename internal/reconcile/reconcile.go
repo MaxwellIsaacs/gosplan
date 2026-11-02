@@ -51,6 +51,7 @@ type Config struct {
 	VerifyRetryDelay  time.Duration             // default 30s
 	LockTimeout       time.Duration             // default 1m: nr.db busy this long halts state_locked
 	ProgressTimeout   time.Duration             // default 2m: a task stuck this long halts no_progress
+	MaxInfraFailures  int                       // default 10: this many in a row (no launch between) halt infrastructure
 	RetryDelay        func(n int) time.Duration // default core.RetryDelay
 	Workers           int                       // queue workers, default 2
 
@@ -153,6 +154,7 @@ type Reconciler struct {
 	busySince   time.Time
 	stuckSince  map[string]time.Time
 	finalReason string // run_finished reason of a normal finish
+	infra       int    // infrastructure failures since the last launch
 
 	mu       sync.Mutex
 	live     map[string]*liveTask   // task id -> worker started by this process
@@ -213,6 +215,9 @@ func New(cfg Config) (*Reconciler, error) {
 	}
 	if cfg.ProgressTimeout <= 0 {
 		cfg.ProgressTimeout = 2 * time.Minute
+	}
+	if cfg.MaxInfraFailures <= 0 {
+		cfg.MaxInfraFailures = 10
 	}
 	if cfg.RetryDelay == nil {
 		cfg.RetryDelay = core.RetryDelay
@@ -632,13 +637,15 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		if countActive(x.m) >= r.cfg.MaxParallel {
 			return core.ErrConflict
 		}
-		n := m.AttemptsUsed + 1
-		model = r.cfg.Model(n)
+		n, err := state.NextAttempt(x.tx, r.cfg.Run, t.ID)
+		if err != nil {
+			return err
+		}
+		model = r.cfg.Model(m.AttemptsUsed + 1)
 		streamPath = filepath.Join(r.cfg.RunDir, "attempts", fmt.Sprintf("%s.%d.stream.jsonl", t.ID, n))
 		if err := x.transition(t.ID, core.StatusPending, core.StatusRunning, fmt.Sprintf("attempt %d", n)); err != nil {
 			return err
 		}
-		var err error
 		ref, err = state.StartAttempt(x.tx, x.now, state.AttemptStart{
 			Run: r.cfg.Run, Task: t.ID, SessionID: sessionID, Model: model, Owner: r.owner, StreamPath: streamPath,
 			BaseSHA: base, Branch: m.Branch, Nonce: nonce,
@@ -646,7 +653,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		if err != nil {
 			return err
 		}
-		m.AttemptsUsed = ref.Attempt
+		m.AttemptsUsed++
 		x.m.attempt[t.ID] = ref
 		delete(x.m.verdicts, t.ID)
 		return x.update(t.ID, state.TaskUpdate{BaseSHA: &base})
@@ -655,9 +662,11 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		return Result{}, err
 	}
 	r.markMine(ref)
-	t.Status, t.AttemptsUsed, t.BaseSHA = core.StatusRunning, ref.Attempt, base
+	t.Status, t.AttemptsUsed, t.BaseSHA = core.StatusRunning, t.AttemptsUsed+1, base
 	if err := r.afterStep(ctx); err != nil {
-		return Result{}, err
+		// The journal could not be written: do not start a worker the log
+		// does not know about.
+		return r.startFailed(ctx, snap, t, ref, fmt.Errorf("write %s: %w", r.cfg.EventLog, err), false)
 	}
 
 	wt, err := r.cfg.Workspace.Prepare(ctx, core.PrepareRequest{
@@ -707,6 +716,9 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	if err != nil {
 		return r.startFailed(ctx, snap, t, ref, err, false)
 	}
+	r.stateMu.Lock()
+	r.infra = 0
+	r.stateMu.Unlock()
 	lt := &liveTask{ref: ref, h: h, streamPath: streamPath, lastLine: r.cfg.Now()}
 	r.mu.Lock()
 	r.live[t.ID] = lt
@@ -748,10 +760,15 @@ func (r *Reconciler) supervise(ctx context.Context, id string, lt *liveTask) {
 }
 
 // startFailed finishes the attempt as start_failed, then blocks the task
-// (merge conflict) or takes the retry path.
+// (merge conflict) or takes the retry path. A worker that never started
+// cannot have failed: the attempt is given back (attempts_used is not
+// consumed) and counts as an infrastructure failure instead.
 func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.TaskRow, ref core.AttemptRef, cause error, block bool) (Result, error) {
 	err := r.apply(ctx, func(x *txn) error {
 		if err := state.FinishAttempt(x.tx, x.now, ref, state.AttemptEnd{Outcome: "start_failed"}); err != nil {
+			return err
+		}
+		if err := x.refund(t.ID); err != nil {
 			return err
 		}
 		if block {
@@ -766,8 +783,27 @@ func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.Ta
 	if err != nil {
 		return Result{}, err
 	}
+	if !block && r.noteInfra(ctx, fmt.Sprintf("%s attempt %d failed to start: %v", t.ID, ref.Attempt, cause)) {
+		return Result{}, errHalted
+	}
 	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
+}
+
+// noteInfra counts an infrastructure failure (a worker that never started,
+// or one lost with an orchestrator) and halts the run `infrastructure` once
+// MaxInfraFailures happen with no launch in between. Reports whether it
+// halted.
+func (r *Reconciler) noteInfra(ctx context.Context, what string) bool {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	r.infra++
+	if r.infra < r.cfg.MaxInfraFailures {
+		return false
+	}
+	r.haltLocked(ctx, fmt.Sprintf("%s: %d infrastructure failures in a row, no worker launched; last: %s",
+		ReasonInfrastructure, r.infra, firstLine(what)))
+	return true
 }
 
 // retryPath (inside a tx): back to pending with backoff while attempts
@@ -986,6 +1022,9 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 		if err := state.FinishAttempt(x.tx, x.now, ref, state.AttemptEnd{Outcome: "lost"}); err != nil {
 			return err
 		}
+		if err := x.refund(t.ID); err != nil {
+			return err
+		}
 		owner := "unknown"
 		if lease != nil {
 			owner = lease.Owner
@@ -995,6 +1034,9 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 	})
 	if err != nil {
 		return Result{}, err
+	}
+	if haveRef && r.noteInfra(ctx, fmt.Sprintf("%s attempt %d lost", t.ID, ref.Attempt)) {
+		return Result{}, errHalted
 	}
 	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)

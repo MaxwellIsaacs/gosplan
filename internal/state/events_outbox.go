@@ -101,7 +101,9 @@ func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, erro
 		return 0, fmt.Errorf("state: flush: open log: %w", err)
 	}
 	defer log.Close()
-	_ = os.Chmod(logPath, 0o600)
+	if fi, err := os.Stat(logPath); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(logPath, fi.Mode().Perm()&0o700) // hygiene: owner only
+	}
 	evs, err := events.ReadFile(logPath)
 	if err != nil {
 		return 0, fmt.Errorf("state: flush: read log: %w", err)

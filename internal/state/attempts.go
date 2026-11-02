@@ -20,10 +20,22 @@ type AttemptStart struct {
 	Nonce                                          string // NR_ATTEMPT_NONCE, recorded in the lease before launch
 }
 
-// StartAttempt (inside the dispatch tx): n = tasks.attempts_used + 1,
-// inserts the attempt row and the lease row (heartbeat_at = acquired_at =
-// now), increments tasks.attempts_used and writes a `launch` event. It fails
-// if the task has no row or a lease already exists for it.
+// NextAttempt is the number the task's next attempt gets: one more than
+// its highest attempt row. It can exceed attempts_used + 1, because an
+// attempt whose worker never started or was lost to an orchestrator fault
+// gives its count back.
+func NextAttempt(tx *sql.Tx, run, task string) (int, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(n), 0) FROM attempts WHERE run_id = ? AND task_id = ?`, run, task).Scan(&n); err != nil {
+		return 0, fmt.Errorf("state: next attempt %s/%s: %w", run, task, err)
+	}
+	return n + 1, nil
+}
+
+// StartAttempt (inside the dispatch tx): n = NextAttempt, inserts the
+// attempt row and the lease row (heartbeat_at = acquired_at = now),
+// increments tasks.attempts_used and writes a `launch` event. It fails if
+// the task has no row or a lease already exists for it.
 func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, error) {
 	var used int
 	if err := tx.QueryRow(`SELECT attempts_used FROM tasks WHERE run_id = ? AND id = ?`, a.Run, a.Task).Scan(&used); err != nil {
@@ -36,7 +48,10 @@ func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, e
 	if leases > 0 {
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: lease already exists", a.Run, a.Task)
 	}
-	n := used + 1
+	n, err := NextAttempt(tx, a.Run, a.Task)
+	if err != nil {
+		return core.AttemptRef{}, err
+	}
 	ts := timestamp(now)
 	res, err := tx.Exec(`INSERT INTO attempts (run_id, task_id, n, session_id, model, started_at, stream_path)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.Run, a.Task, n, a.SessionID, a.Model, ts, a.StreamPath)
@@ -51,7 +66,7 @@ func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, e
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.Run, a.Task, id, a.Owner, a.Nonce, ts, ts); err != nil {
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: lease: %w", a.Run, a.Task, err)
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET attempts_used = ? WHERE run_id = ? AND id = ?`, n, a.Run, a.Task); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET attempts_used = ? WHERE run_id = ? AND id = ?`, used+1, a.Run, a.Task); err != nil {
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: %w", a.Run, a.Task, err)
 	}
 	if err := AppendEvent(tx, now, a.Run, a.Task, events.Launch, events.LaunchData{

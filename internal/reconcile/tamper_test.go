@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,5 +288,46 @@ func TestReconcileIntegrationConflictBlocks(t *testing.T) {
 	}
 	if !found {
 		t.Error("no blocker event for 1.b naming shared.txt")
+	}
+}
+
+// events.jsonl becomes unwritable before the first launch (the reviewer's
+// case). Before: every attempt ended lost and the task was failed with no
+// worker ever started. Now no attempt is consumed: the task stays pending
+// with attempts_used 0, and the run halts `infrastructure`.
+func TestReconcileUnwritableLogIsInfrastructure(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.MaxInfraFailures = 3
+	var once sync.Once
+	h.cfg.Now = time.Now
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.afterPlan = func(string) {
+		once.Do(func() {
+			if err := os.Chmod(h.cfg.EventLog, 0o400); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := r.Run(ctx)
+	if err != nil || ctx.Err() != nil {
+		t.Fatalf("Run = %s, %v (ctx %v)", st, err, ctx.Err())
+	}
+	wantHalt(t, r.Outcome(), ReasonInfrastructure+": 3 infrastructure failures in a row")
+	if n := h.launched("1.a"); n != 0 {
+		t.Errorf("launched %d workers", n)
+	}
+	tr := h.task("1.a")
+	if tr.Status == core.StatusFailed || tr.AttemptsUsed != 0 {
+		t.Errorf("1.a = %s with attempts_used %d; a worker that never started cannot fail", tr.Status, tr.AttemptsUsed)
+	}
+	for _, a := range h.attempts("1.a") {
+		if a.Outcome != "start_failed" {
+			t.Errorf("attempt %d outcome %s", a.N, a.Outcome)
+		}
 	}
 }
