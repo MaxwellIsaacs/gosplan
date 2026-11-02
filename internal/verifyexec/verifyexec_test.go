@@ -375,3 +375,37 @@ func TestVerifyExecRealPassAndFail(t *testing.T) {
 		t.Errorf("log does not validate: %v", err)
 	}
 }
+
+// A verify that times out must not leave its gate commands running. The
+// gates run in their own process group under the real nr verify; SIGTERM
+// lets nr verify cancel and kill them before its own group is SIGKILLed.
+func TestVerifyExecTimeoutKillsGates(t *testing.T) {
+	repo := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "gate.pid")
+	gitIn(t, repo, "init", "-q")
+	cfg := "[verify]\ntest = \"echo $$ > " + pidFile + "; exec sleep 300\"\n"
+	if err := os.WriteFile(filepath.Join(repo, "nightrunner.toml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "nightrunner.toml")
+	gitIn(t, repo, "commit", "-q", "-m", "base")
+	base := gitIn(t, repo, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(repo, "f.txt"), []byte("x\n"), 0o644)
+	gitIn(t, repo, "add", "f.txt")
+	gitIn(t, repo, "commit", "-q", "-m", "work")
+	head := gitIn(t, repo, "rev-parse", "HEAD")
+
+	ex := Exec{NRBin: realNR, OutDir: t.TempDir(), Timeout: 3 * time.Second}
+	start := time.Now()
+	out, err := ex.Verify(context.Background(), core.VerifyRequest{Project: repo, Task: "t", Attempt: 1, Base: base, Head: head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Exit != 2 || !strings.Contains(out.Detail, "timed out") {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if d := time.Since(start); d > 3*time.Second+KillGrace {
+		t.Errorf("took %v", d)
+	}
+	assertChildGone(t, pidFile)
+}

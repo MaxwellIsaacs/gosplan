@@ -31,6 +31,12 @@ type Exec struct {
 
 var _ core.Verifier = Exec{}
 
+// KillGrace is how long `nr verify` gets after SIGTERM (on timeout or
+// cancel) before its process group is SIGKILLed. nr verify turns SIGTERM
+// into a context cancel, and the verifier then kills each gate command's
+// own process group, which a SIGKILL of nr verify alone would orphan.
+var KillGrace = 10 * time.Second
+
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // verdict is the subset of verify.Verdict that is read back.
@@ -120,15 +126,23 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 	defer timer.Stop()
 	var cause string
 	killed := make(chan string, 1)
+	stop := func() {
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(KillGrace):
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	}
 	go func() {
 		select {
 		case <-done:
 		case <-timer.C:
 			killed <- fmt.Sprintf("timed out after %s", timeout)
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			stop()
 		case <-ctx.Done():
 			killed <- "cancelled: " + ctx.Err().Error()
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			stop()
 		}
 	}()
 	waitErr := cmd.Wait()

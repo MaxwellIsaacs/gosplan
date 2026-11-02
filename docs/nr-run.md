@@ -82,6 +82,7 @@ nr run --spec DIR --project DIR [flags]
   --retry-model M        model for later attempts (opus)
   --max-turns N          claude --max-turns (200)
   --nr-bin PATH          nr binary for `nr verify` (default: this binary)
+  --verify-timeout D     stop one `nr verify` after this long (2h)
   --attest-key PATH      sign verdicts with this ed25519 key (default: unsigned)
   --require-attest       fail before any task runs if no key is usable
   --mutation advisory|off  run gremlins after each pass (advisory)
@@ -175,6 +176,10 @@ its descendants are abandoned.
   retried after the backoff. These count toward a run-level counter
   instead; 10 in a row with no worker launched in between halt the run
   `infrastructure`. A worker that never started cannot have failed.
+- `--verify-timeout` (2h) bounds one `nr verify`. On timeout (or SIGINT)
+  `nr verify` gets SIGTERM, which cancels it and makes it kill its gate
+  commands' process groups; after 10s its own group is SIGKILLed. A timeout
+  is a could-not-verify result.
 - `nr verify` exit 2 (could not verify) retries the verify once after 30s;
   two in a row block the task ("could not verify"). Could-not-verify is never
   a pass.

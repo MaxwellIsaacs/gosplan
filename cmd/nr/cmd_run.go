@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
+	"time"
 
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/runner"
@@ -53,6 +54,7 @@ func cmdRun(args []string) int {
 	fs.StringVar(&o.RetryModel, "retry-model", "opus", "model for later attempts")
 	fs.IntVar(&o.MaxTurns, "max-turns", 200, "claude --max-turns")
 	fs.StringVar(&o.NRBin, "nr-bin", "", "nr binary used for `nr verify` (default: this binary)")
+	fs.DurationVar(&o.VerifyTimeout, "verify-timeout", 2*time.Hour, "stop one `nr verify` after this long (could not verify)")
 	fs.StringVar(&o.AttestKey, "attest-key", "", "ed25519 private key to sign verdicts (default: unsigned)")
 	fs.BoolVar(&o.RequireAttest, "require-attest", false, "fail before any task runs when no key is usable")
 	fs.StringVar(&o.Mutation, "mutation", runner.MutationAdvisory, "advisory|off: gremlins after each pass (never decides)")
