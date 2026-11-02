@@ -91,6 +91,7 @@ func cmdRun(args []string) int {
 	}
 	status := out.Status
 	if out.Reason != "" && out.Status == core.RunHalted {
+		// The reason can be long (it names every task); the report has it all.
 		status += " (" + out.Reason + ")"
 	}
 	fmt.Fprintf(os.Stderr, "nr run: run %s %s; report %s\n", out.Run, status, out.ReportPath)

@@ -399,10 +399,6 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}
 	ro := rec.Outcome()
 	out := Outcome{Run: run, Status: status, Reason: ro.Reason, IntegrationBranch: ro.IntegrationBranch, IntegrationSHA: ro.IntegrationSHA}
-	for _, n := range ro.Notes {
-		notes = append(notes, n)
-		fmt.Fprintf(opt.Stderr, "nr run: warning: %s\n", n)
-	}
 
 	// Bookkeeping below must finish even after a cancel.
 	post := context.WithoutCancel(ctx)

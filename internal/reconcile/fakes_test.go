@@ -232,6 +232,7 @@ type fakeWorkspace struct {
 	prepareErr map[string]error
 	heads      map[string]string // branch base name -> head override
 	computeErr func(base string, heads []string) error
+	conflicts  map[string][]string // head -> conflicting paths at integration
 
 	mu       sync.Mutex
 	prepares []core.PrepareRequest
@@ -280,6 +281,13 @@ func (w *fakeWorkspace) Head(ctx context.Context, project, branch string) (strin
 func (w *fakeWorkspace) Remove(ctx context.Context, project, dir string) error { return nil }
 
 func (w *fakeWorkspace) Integrate(ctx context.Context, project, branch, baseSHA string, heads []string) (string, error) {
+	var err error
+	for i, h := range heads {
+		if paths, ok := w.conflicts[h]; ok {
+			heads, err = heads[:i], &fakeConflict{head: h, paths: paths}
+			break
+		}
+	}
 	tip, _ := w.ComputeBase(ctx, project, baseSHA, heads)
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -287,8 +295,21 @@ func (w *fakeWorkspace) Integrate(ctx context.Context, project, branch, baseSHA 
 		w.refs = map[string]string{}
 	}
 	w.refs[branch] = tip
+	if err != nil {
+		return "", err
+	}
 	return tip, nil
 }
+
+type fakeConflict struct {
+	head  string
+	paths []string
+}
+
+func (c *fakeConflict) Error() string           { return "merge conflict on " + c.head }
+func (c *fakeConflict) Unwrap() error           { return core.ErrMergeConflict }
+func (c *fakeConflict) ConflictHead() string    { return c.head }
+func (c *fakeConflict) ConflictPaths() []string { return c.paths }
 
 func (w *fakeWorkspace) prepareFor(task string) (core.PrepareRequest, bool) {
 	w.mu.Lock()

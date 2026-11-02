@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -87,10 +88,9 @@ type conflictInfo interface {
 // Outcome is how Run ended.
 type Outcome struct {
 	Status            string
-	Reason            string // halt reason (one of the Reason* prefixes, or "not passed: ...")
+	Reason            string // why the run halted: a Reason* prefix, or "not passed: ..."
 	IntegrationBranch string
 	IntegrationSHA    string
-	Notes             []string
 }
 
 // Result tells the worker loop when to look at the key again.
@@ -136,12 +136,12 @@ type Reconciler struct {
 
 	// stateMu serialises every DB write that touches tasks or runs with the
 	// memory update that mirrors it (see apply).
-	stateMu    sync.Mutex
-	mem        *memState
-	haltReason string
-	busySince  time.Time
-	stuckSince map[string]time.Time
-	notes      []string
+	stateMu     sync.Mutex
+	mem         *memState
+	haltReason  string
+	busySince   time.Time
+	stuckSince  map[string]time.Time
+	finalReason string // run_finished reason of a normal finish
 
 	mu       sync.Mutex
 	live     map[string]*liveTask   // task id -> worker started by this process
@@ -249,7 +249,10 @@ func New(cfg Config) (*Reconciler, error) {
 func (r *Reconciler) Outcome() Outcome {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	o := Outcome{Reason: r.haltReason, Notes: append([]string(nil), r.notes...)}
+	o := Outcome{Reason: r.haltReason}
+	if o.Reason == "" {
+		o.Reason = r.finalReason
+	}
 	if r.mem != nil {
 		o.Status = r.mem.run.Status
 		o.IntegrationBranch, o.IntegrationSHA = r.mem.run.IntegrationBranch, r.mem.run.IntegrationSHA
@@ -1165,9 +1168,20 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		final, reason = core.RunHalted, "not passed: "+strings.Join(notPassed, ", ")
 	}
 
-	tip, err := r.integrate(ctx, snap)
+	tip, conflict, err := r.integrate(ctx, snap)
+	if errors.Is(err, errHalted) {
+		return Result{}, nil
+	}
 	if err != nil {
 		return Result{}, err
+	}
+	if conflict != nil {
+		// Exit 0 means every task passed and was integrated: a conflict
+		// blocks the task and halts the run.
+		final, reason = core.RunHalted, conflict.reason()
+		if len(notPassed) > 0 {
+			reason += "; not passed: " + strings.Join(notPassed, ", ")
+		}
 	}
 
 	err = r.apply(ctx, func(x *txn) error {
@@ -1188,13 +1202,29 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 				return err
 			}
 		}
+		if conflict != nil {
+			why := truncate(conflict.reason())
+			if err := x.transition(conflict.task, core.StatusPassed, core.StatusBlocked, why); err != nil {
+				return err
+			}
+			if err := x.update(conflict.task, state.TaskUpdate{BlockedReason: &why}); err != nil {
+				return err
+			}
+			if err := state.AppendEvent(x.tx, x.now, r.cfg.Run, conflict.task, events.Blocker, events.BlockerData{Reason: why}); err != nil {
+				return err
+			}
+		}
 		if tip != "" {
 			if err := state.SetIntegrationTx(x.tx, r.cfg.Run, r.cfg.IntegrationBranch, tip); err != nil {
 				return err
 			}
 			x.m.run.IntegrationBranch, x.m.run.IntegrationSHA = r.cfg.IntegrationBranch, tip
 		}
-		return x.finishRun(final, withIntegration(reason, tip))
+		if err := x.finishRun(final, withIntegration(reason, tip)); err != nil {
+			return err
+		}
+		r.finalReason = reason // stateMu is held by apply
+		return nil
 	})
 	if errors.Is(err, errHalted) {
 		return Result{}, nil
@@ -1266,15 +1296,28 @@ func withIntegration(reason, tip string) string {
 	return reason + "; integration_sha=" + tip
 }
 
+// integrationConflict is a passed task whose head could not be merged.
+type integrationConflict struct {
+	task, head    string
+	paths         []string
+	notIntegrated []string // this task and every passed task after it
+}
+
+func (c *integrationConflict) reason() string {
+	return fmt.Sprintf("%s: task %s (head %s) conflicts with the integration branch on: %s; not integrated: %s",
+		ReasonIntegrationConflict, c.task, short(c.head), strings.Join(c.paths, ", "), strings.Join(c.notIntegrated, ", "))
+}
+
 // integrate merges the passed tasks' verified heads, in (tier, id) order,
 // into the integration branch from the run base. Only a task whose
 // in-memory verdict is a pass for exactly its recomputed base and its
 // resolved head is merged, and it is merged by that SHA. Afterwards the tip
 // is recomputed from the same SHAs and the branch re-resolved; both must
-// equal what Integrate returned. A merge conflict is a note (the branch
-// stays at the last good merge).
-func (r *Reconciler) integrate(ctx context.Context, snap *memState) (string, error) {
-	var heads []string
+// equal what Integrate returned. On a merge conflict the branch stays at
+// the last good merge and the conflict is returned: the caller blocks that
+// task and halts the run.
+func (r *Reconciler) integrate(ctx context.Context, snap *memState) (string, *integrationConflict, error) {
+	var heads, ids []string
 	for _, t := range snap.rows() {
 		if t.Status != core.StatusPassed {
 			continue
@@ -1283,50 +1326,55 @@ func (r *Reconciler) integrate(ctx context.Context, snap *memState) (string, err
 		if !ok || v.result != "pass" || v.head != t.HeadSHA || v.base != t.BaseSHA {
 			r.halt(ctx, fmt.Sprintf("%s: task %s is passed without a pass verdict from this orchestrator for %s..%s",
 				ReasonTampered, t.ID, t.BaseSHA, t.HeadSHA))
-			return "", errHalted
+			return "", nil, errHalted
 		}
 		base, err := r.computeBase(ctx, snap, t)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if base != v.base {
 			r.halt(ctx, fmt.Sprintf("%s: task %s: recomputed base %s differs from its verdict's base %s", ReasonInconsistent, t.ID, base, v.base))
-			return "", errHalted
+			return "", nil, errHalted
 		}
-		heads = append(heads, v.head)
+		heads, ids = append(heads, v.head), append(ids, t.ID)
 	}
 	branch := r.cfg.IntegrationBranch
 	tip, err := r.cfg.Workspace.Integrate(ctx, r.cfg.Project, branch, snap.run.BaseSHA, heads)
-	switch {
-	case errors.Is(err, core.ErrMergeConflict):
-		r.addNote(fmt.Sprintf("Integration: merge conflict on %s; the branch holds the passed heads merged before the conflict (%v).", branch, err))
-		tip, _ = r.cfg.Workspace.Head(ctx, r.cfg.Project, branch)
-		return tip, nil
-	case err != nil:
-		r.addNote(fmt.Sprintf("Integration of %s failed: %v", branch, err))
-		tip, _ = r.cfg.Workspace.Head(ctx, r.cfg.Project, branch)
-		return tip, nil
+	merged := heads
+	var conflict *integrationConflict
+	if errors.Is(err, core.ErrMergeConflict) {
+		var ci conflictInfo
+		i := -1
+		if errors.As(err, &ci) {
+			i = slices.Index(heads, ci.ConflictHead())
+		}
+		if i < 0 {
+			r.halt(ctx, fmt.Sprintf("%s: %v", ReasonIntegrationConflict, err))
+			return "", nil, errHalted
+		}
+		conflict = &integrationConflict{task: ids[i], head: heads[i], paths: ci.ConflictPaths(), notIntegrated: ids[i:]}
+		merged = heads[:i]
+	} else if err != nil {
+		r.halt(ctx, fmt.Sprintf("%s: integrating %s: %v", ReasonIntegrationFailed, branch, err))
+		return "", nil, errHalted
 	}
-	want, err := r.base.ComputeBase(ctx, r.cfg.Project, snap.run.BaseSHA, heads)
+	want, err := r.base.ComputeBase(ctx, r.cfg.Project, snap.run.BaseSHA, merged)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if conflict != nil {
+		tip = want
 	}
 	got, err := r.cfg.Workspace.Head(ctx, r.cfg.Project, branch)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if tip != want || got != tip {
 		r.halt(ctx, fmt.Sprintf("%s: integration: Integrate returned %s, the verified heads give %s, branch %s is at %s",
 			ReasonInconsistent, tip, want, branch, got))
-		return "", errHalted
+		return "", nil, errHalted
 	}
-	return tip, nil
-}
-
-func (r *Reconciler) addNote(n string) {
-	r.stateMu.Lock()
-	defer r.stateMu.Unlock()
-	r.notes = append(r.notes, n)
+	return tip, conflict, nil
 }
 
 func (r *Reconciler) signalDone() { r.finishOnce.Do(func() { close(r.finished) }) }

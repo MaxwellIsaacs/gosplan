@@ -31,16 +31,17 @@ orchestrator remains the launcher** for real runs.
    ([trust-until-d7.md](trust-until-d7.md)).
 6. When every task is terminal, merges the passed tasks' verified head SHAs
    in (tier, id) order into `nr/<run>/integration` from the run base, then
-   finishes the run.
+   finishes the run. A conflict blocks the task and halts the run.
 7. Runs the `nr replay --check` logic in-process (DB, log and integration
    tip must agree with memory), waits for in-flight mutation runs, flushes
    `events.jsonl`, writes `state.json` and `report.json`, prints the report
    text.
 
-Exit codes: **0** run `complete` (every task passed), **1** run `halted`
-(some task failed, blocked or was abandoned, or the orchestrator halted the
-run for one of the reasons below), **2** usage/setup error or run `aborted`
-(SIGINT/SIGTERM).
+Exit codes: **0** run `complete`: every task passed **and** was merged into
+the integration branch. **1** run `halted`: some task failed, blocked or was
+abandoned, a passed task could not be integrated, or the orchestrator halted
+the run for one of the reasons below. **2** usage/setup error or run
+`aborted` (SIGINT/SIGTERM).
 
 ### Halt reasons
 
@@ -53,6 +54,8 @@ and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
 | `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with `events.jsonl`, the integration branch, or a re-verify. The detail names table, row and fields. |
 | `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
 | `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The run row may still say `running`. |
+| `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
+| `integration_failed` | git failed while writing the integration branch. |
 | `no_progress` | a task was ready but never dispatched, running with no worker, or verifying with no verify, for two minutes. The detail names the tasks. |
 
 `nr run` never writes `main`, `master` or the project's checked-out branch.

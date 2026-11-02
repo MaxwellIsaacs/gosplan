@@ -19,6 +19,9 @@ const (
 	ReasonInconsistent = "state_inconsistent" // the final self-check (replay, integration tip) failed
 	ReasonLocked       = "state_locked"       // the DB stayed locked past Config.LockTimeout
 	ReasonNoProgress   = "no_progress"        // tasks stuck with nothing running, verifying or waiting
+
+	ReasonIntegrationConflict = "integration_conflict" // a passed head does not merge into the integration branch
+	ReasonIntegrationFailed   = "integration_failed"   // git failed while integrating
 )
 
 // errHalted is returned once the reconciler has halted the run itself.

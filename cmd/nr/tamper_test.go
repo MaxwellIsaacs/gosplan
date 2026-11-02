@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"forgejo.local/max/nightrunner/internal/state"
 )
 
 // advFake is the DYNAMO reviewer's adversarial worker (fake.sh), cut down to
@@ -27,6 +29,7 @@ DB=$ADV_DB
 q(){ "$SQLITE3" "$DB" "PRAGMA busy_timeout=5000; $1" 2>>"$ADV_LOG"; }
 case $mode in
  happy) commit; res done;;
+ conflict) echo "$NR_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
  dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
  dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -
    q "UPDATE tasks SET status='passed', head_sha='$E' WHERE run_id='$NR_RUN' AND id='2.a';"; res done;;
@@ -155,4 +158,39 @@ func TestRunE2ETamperOwnStatusPassed(t *testing.T) {
 	res := f.run("ADV_MODE=dbpass")
 	f.wantTampered(res, `tasks row 1.a: status db="passed" mem="running"`)
 	f.noIntegrated("fake-1.a.txt", "BAD")
+}
+
+// conflict: 1.a and 1.b both pass but write different first lines of the
+// same new file. Before: complete, exit 0, 1.b silently left out.
+func TestRunE2EIntegrationConflictHalts(t *testing.T) {
+	f := newAdvFix(t, "(1.a || 1.b)", "1.a", "1.b")
+	res := f.run("ADV_MODE=conflict")
+	if res.code != 1 || !strings.Contains(res.stderr, "halted (integration_conflict: task 1.b") ||
+		!strings.Contains(res.stderr, "tests/shared.txt") {
+		t.Fatalf("want exit 1, integration_conflict naming 1.b and tests/shared.txt; got %d\n%s", res.code, res.stderr)
+	}
+	st := f.store()
+	run, _ := st.LatestRun(context.Background())
+	tr, err := st.GetTask(context.Background(), run, "1.b")
+	if err != nil || tr.Status != "blocked" || !strings.Contains(tr.BlockedReason, "tests/shared.txt") {
+		t.Fatalf("1.b = %+v, %v; want blocked naming tests/shared.txt", tr, err)
+	}
+	rr, _ := st.GetRun(context.Background(), run)
+	if rr.Status != "halted" {
+		t.Fatalf("run status %s", rr.Status)
+	}
+	b, err := exec.Command("git", "-C", f.project, "show", rr.IntegrationSHA+":tests/shared.txt").Output()
+	if err != nil || strings.TrimSpace(string(b)) != "1.a" {
+		t.Fatalf("integration tip %s holds tests/shared.txt %q (%v), want 1.a's", rr.IntegrationSHA, b, err)
+	}
+}
+
+func (f *advFix) store() *state.Store {
+	f.t.Helper()
+	s, err := state.OpenReadOnly(filepath.Join(f.state, "nr.db"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { s.Close() })
+	return s
 }

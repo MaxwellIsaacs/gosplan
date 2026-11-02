@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/core"
+	"forgejo.local/max/nightrunner/internal/events"
 )
 
 // wantHalt checks the run halted with a reason containing every want.
@@ -48,7 +49,7 @@ func TestReconcileTamperStatusHalts(t *testing.T) {
 	if h.launched("2.a") != 0 || len(h.v.callsFor("2.a")) != 0 {
 		t.Errorf("2.a launched %d / verified %d times", h.launched("2.a"), len(h.v.callsFor("2.a")))
 	}
-	if h.w.refs[h.cfg.IntegrationBranch] != "" {
+	if len(h.w.refs) != 0 {
 		t.Errorf("integration ran: %v", h.w.refs)
 	}
 }
@@ -240,5 +241,33 @@ func TestReconcileStateLockedHalts(t *testing.T) {
 	wantHalt(t, o, ReasonLocked+": nr.db stayed locked")
 	if d := time.Since(start); d > 25*time.Second {
 		t.Errorf("halt took %v", d)
+	}
+}
+
+// Two passed tasks that conflict at integration: the later one is blocked
+// with integration_conflict and its paths, a blocker event is written, the
+// branch keeps the last good merge and the run halts.
+func TestReconcileIntegrationConflictBlocks(t *testing.T) {
+	h := newHarness(t, task("1.a", 1), task("1.b", 1), task("2.a", 2, "1.a"))
+	h.w.conflicts = map[string][]string{"head-1.b": {"shared.txt"}}
+	o := h.runOutcome()
+	wantHalt(t, o, ReasonIntegrationConflict+": task 1.b", "on: shared.txt", "not integrated: 1.b, 2.a")
+	tr := h.task("1.b")
+	if tr.Status != core.StatusBlocked || !strings.Contains(tr.BlockedReason, "integration_conflict") {
+		t.Fatalf("1.b = %s (%q), want blocked integration_conflict", tr.Status, tr.BlockedReason)
+	}
+	if want := "merge(runbase+head-1.a)"; o.IntegrationSHA != want || h.w.refs[o.IntegrationBranch] != want {
+		t.Errorf("integration tip %q (branch %q), want the last good merge %s", o.IntegrationSHA, h.w.refs[o.IntegrationBranch], want)
+	}
+	evs, err := events.ReadFile(h.cfg.EventLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range evs {
+		found = found || (ev.Type == events.Blocker && ev.Task == "1.b" && strings.Contains(string(ev.Data), "shared.txt"))
+	}
+	if !found {
+		t.Error("no blocker event for 1.b naming shared.txt")
 	}
 }
