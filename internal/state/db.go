@@ -110,7 +110,7 @@ func (s *Store) init(ctx context.Context) error {
 		}
 		switch {
 		case v == schemaVersion:
-			return nil
+			return migrateLeases(ctx, tx)
 		case v > schemaVersion:
 			return fmt.Errorf("state: %s has schema version %d, this nr supports up to %d", s.path, v, schemaVersion)
 		case v != 0:
@@ -121,6 +121,34 @@ func (s *Store) init(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// migrateLeases adds the lease identity columns (nonce, start_time) to a
+// database created before them. user_version stays 1: the columns are
+// nullable additions and old readers ignore them.
+func migrateLeases(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info('leases')`)
+	if err != nil {
+		return fmt.Errorf("state: migrate leases: %w", err)
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		have[n] = true
+	}
+	rows.Close()
+	for _, c := range []string{"nonce TEXT", "start_time INTEGER"} {
+		if name, _, _ := strings.Cut(c, " "); !have[name] {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE leases ADD COLUMN `+c); err != nil {
+				return fmt.Errorf("state: migrate leases: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 // OpenReadOnly opens path with mode=ro for readers such as `nr status`.

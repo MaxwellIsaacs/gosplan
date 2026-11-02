@@ -11,7 +11,9 @@ package reconcile
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"k8s.io/client-go/util/workqueue"
@@ -301,6 +304,7 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		return run.Status, nil
 	}
 	if r.cfg.Resume {
+		r.sweepOrphans()
 		reason, err := r.loadResume(ctx)
 		if err != nil {
 			return "", err
@@ -588,6 +592,10 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	if err != nil {
 		return Result{}, err
 	}
+	nonce, err := r.newNonce()
+	if err != nil {
+		return Result{}, err
+	}
 	var ref core.AttemptRef
 	var model, streamPath string
 	err = r.apply(ctx, func(x *txn) error {
@@ -607,7 +615,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		var err error
 		ref, err = state.StartAttempt(x.tx, x.now, state.AttemptStart{
 			Run: r.cfg.Run, Task: t.ID, SessionID: sessionID, Model: model, Owner: r.owner, StreamPath: streamPath,
-			BaseSHA: base, Branch: m.Branch,
+			BaseSHA: base, Branch: m.Branch, Nonce: nonce,
 		})
 		if err != nil {
 			return err
@@ -660,6 +668,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		return r.startFailed(ctx, snap, t, ref, err, false)
 	}
 	req := r.cfg.BuildLaunch(t, ref, prompt, sessionID, model, wt)
+	req.Env = withNonce(req.Env, nonce)
 	req.Ref = ref
 	req.StreamPath = streamPath
 	if req.Dir == "" {
@@ -678,7 +687,11 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	r.mu.Unlock()
 	r.bg.Add(1)
 	go r.supervise(ctx, t.ID, lt)
-	if err := r.cfg.Store.SetLeaseProcess(ctx, ref, h.PID(), h.PGID()); err != nil {
+	var started uint64
+	if h.PID() > 0 {
+		started, _ = driver.ProcStartTime(h.PID())
+	}
+	if err := r.cfg.Store.SetLeaseProcess(ctx, ref, h.PID(), h.PGID(), started); err != nil {
 		return Result{}, err
 	}
 	return Result{RequeueAfter: r.cfg.LeaseCheck}, nil
@@ -879,9 +892,44 @@ func describeExit(n int, outcome string, code int, res streamjson.Result, found 
 	return s
 }
 
+// newNonce is "<run>.<16 hex>": unique per attempt, and its run prefix lets
+// a restart find every worker of the run by environment.
+func (r *Reconciler) newNonce() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return r.cfg.Run + "." + hex.EncodeToString(b[:]), nil
+}
+
+// withNonce is env with NR_ATTEMPT_NONCE set to nonce (any other value
+// removed).
+func withNonce(env []string, nonce string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, driver.EnvNonce+"=") {
+			out = append(out, kv)
+		}
+	}
+	return append(out, driver.EnvNonce+"="+nonce)
+}
+
+// sweepOrphans kills live processes of this run that carry an attempt
+// nonce while this process has no workers yet (resume): workers of a
+// crashed orchestrator, including any started between Launch and
+// SetLeaseProcess that no lease row names a pid for.
+func (r *Reconciler) sweepOrphans() {
+	for pid := range driver.NonceHolders(r.cfg.Run + ".") {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
 // recoverLost handles a running task with no live handle in this process.
 // The attempt comes from memory; the lease row only supplies the process to
-// kill, and only when it names that same attempt.
+// kill, and only when it names that same attempt. The kill happens only if
+// the leader's /proc start time matches the lease or its environment
+// carries the lease's nonce; otherwise (a reused pid, another user's
+// process, EPERM) nothing is killed and the attempt still ends lost.
 func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.TaskRow) (Result, error) {
 	ref, haveRef := snap.attempt[t.ID]
 	leases, err := r.cfg.Store.Leases(ctx, r.cfg.Run)
@@ -894,10 +942,8 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 			lease = &leases[i]
 		}
 	}
-	if lease != nil && lease.Owner != r.owner && driver.GroupAlive(lease.PGID) {
-		if err := driver.KillGroup(lease.PGID); err != nil {
-			return Result{}, err
-		}
+	if lease != nil && lease.Owner != r.owner {
+		driver.KillVerified(lease.PID, lease.PGID, lease.StartTime, lease.Nonce)
 	}
 	err = r.apply(ctx, func(x *txn) error {
 		if !haveRef {

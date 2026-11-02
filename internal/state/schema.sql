@@ -88,6 +88,8 @@ CREATE TABLE leases (
   owner        TEXT NOT NULL,                        -- "<hostname>:<pid>:<nonce>" of the orchestrator
   pid          INTEGER,
   pgid         INTEGER,
+  nonce        TEXT,                                 -- NR_ATTEMPT_NONCE given to the worker, set in the dispatch tx
+  start_time   INTEGER,                              -- /proc/<pid>/stat field 22 of the leader
   acquired_at  TEXT NOT NULL,
   heartbeat_at TEXT NOT NULL,
   PRIMARY KEY (run_id, task_id)

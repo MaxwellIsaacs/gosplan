@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/core"
+	"forgejo.local/max/nightrunner/internal/driver"
 	"forgejo.local/max/nightrunner/internal/events"
 	"forgejo.local/max/nightrunner/internal/spec"
 	"forgejo.local/max/nightrunner/internal/state"
@@ -482,17 +484,10 @@ func TestReconcileMergeConflictBlocks(t *testing.T) {
 	}
 }
 
-func TestReconcileRecoversLostLease(t *testing.T) {
-	h := newHarness(t, task("1.a", 1))
-	sleeper := exec.Command("sleep", "60")
-	sleeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := sleeper.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan error, 1)
-	go func() { waited <- sleeper.Wait() }()
-	t.Cleanup(func() { _ = syscall.Kill(-sleeper.Process.Pid, syscall.SIGKILL) })
-
+// seedLost leaves 1.a running with an open attempt whose lease belongs to
+// another (dead) orchestrator and names pid/pgid, start time and nonce.
+func seedLost(t *testing.T, h *harness, pid int, start uint64, nonce string) {
+	t.Helper()
 	ctx := context.Background()
 	var ref core.AttemptRef
 	err := h.store.Immediate(ctx, func(tx *sql.Tx) error {
@@ -501,37 +496,136 @@ func TestReconcileRecoversLostLease(t *testing.T) {
 		}
 		var err error
 		ref, err = state.StartAttempt(tx, time.Now(), state.AttemptStart{
-			Run: testRun, Task: "1.a", SessionID: "s", Model: "sonnet", Owner: "other:1:x", StreamPath: filepath.Join(h.dir, "lost.jsonl"),
+			Run: testRun, Task: "1.a", SessionID: "s", Model: "sonnet", Owner: "other:1:x",
+			StreamPath: filepath.Join(h.dir, "lost.jsonl"), Nonce: nonce,
 		})
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := sleeper.Process.Pid
-	if err := h.store.SetLeaseProcess(ctx, ref, pid, pid); err != nil {
-		t.Fatal(err)
+	if pid != 0 {
+		if err := h.store.SetLeaseProcess(ctx, ref, pid, pid, start); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.cfg.Resume = true
+}
 
-	if got := h.run(); got != core.RunComplete {
-		t.Fatalf("run status = %s", got)
+// sleeper starts `sleep 60` in its own group with env, and reports how it ended.
+func sleeper(t *testing.T, env ...string) (*exec.Cmd, chan error) {
+	t.Helper()
+	c := exec.Command("sleep", "60")
+	c.Env = append(os.Environ(), env...)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
 	}
+	waited := make(chan error, 1)
+	go func() { waited <- c.Wait() }()
+	t.Cleanup(func() { _ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) })
+	return c, waited
+}
+
+func wantKilled(t *testing.T, waited chan error, want bool) {
+	t.Helper()
 	select {
 	case err := <-waited:
 		var ee *exec.ExitError
-		if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-			t.Errorf("sleeper ended with %v, want SIGKILL", err)
+		killed := errors.As(err, &ee) && ee.Sys().(syscall.WaitStatus).Signal() == syscall.SIGKILL
+		if !want || !killed {
+			t.Errorf("process ended with %v; want killed=%v", err, want)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the lost lease's process group was not killed")
+	case <-time.After(3 * time.Second):
+		if want {
+			t.Error("the orphaned worker was not killed")
+		}
+	}
+}
+
+func wantLostThenPassed(t *testing.T, h *harness) {
+	t.Helper()
+	if got := h.run(); got != core.RunComplete {
+		t.Fatalf("run status = %s", got)
 	}
 	if got := outcomes(h.attempts("1.a")); !reflect.DeepEqual(got, []string{"lost", "exited"}) {
 		t.Errorf("outcomes = %v, want [lost exited]", got)
 	}
-	if h.task("1.a").Status != core.StatusPassed {
-		t.Errorf("status = %s", h.task("1.a").Status)
+}
+
+// The orphan's leader still has the start time the lease recorded: it is
+// ours, its group is killed.
+func TestReconcileRecoversLostLease(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	c, waited := sleeper(t)
+	st, err := driver.ProcStartTime(c.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
 	}
+	seedLost(t, h, c.Process.Pid, st, "")
+	wantLostThenPassed(t, h)
+	wantKilled(t, waited, true)
+}
+
+// No start time, but the orphan carries the lease's nonce: ours, killed.
+func TestReconcileLostLeaseNonceMatch(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	nonce := testRun + ".feedface"
+	c, waited := sleeper(t, driver.EnvNonce+"="+nonce)
+	seedLost(t, h, c.Process.Pid, 0, nonce)
+	wantLostThenPassed(t, h)
+	wantKilled(t, waited, true)
+}
+
+// The lease's pid/pgid now belong to an unrelated process (pid reuse): the
+// start time differs and it has no nonce, so it is not killed; the attempt
+// still ends lost and the task is retried.
+func TestReconcileLostLeaseReusedPidNotKilled(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	c, waited := sleeper(t)
+	st, _ := driver.ProcStartTime(c.Process.Pid)
+	seedLost(t, h, c.Process.Pid, st+1, testRun+".other")
+	wantLostThenPassed(t, h)
+	wantKilled(t, waited, false)
+}
+
+// The lease names another user's process (kill gives EPERM). Before, the
+// group looked alive, the kill failed and the task wedged in running.
+func TestReconcileLostLeaseEPERMNoWedge(t *testing.T) {
+	pid := foreignPID(t)
+	h := newHarness(t, task("1.a", 1))
+	seedLost(t, h, pid, 1, testRun+".x")
+	wantLostThenPassed(t, h)
+}
+
+// A worker started but its pid never reached the lease (crash between
+// Launch and SetLeaseProcess): the resume sweep finds it by the run's nonce
+// prefix and kills it.
+func TestReconcileSweepKillsUnrecordedWorker(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	nonce := testRun + ".0badc0de"
+	_, waited := sleeper(t, driver.EnvNonce+"="+nonce)
+	seedLost(t, h, 0, 0, nonce)
+	wantLostThenPassed(t, h)
+	wantKilled(t, waited, true)
+}
+
+// foreignPID is a live process of another user, or skips.
+func foreignPID(t *testing.T) int {
+	t.Helper()
+	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	for _, d := range dirs {
+		var st syscall.Stat_t
+		pid, err := strconv.Atoi(filepath.Base(d))
+		if err != nil || pid <= 1 || syscall.Stat(d, &st) != nil || int(st.Uid) == os.Getuid() {
+			continue
+		}
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.EPERM) {
+			return pid
+		}
+	}
+	t.Skip("no process of another user visible")
+	return 0
 }
 
 func TestReconcileCancelAborts(t *testing.T) {

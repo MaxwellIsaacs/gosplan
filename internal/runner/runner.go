@@ -184,11 +184,11 @@ func WorkerArgv(claude, prompt, sessionID, model string, maxTurns int) []string 
 }
 
 // secretEnv reports whether an environment variable must not reach a worker.
-// NR_RUN/NR_TASK/NR_ATTEMPT are dropped too, so the per-attempt values the
-// runner adds are the only ones.
+// NR_RUN/NR_TASK/NR_ATTEMPT/NR_ATTEMPT_NONCE are dropped too, so the
+// per-attempt values the orchestrator adds are the only ones.
 func secretEnv(name string) bool {
 	switch name {
-	case "NR_RUN", "NR_TASK", "NR_ATTEMPT":
+	case "NR_RUN", "NR_TASK", "NR_ATTEMPT", driver.EnvNonce:
 		return true
 	}
 	return strings.HasPrefix(name, "NR_ATTEST") || strings.HasPrefix(name, "NIGHTRUNNER_")

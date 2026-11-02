@@ -17,6 +17,7 @@ import (
 type AttemptStart struct {
 	Run, Task, SessionID, Model, Owner, StreamPath string
 	BaseSHA, Branch                                string
+	Nonce                                          string // NR_ATTEMPT_NONCE, recorded in the lease before launch
 }
 
 // StartAttempt (inside the dispatch tx): n = tasks.attempts_used + 1,
@@ -46,8 +47,8 @@ func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, e
 	if err != nil {
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: %w", a.Run, a.Task, err)
 	}
-	if _, err := tx.Exec(`INSERT INTO leases (run_id, task_id, attempt_id, owner, acquired_at, heartbeat_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, a.Run, a.Task, id, a.Owner, ts, ts); err != nil {
+	if _, err := tx.Exec(`INSERT INTO leases (run_id, task_id, attempt_id, owner, nonce, acquired_at, heartbeat_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, a.Run, a.Task, id, a.Owner, a.Nonce, ts, ts); err != nil {
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: lease: %w", a.Run, a.Task, err)
 	}
 	if _, err := tx.Exec(`UPDATE tasks SET attempts_used = ? WHERE run_id = ? AND id = ?`, n, a.Run, a.Task); err != nil {
@@ -61,10 +62,12 @@ func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, e
 	return core.AttemptRef{Run: a.Run, Task: a.Task, Attempt: n, AttemptID: id}, nil
 }
 
-// SetLeaseProcess records pid/pgid once the process started.
-func (s *Store) SetLeaseProcess(ctx context.Context, ref core.AttemptRef, pid, pgid int) error {
+// SetLeaseProcess records pid, pgid and the leader's start time once the
+// process started.
+func (s *Store) SetLeaseProcess(ctx context.Context, ref core.AttemptRef, pid, pgid int, startTime uint64) error {
 	return s.Immediate(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE leases SET pid = ?, pgid = ? WHERE attempt_id = ?`, pid, pgid, ref.AttemptID)
+		_, err := tx.ExecContext(ctx, `UPDATE leases SET pid = ?, pgid = ?, start_time = ? WHERE attempt_id = ?`,
+			pid, pgid, int64(startTime), ref.AttemptID)
 		return err
 	})
 }
@@ -187,13 +190,15 @@ type LeaseRow struct {
 	AttemptID               int64
 	Attempt                 int
 	PID, PGID               int
+	Nonce                   string
+	StartTime               uint64
 	AcquiredAt, HeartbeatAt time.Time
 }
 
 // Leases returns the run's leases ordered by task id.
 func (s *Store) Leases(ctx context.Context, run string) ([]LeaseRow, error) {
 	rows, err := s.writer.QueryContext(ctx, `SELECT l.run_id, l.task_id, l.owner, l.attempt_id, a.n,
-		COALESCE(l.pid, 0), COALESCE(l.pgid, 0), l.acquired_at, l.heartbeat_at
+		COALESCE(l.pid, 0), COALESCE(l.pgid, 0), COALESCE(l.nonce, ''), COALESCE(l.start_time, 0), l.acquired_at, l.heartbeat_at
 		FROM leases l JOIN attempts a ON a.id = l.attempt_id WHERE l.run_id = ? ORDER BY l.task_id`, run)
 	if err != nil {
 		return nil, fmt.Errorf("state: leases: %w", err)
@@ -203,9 +208,11 @@ func (s *Store) Leases(ctx context.Context, run string) ([]LeaseRow, error) {
 	for rows.Next() {
 		var r LeaseRow
 		var acq, hb string
-		if err := rows.Scan(&r.Run, &r.Task, &r.Owner, &r.AttemptID, &r.Attempt, &r.PID, &r.PGID, &acq, &hb); err != nil {
+		var st int64
+		if err := rows.Scan(&r.Run, &r.Task, &r.Owner, &r.AttemptID, &r.Attempt, &r.PID, &r.PGID, &r.Nonce, &st, &acq, &hb); err != nil {
 			return nil, fmt.Errorf("state: leases: %w", err)
 		}
+		r.StartTime = uint64(st)
 		if r.AcquiredAt, err = attemptsParseTime(acq); err != nil {
 			return nil, err
 		}

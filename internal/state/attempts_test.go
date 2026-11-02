@@ -63,7 +63,7 @@ func TestAttemptsStartAndFinish(t *testing.T) {
 	if ls[0].Attempt != 1 || ls[0].Owner != "h:1:x" || !ls[0].HeartbeatAt.Equal(now) || !ls[0].AcquiredAt.Equal(now) {
 		t.Fatalf("lease = %+v", ls[0])
 	}
-	if err := s.SetLeaseProcess(ctx, r1, 42, 43); err != nil {
+	if err := s.SetLeaseProcess(ctx, r1, 42, 43, 0); err != nil {
 		t.Fatal(err)
 	}
 	if ls, _ = s.Leases(ctx, "r"); ls[0].PID != 42 || ls[0].PGID != 43 {

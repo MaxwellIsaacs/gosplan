@@ -65,6 +65,12 @@ Where things live:
   statuses, and the branch and the log must name the tip this process
   produced. A mismatch halts `state_inconsistent`, exit 1.
 
+- **Restart kills only its own workers.** Leases carry the leader's
+  `/proc` start time and a per-attempt nonce (`NR_ATTEMPT_NONCE`, also in
+  the worker's environment). A restarted orchestrator kills a recorded
+  group only when one of them matches, so a reused pid or another user's
+  process is never killed and never wedges the run.
+
 ## Detected: halts loudly
 
 - Any write to `tasks` or `runs` between two orchestrator steps
@@ -98,6 +104,10 @@ Where things live:
   change merge bases and `rev-list` counts that `nr verify` and
   `ComputeBase` see. It can move every ref, including `main`, which
   `nr run` never writes but does not guard either.
+- **Forging lease identity.** The lease row is in `nr.db`; a worker can
+  point it at a process of its own choosing that carries a copied nonce, or
+  clear `NR_ATTEMPT_NONCE` from a child's environment so the restart sweep
+  misses it. The worst case is a wrong same-uid kill or a surviving orphan.
 - **Escaping the process group.** A child that calls `setsid()` leaves the
   worker's process group and is not killed with it; it can keep running,
   editing worktrees and the DB, after the attempt ends. D7 scopes workers

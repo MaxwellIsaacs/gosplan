@@ -140,7 +140,8 @@ attempt gets a fresh session id. Attempt 1 runs on `--model`, later attempts on
 
 Environment: the orchestrator's environment minus every variable whose name
 starts with `NR_ATTEST` or `NIGHTRUNNER_`, plus `NR_RUN`, `NR_TASK`,
-`NR_ATTEMPT`. The attest key path is never in the argv, prompt or environment.
+`NR_ATTEMPT`, plus `NR_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
+uses to recognise its own orphaned workers after a restart). The attest key path is never in the argv, prompt or environment.
 
 **Retries start fresh.** Before every launch, the runner resets the task
 worktree and branch to the recomputed task base (`git reset --hard <base>`,
@@ -165,8 +166,15 @@ its descendants are abandoned.
 - **Resume.** `nr run --run ID` after a crash treats `nr.db` as untrusted:
   the log must replay to it, the integration tip must match, and every
   passed task is verified again by SHA (no cache) before anything runs.
-  Then it kills orphaned worker groups recorded in the leases, ends those
-  attempts `lost` and continues. Passed tasks are not re-run. Resuming a run
+  Then it kills its orphaned workers and ends those attempts `lost`. A lease
+  records the leader's pid, pgid and `/proc/<pid>/stat` start time, and the
+  per-attempt nonce the worker got as `NR_ATTEMPT_NONCE` (written in the
+  dispatch transaction, before launch). A group is killed only if the
+  leader's start time matches or its environment carries the nonce; any
+  other process holding the pid (reuse, another user's, EPERM) is left
+  alone and the attempt still ends `lost`. Every live process carrying one
+  of the run's nonces is killed too, which covers a crash between launch
+  and recording the pid. Passed tasks are not re-run. Resuming a run
   that already ended only runs those checks and rebuilds its report. An
   `aborted` run cannot be continued.
 
