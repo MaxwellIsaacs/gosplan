@@ -110,8 +110,12 @@ Where things live:
   misses it. The worst case is a wrong same-uid kill or a surviving orphan.
 - **Escaping the process group.** A child that calls `setsid()` leaves the
   worker's process group and is not killed with it; it can keep running,
-  editing worktrees and the DB, after the attempt ends. D7 scopes workers
-  with a cgroup (kill the cgroup, not the group).
+  editing worktrees, refs and the DB, after the attempt ends and during
+  verify. What is defended: it can no longer wedge the run. The driver waits
+  on the leader's exit, kills the group, reads stdout for at most 2s more
+  and then closes the pipe, so a setsid child holding stdout does not block
+  the attempt, and SIGINT still ends `nr run` within a bounded time. D7
+  scopes each worker with a cgroup and kills the cgroup, not the group.
 - **The attest key file** is readable by the worker if it is anywhere the
   user can read. A signed verdict means only that the key holder made the
   statement.

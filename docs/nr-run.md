@@ -155,7 +155,14 @@ its descendants are abandoned.
 ## Retry, backoff and stall rules
 
 - A worker silent on stdout for `--stall-timeout` is SIGKILLed with its whole
-  process group; the attempt ends `stalled`.
+  process group; the attempt ends `stalled`. An attempt ends when its
+  leader exits: the rest of the group is killed and stdout is read for at
+  most 2s more, so a `setsid` child that keeps stdout open cannot hold the
+  attempt (it can keep running, though: docs/trust-until-d7.md).
+- **SIGINT/SIGTERM** abort the run: workers are killed, `nr run` waits at
+  most 2s (stdout) + 10s (workers, verifies) and then records the run
+  `aborted` and exits 2; with a responsive `nr.db` that is within about 15s.
+  A second signal ends `nr run` at once.
 - A non-zero exit, a stall, a lost worker (orchestrator restart) or a `fail`
   verdict takes the retry path: back to `pending` with
   `not_before = now + min(retry-base*2^(n-1), 5m)` while attempts remain,

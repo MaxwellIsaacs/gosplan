@@ -110,6 +110,13 @@ const (
 	maxFailureBytes = 4096
 	// verifyErrorLimit consecutive could-not-verify results block the task.
 	verifyErrorLimit = 2
+	// stallRecheck is how soon a stall-killed task is looked at again, and
+	// stallExitWait how long its exit may take before it is recorded anyway.
+	stallRecheck  = 500 * time.Millisecond
+	stallExitWait = 30 * time.Second
+	// AbortWait bounds how long abort (SIGINT/SIGTERM) and a halt wait for
+	// killed workers and cancelled verifies to return.
+	AbortWait = 10 * time.Second
 )
 
 type liveTask struct {
@@ -119,7 +126,8 @@ type liveTask struct {
 	lastLine   time.Time
 	exited     bool
 	exit       core.Exit
-	stallKill  bool // killed by Reconcile's own heartbeat check
+	stallKill  bool      // killed by Reconcile's own heartbeat check
+	killedAt   time.Time // when stallKill was set
 }
 
 type verifyTask struct {
@@ -333,7 +341,7 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 	case <-r.finished:
 		r.queue.ShutDown()
 		workers.Wait()
-		r.bg.Wait()
+		r.waitBG()
 		if !r.isHalted() {
 			if reason := r.selfCheck(context.WithoutCancel(ctx)); reason != "" {
 				r.halt(ctx, reason)
@@ -389,7 +397,7 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 	for _, lt := range lives {
 		_ = lt.h.Kill()
 	}
-	r.bg.Wait()
+	r.waitBG()
 
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -431,6 +439,17 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 		return status, err
 	}
 	return status, nil
+}
+
+// waitBG waits for supervisor and verify goroutines, at most AbortWait: a
+// handle that never returns must not keep nr run from exiting.
+func (r *Reconciler) waitBG() {
+	done := make(chan struct{})
+	go func() { r.bg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(AbortWait):
+	}
 }
 
 func (r *Reconciler) markMine(ref core.AttemptRef) {
@@ -780,14 +799,21 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, snap *memState, t sta
 		return r.recoverLost(ctx, snap, t)
 	case exited:
 		return r.handleExit(ctx, snap, t, lt, exit, stallKill)
+	case stallKill && time.Since(lt.killedAt) > stallExitWait:
+		// Killed for silence, and still no exit: record it stalled rather
+		// than wait on a handle that may never return.
+		return r.handleExit(ctx, snap, t, lt, core.Exit{Code: -1, Stalled: true}, true)
 	case r.cfg.Now().Sub(lastLine) > r.cfg.StallTimeout:
 		// Backstop for the Supervisor's own stall timer; the exit path
-		// records the outcome as stalled and Adds the key.
+		// records the outcome as stalled and Adds the key. Look again
+		// shortly (spec §7: requeue at once) in case it never does.
 		r.mu.Lock()
-		lt.stallKill = true
+		if !lt.stallKill {
+			lt.stallKill, lt.killedAt = true, time.Now()
+		}
 		r.mu.Unlock()
 		_ = lt.h.Kill()
-		return Result{}, nil
+		return Result{RequeueAfter: stallRecheck}, nil
 	default:
 		return Result{RequeueAfter: r.cfg.LeaseCheck}, nil
 	}

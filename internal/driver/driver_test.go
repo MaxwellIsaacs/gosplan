@@ -52,6 +52,15 @@ func helperMain(mode string, args []string) {
 			os.Exit(99)
 		}
 		fmt.Println("started")
+	case "setsidchild":
+		// Child leaves the group (setsid), keeps stdout and outlives the leader.
+		c := exec.Command("sleep", "60")
+		c.Stdout = os.Stdout
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := c.Start(); err != nil {
+			os.Exit(99)
+		}
+		fmt.Printf("child %d\n", c.Process.Pid)
 	case "exit":
 		n, _ := strconv.Atoi(args[0])
 		os.Exit(n)
@@ -307,5 +316,33 @@ func TestSupervisorHeartbeatThrottled(t *testing.T) {
 	after, _ := s.Leases(context.Background(), "r")
 	if !after[0].HeartbeatAt.After(before[0].HeartbeatAt) {
 		t.Fatalf("heartbeat did not advance: %v -> %v", before[0].HeartbeatAt, after[0].HeartbeatAt)
+	}
+}
+
+// A setsid child holding stdout used to keep Wait blocked forever: now Wait
+// returns ExitGrace after the leader exits, with the leader's exit code and
+// every line it wrote.
+func TestDriverSetsidChildHoldingStdout(t *testing.T) {
+	p, _ := launch(t, context.Background(), "setsidchild")
+	var lines []string
+	for l := range p.Lines() {
+		lines = append(lines, string(l))
+	}
+	start := time.Now()
+	e := p.Wait()
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "child ") {
+		t.Fatalf("lines = %q", lines)
+	}
+	pid, _ := strconv.Atoi(strings.TrimPrefix(lines[0], "child "))
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if e.Code != 0 || e.Err != nil {
+		t.Fatalf("exit = %+v", e)
+	}
+	if d := time.Since(start); d > ExitGrace+2*time.Second {
+		t.Fatalf("Wait took %v after Lines closed", d)
+	}
+	// The escapee is still alive: the documented limit until D7.
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Logf("setsid child already gone: %v", err)
 	}
 }

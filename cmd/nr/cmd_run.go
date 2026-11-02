@@ -82,8 +82,13 @@ func cmdRun(args []string) int {
 	o.NRVersion = version
 	o.Stdout, o.Stderr = os.Stdout, os.Stderr
 
+	// The first SIGINT/SIGTERM aborts the run (bounded: workers killed, at
+	// most driver.ExitGrace + reconcile.AbortWait of waiting, then the DB
+	// writes). After it, signals get their default action again, so a
+	// second one ends nr run at once.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop)
 	out, err := runner.Run(ctx, o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nr run:", err)

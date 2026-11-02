@@ -8,7 +8,10 @@
 // the group after a period with no output.
 //
 // Known limit: a child that calls setsid() leaves the process group and
-// escapes the kill. Without a sandbox (out of scope) that cannot be closed.
+// escapes the kill. If it keeps stdout open, Wait still returns ExitGrace
+// after the leader exits (the pipe is closed under it), but the child keeps
+// running. Closing that needs D7's cgroup per worker
+// (docs/trust-until-d7.md).
 package driver
 
 import (
@@ -24,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"forgejo.local/max/nightrunner/internal/core"
 )
@@ -47,6 +51,7 @@ type Proc struct {
 	mu      sync.Mutex
 	killed  bool
 	stalled bool
+	reaped  bool // the leader was waited for
 	done    chan struct{}
 	exit    core.Exit
 }
@@ -114,50 +119,37 @@ func (Exec) Launch(ctx context.Context, req core.LaunchRequest) (core.Handle, er
 	return p, nil
 }
 
-// run reaps the leader in one goroutine (killing the rest of the group the
-// moment it exits, which closes the pipe's write ends) while this goroutine
-// reads stdout to EOF, then publishes the Exit.
+// ExitGrace bounds how long stdout is still read after the leader exited
+// and its group was killed. A child that left the group (setsid) and kept
+// the pipe open would otherwise hold EOF, and so Wait, forever.
+var ExitGrace = 2 * time.Second
+
+// run reads stdout in one goroutine while this one waits for the leader.
+// When the leader exits, the rest of its group is SIGKILLed, the reader gets
+// ExitGrace to reach EOF, then the pipe is closed under it, and the Exit is
+// published. Wait therefore depends on the leader's process state, not on
+// every holder of the pipe.
 func (p *Proc) run(out *os.File, stream, stderr *os.File) {
 	defer close(p.done)
-	waitc := make(chan error, 1)
-	go func() {
-		err := p.cmd.Wait()
-		// The leader is gone: reap anything left in its group.
-		_ = KillGroup(p.pgid)
-		waitc <- err
-	}()
+	readc := make(chan error, 1)
+	go func() { readc <- p.read(out, stream) }()
 
-	r := bufio.NewReaderSize(out, 64*1024)
+	waitErr := p.cmd.Wait()
+	// The leader is gone: reap anything left in its group.
+	_ = KillGroup(p.pgid)
+	p.mu.Lock()
+	p.reaped = true
+	p.mu.Unlock()
 	var readErr error
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 {
-			line = append([]byte(nil), line...) // detach from the reader's buffer
-			if line[len(line)-1] == '\n' {
-				line = line[:len(line)-1]
-			}
-			// Write with the newline; an unterminated final line gets one.
-			if _, werr := stream.Write(append(line[:len(line):len(line)], '\n')); werr != nil && readErr == nil {
-				readErr = werr
-			}
-			select {
-			case p.lines <- line:
-			default:
-				p.dropped.Add(1)
-			}
-		}
-		if err != nil {
-			if err != io.EOF {
-				readErr = errors.Join(readErr, err)
-			}
-			break
+	select {
+	case readErr = <-readc:
+	case <-time.After(ExitGrace):
+		// Someone outside the group still holds stdout. Stop reading.
+		_ = out.Close()
+		if readErr = <-readc; errors.Is(readErr, os.ErrClosed) {
+			readErr = nil
 		}
 	}
-	if readErr != nil {
-		// Do not block in Wait on a leader we can no longer read from.
-		_ = KillGroup(p.pgid)
-	}
-	waitErr := <-waitc
 	out.Close()
 	close(p.lines)
 	cerr := errors.Join(stream.Close(), stderr.Close())
@@ -181,6 +173,41 @@ func (p *Proc) run(out *os.File, stream, stderr *os.File) {
 	p.exit = e
 }
 
+// read copies stdout lines to the stream file and Lines() until EOF or a
+// read error. On a read error it kills the group, so Wait cannot block on a
+// leader stuck writing to a pipe nobody reads.
+func (p *Proc) read(out *os.File, stream *os.File) error {
+	r := bufio.NewReaderSize(out, 64*1024)
+	var readErr error
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(line) > 0 {
+			line = append([]byte(nil), line...) // detach from the reader's buffer
+			if line[len(line)-1] == '\n' {
+				line = line[:len(line)-1]
+			}
+			// Write with the newline; an unterminated final line gets one.
+			if _, werr := stream.Write(append(line[:len(line):len(line)], '\n')); werr != nil && readErr == nil {
+				readErr = werr
+			}
+			select {
+			case p.lines <- line:
+			default:
+				p.dropped.Add(1)
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				readErr = errors.Join(readErr, err)
+				if !errors.Is(err, os.ErrClosed) {
+					_ = KillGroup(p.pgid)
+				}
+			}
+			return readErr
+		}
+	}
+}
+
 // PID returns the leader's pid.
 func (p *Proc) PID() int { return p.pid }
 
@@ -202,11 +229,17 @@ func (p *Proc) Wait() core.Exit {
 	return p.exit
 }
 
-// Kill SIGKILLs the process group. It is idempotent.
+// Kill SIGKILLs the process group. It is idempotent. Once the leader has
+// been reaped (and its group killed by run), it does nothing: the pgid may
+// belong to someone else by then.
 func (p *Proc) Kill() error {
 	p.mu.Lock()
 	p.killed = true
+	reaped := p.reaped
 	p.mu.Unlock()
+	if reaped {
+		return nil
+	}
 	return KillGroup(p.pgid)
 }
 

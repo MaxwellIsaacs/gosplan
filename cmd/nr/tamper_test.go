@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ DB=$ADV_DB
 q(){ "$SQLITE3" "$DB" "PRAGMA busy_timeout=5000; $1" 2>>"$ADV_LOG"; }
 case $mode in
  happy) commit; res done;;
+ setsidhold) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; res done;;
+ setsidhang) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 600;;
  conflict) echo "$NR_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
  dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
  dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -
@@ -193,4 +196,69 @@ func (f *advFix) store() *state.Store {
 	}
 	f.t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// setsidPIDs kills (at cleanup) the setsid children the fake logged.
+func (f *advFix) killSetsid() {
+	for _, l := range strings.Split(f.log(), "\n") {
+		var pid int
+		if _, err := fmt.Sscanf(l, "setsid %d", &pid); err == nil && pid > 1 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// A worker leaves a setsid child that holds its stdout. Before: Wait
+// blocked on EOF forever and the run never ended. Now the run completes.
+func TestRunE2ESetsidChildHoldingStdout(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	t.Cleanup(f.killSetsid)
+	start := time.Now()
+	res := f.run("ADV_MODE=setsidhold")
+	if res.code != 0 {
+		t.Fatalf("want exit 0, got %d\n%s", res.code, res.stderr)
+	}
+	if d := time.Since(start); d > time.Minute {
+		t.Errorf("run took %v", d)
+	}
+}
+
+// SIGINT while a worker hangs with a setsid child holding stdout. Before:
+// abort waited on that worker forever. Now nr run exits (aborted, 2)
+// within ExitGrace + AbortWait plus a few seconds for the DB writes.
+func TestRunE2ESigintWithSetsidChild(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	t.Cleanup(f.killSetsid)
+	cmd := exec.Command(f.nr, "run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
+		"--claude", f.fake, "--nr-bin", f.nr, "--stall-timeout", "10m", "--mutation", "off", "--usage-probe=false")
+	cmd.Dir = f.project
+	cmd.Env = append(os.Environ(), "ADV_LOG="+f.logf, "ADV_DB="+filepath.Join(f.state, "nr.db"), "SQLITE3="+f.sqlite3, "ADV_MODE=setsidhang")
+	var se strings.Builder
+	cmd.Stderr = &se
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	deadline := time.Now().Add(time.Minute)
+	for !strings.Contains(f.log(), "setsid ") {
+		if time.Now().After(deadline) {
+			t.Fatalf("worker never started\n%s", se.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	start := time.Now()
+	_ = cmd.Process.Signal(syscall.SIGINT)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("nr run still running 30s after SIGINT\n%s", se.String())
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("SIGINT took %v to end nr run", d)
+	}
+	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(se.String(), " aborted") {
+		t.Fatalf("exit %d, want 2 (aborted)\n%s", code, se.String())
+	}
 }
