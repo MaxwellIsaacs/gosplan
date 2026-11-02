@@ -413,14 +413,30 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		}
 	}
 
+	// Window observations are written off the stdout read path: a locked
+	// nr.db must not stall reading a worker.
+	win := make(chan []state.WindowObservation, 64)
+	var winDone sync.WaitGroup
+	winDone.Add(1)
+	go func() {
+		defer winDone.Done()
+		for obs := range win {
+			if err := store.RecordWindows(context.WithoutCancel(ctx), obs); err != nil {
+				fmt.Fprintf(opt.Stderr, "nr run: warning: record windows: %v\n", err)
+			}
+		}
+	}()
 	var mut sync.WaitGroup
-	cfg := buildConfig(opt, store, run, runDir, key, &mut)
+	cfg := buildConfig(opt, store, run, runDir, key, &mut, win)
 	rec, err := reconcile.New(cfg)
 	if err != nil {
+		close(win)
 		return Outcome{}, err
 	}
 	status, err := rec.Run(ctx)
 	mut.Wait()
+	close(win)
+	winDone.Wait()
 	if err != nil {
 		return Outcome{Run: run}, err
 	}
@@ -451,7 +467,8 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 }
 
 // buildConfig wires the reconciler to the real parts.
-func buildConfig(opt Options, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup) reconcile.Config {
+func buildConfig(opt Options, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup,
+	win chan<- []state.WindowObservation) reconcile.Config {
 	base := os.Environ()
 	return reconcile.Config{
 		Run:               run,
@@ -490,8 +507,10 @@ func buildConfig(opt Options, store *state.Store, run, runDir string, key ed2551
 			if len(obs) == 0 {
 				return
 			}
-			if err := store.RecordWindows(context.Background(), obs); err != nil {
-				fmt.Fprintf(opt.Stderr, "nr run: warning: record windows: %v\n", err)
+			select {
+			case win <- obs:
+			default:
+				fmt.Fprintf(opt.Stderr, "nr run: warning: window observations dropped (writer busy)\n")
 			}
 		},
 		OnVerdict: func(ctx context.Context, ref core.AttemptRef, req core.VerifyRequest, out core.VerifyOutcome) {

@@ -346,3 +346,25 @@ func TestDriverSetsidChildHoldingStdout(t *testing.T) {
 		t.Logf("setsid child already gone: %v", err)
 	}
 }
+
+// A heartbeat write stuck on a locked DB must not slow reading: every line
+// reaches OnLine and Run returns long before the blocked writes would let it.
+func TestSupervisorHeartbeatOffReadPath(t *testing.T) {
+	s, ref, p := supervised(t, "lines", "50", "10ms")
+	var seen atomic.Int32
+	release := make(chan struct{})
+	defer close(release)
+	sup := &Supervisor{Store: s, StallTimeout: 5 * time.Second, OnLine: func([]byte) { seen.Add(1) }}
+	sup.heartbeat = func(ctx context.Context, r core.AttemptRef, at time.Time) error {
+		<-release // as if nr.db stayed locked
+		return nil
+	}
+	start := time.Now()
+	e := sup.Run(context.Background(), ref, p)
+	if e.Code != 0 || seen.Load() != 50 {
+		t.Fatalf("exit %+v, %d lines", e, seen.Load())
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Run took %v with a blocked heartbeat", d)
+	}
+}

@@ -25,6 +25,10 @@ type Supervisor struct {
 // Run consumes h.Lines() until it closes, writes heartbeats for ref's lease
 // (at most one per second), kills the group after StallTimeout with no line,
 // and returns h.Wait() with Stalled set when it killed for inactivity.
+//
+// Heartbeats are written by their own goroutine: a write waiting on a
+// locked nr.db (busy_timeout) never stalls reading the worker's stdout. A
+// beat due while the previous one is still being written is dropped.
 func (s *Supervisor) Run(ctx context.Context, ref core.AttemptRef, h core.Handle) core.Exit {
 	timeout := s.StallTimeout
 	if timeout <= 0 {
@@ -37,6 +41,16 @@ func (s *Supervisor) Run(ctx context.Context, ref core.AttemptRef, h core.Handle
 	beat := s.heartbeat
 	if beat == nil && s.Store != nil {
 		beat = s.Store.Heartbeat
+	}
+
+	beats := make(chan time.Time, 1)
+	defer close(beats)
+	if beat != nil {
+		go func() {
+			for t := range beats {
+				_ = beat(ctx, ref, t)
+			}
+		}()
 	}
 
 	stalled := false
@@ -63,7 +77,10 @@ loop:
 			timer.Reset(timeout)
 			if t := now(); beat != nil && (lastBeat.IsZero() || t.Sub(lastBeat) >= heartbeatInterval) {
 				lastBeat = t
-				_ = beat(ctx, ref, t)
+				select {
+				case beats <- t:
+				default:
+				}
 			}
 		case <-timer.C:
 			stalled = true

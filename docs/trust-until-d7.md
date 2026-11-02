@@ -79,7 +79,9 @@ Where things live:
 - An integration branch moved after integration, or a log/DB tip mismatch
   (`state_inconsistent` at the end of the run, `state_tampered` on resume).
 - A worker holding the SQLite lock: past one minute of `SQLITE_BUSY` the run
-  halts `state_locked` instead of retrying forever.
+  halts `state_locked` instead of retrying forever. Heartbeat and window
+  writes happen off the stdout read path, so a locked DB never stalls
+  reading a worker (which would have looked like a stall).
 - A run that can no longer progress (a task ready but never dispatched,
   running with no worker, or verifying with no verify for two minutes) halts
   `no_progress`, naming the tasks.
