@@ -118,6 +118,18 @@ Where things live:
   and then closes the pipe, so a setsid child holding stdout does not block
   the attempt, and SIGINT still ends `nr run` within a bounded time. D7
   scopes each worker with a cgroup and kills the cgroup, not the group.
+- **Git inside the worker's worktree.** Every git call `nr run` makes
+  (worktrees, bases, integration, the base ref lookup, and the reset before
+  each launch) goes through gitx: hooks (`core.hooksPath=/dev/null`),
+  fsmonitor, system and global config, the global attributes file and
+  replace objects are all off. The reset (`git reset --hard <base>`,
+  `git clean -fdx`) still runs in a worktree the worker controls, against
+  the repo-local `.git/config` the worker can write and the in-tree
+  `.gitattributes`: a worker can define a `filter.<name>.smudge` command
+  (or `core.worktree`, `include.path`, ...) that git then runs as this user
+  during the reset, outside the worker's process group and lifetime. That
+  gives it nothing it could not already do as the same uid, but it is a
+  way to run code after the attempt ends.
 - **The attest key file** is readable by the worker if it is anywhere the
   user can read. A signed verdict means only that the key holder made the
   statement.

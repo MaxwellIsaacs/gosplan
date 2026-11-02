@@ -273,6 +273,36 @@ func (g Git) Head(ctx context.Context, project, branch string) (string, error) {
 	return out, nil
 }
 
+// Reset puts the worktree at dir (and its branch) back at base: reset
+// --hard, then clean -fdx. It runs through gitx like every other call here,
+// so hooks, fsmonitor, system/global config and replace objects are off.
+// The worktree's repo-local config and in-tree .gitattributes still apply
+// (a worker can write both; see docs/trust-until-d7.md).
+func (g Git) Reset(ctx context.Context, dir, base string) error {
+	if dir == "" {
+		return errors.New("wt: reset: no worktree")
+	}
+	if err := requireSHA("base", base); err != nil {
+		return err
+	}
+	if _, err := g.git(ctx, dir, "reset", "-q", "--hard", base); err != nil {
+		return fmt.Errorf("wt: reset %s: %w", dir, err)
+	}
+	if _, err := g.git(ctx, dir, "clean", "-q", "-f", "-d", "-x"); err != nil {
+		return fmt.Errorf("wt: reset %s: %w", dir, err)
+	}
+	return nil
+}
+
+// ResolveCommit resolves ref in project to a full commit SHA, through gitx.
+func (g Git) ResolveCommit(ctx context.Context, project, ref string) (string, error) {
+	out, err := g.git(ctx, project, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err != nil || requireSHA("commit", out) != nil {
+		return "", fmt.Errorf("resolve %q in %s: not a commit", ref, project)
+	}
+	return out, nil
+}
+
 // Remove deletes a task worktree directory and prunes. The branch is kept.
 func (g Git) Remove(ctx context.Context, project, dir string) error {
 	return g.removeTree(ctx, project, dir)

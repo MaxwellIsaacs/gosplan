@@ -270,3 +270,46 @@ func TestWtDetachedWorktree(t *testing.T) {
 		t.Error("AddDetached accepted a ref")
 	}
 }
+
+func TestWtResetAndResolve(t *testing.T) {
+	repo, base := newRepo(t)
+	ctx := context.Background()
+	p, err := Git{}.Prepare(ctx, core.PrepareRequest{Project: repo, Run: "r1", Task: "t1", BaseSHA: base, Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, p.Dir, "a.txt", "changed\n")
+	writeFile(t, p.Dir, "junk.txt", "x\n")
+	git(t, p.Dir, "add", "a.txt")
+	git(t, p.Dir, "commit", "-q", "-m", "work")
+	writeFile(t, p.Dir, "untracked.txt", "x\n")
+	// A hook in the shared repo must not run on the orchestrator's reset.
+	hook := filepath.Join(repo, ".git", "hooks", "post-index-change")
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Git{}).Reset(ctx, p.Dir, base); err != nil {
+		t.Fatal(err)
+	}
+	if head := git(t, p.Dir, "rev-parse", "HEAD"); head != base {
+		t.Errorf("HEAD = %s, want %s", head, base)
+	}
+	for _, f := range []string{"junk.txt", "untracked.txt"} {
+		if _, err := os.Stat(filepath.Join(p.Dir, f)); !os.IsNotExist(err) {
+			t.Errorf("%s survived the reset", f)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Error("post-index-change hook ran during Reset")
+	}
+	if err := (Git{}).Reset(ctx, p.Dir, "HEAD"); err == nil {
+		t.Error("Reset accepted a ref")
+	}
+	if got, err := (Git{}).ResolveCommit(ctx, repo, "master"); err != nil || got != base {
+		t.Errorf("ResolveCommit(master) = %q, %v", got, err)
+	}
+	if _, err := (Git{}).ResolveCommit(ctx, repo, "nope"); err == nil {
+		t.Error("ResolveCommit(nope): want error")
+	}
+}

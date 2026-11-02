@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -221,17 +220,6 @@ func NewRunID(now time.Time) string {
 	return now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
 }
 
-// ResolveBase resolves ref in project to a full commit SHA.
-func ResolveBase(ctx context.Context, project, ref string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", project, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-	out, err := cmd.Output()
-	sha := strings.TrimSpace(string(out))
-	if err != nil || len(sha) != 40 {
-		return "", fmt.Errorf("resolve base %q in %s: not a commit", ref, project)
-	}
-	return sha, nil
-}
-
 // attemptLauncher wraps the real launcher. It records each attempt's argv
 // next to its stream file (<task>.<n>.argv.json) before launching. The
 // environment is not recorded.
@@ -244,22 +232,6 @@ func (l attemptLauncher) Launch(ctx context.Context, req core.LaunchRequest) (co
 		_ = os.WriteFile(strings.TrimSuffix(req.StreamPath, ".stream.jsonl")+".argv.json", append(b, '\n'), 0o600)
 	}
 	return l.next.Launch(ctx, req)
-}
-
-// resetWorktree puts the worktree (and its task branch) back at base, so
-// every attempt starts fresh from the task base with only the failure
-// summary in its prompt (spec.md §8, D5).
-func resetWorktree(ctx context.Context, dir, base string) error {
-	if dir == "" || len(base) != 40 {
-		return fmt.Errorf("reset worktree %q: no task base recorded", dir)
-	}
-	for _, args := range [][]string{{"reset", "-q", "--hard", base}, {"clean", "-q", "-f", "-d", "-x"}} {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("reset worktree %s: git %s: %v: %s", dir, args[0], err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
 }
 
 // ArgvPath is where the runner records the argv of one attempt.
@@ -355,7 +327,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}
 	var base string
 	if opt.RunID == "" {
-		if base, err = ResolveBase(ctx, opt.Project, opt.BaseRef); err != nil {
+		if base, err = (wt.Git{}).ResolveCommit(ctx, opt.Project, opt.BaseRef); err != nil {
 			return Outcome{}, err
 		}
 	}
@@ -485,9 +457,11 @@ func buildConfig(opt Options, store *state.Store, run, runDir string, key ed2551
 		Launcher:          attemptLauncher{next: driver.Exec{}},
 		Verifier:          verifyexec.Exec{NRBin: opt.NRBin, Timeout: opt.VerifyTimeout, OutDir: filepath.Join(runDir, "verify")},
 		Workspace:         wt.Git{},
-		ResetWorktree:     resetWorktree,
-		EventLog:          filepath.Join(runDir, "events.jsonl"),
-		Now:               store.Now,
+		// Before every launch: back to the recomputed base, so a retry starts
+		// fresh with only the failure summary in its prompt (spec.md §8, D5).
+		ResetWorktree: wt.Git{}.Reset,
+		EventLog:      filepath.Join(runDir, "events.jsonl"),
+		Now:           store.Now,
 		Model: func(n int) string {
 			if n <= 1 {
 				return opt.Model
