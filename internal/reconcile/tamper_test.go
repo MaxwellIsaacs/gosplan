@@ -2,7 +2,9 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -153,8 +155,6 @@ func TestReconcileResumeReverifiesForgedPass(t *testing.T) {
 	if st, err := r.Run(ctx); err != nil || st != core.RunAborted {
 		t.Fatalf("first run = %s, %v", st, err)
 	}
-	// Crash-like state (status running), then the forgery.
-	h.exec(`UPDATE runs SET status = 'running'`)
 	h.exec(`UPDATE tasks SET head_sha = 'bad' WHERE id = '1.a'`)
 	h.exec(`UPDATE attempts SET head_sha = 'bad' WHERE task_id = '1.a'`)
 	launchesBefore := h.launched("2.a")
@@ -171,7 +171,8 @@ func TestReconcileResumeReverifiesForgedPass(t *testing.T) {
 	}
 }
 
-// A clean resume re-verifies the passed task (once) and finishes.
+// A clean resume of an aborted run (SIGINT) returns it to running,
+// re-verifies the passed task (once), retries the killed one and finishes.
 func TestReconcileResumeReverifiesPass(t *testing.T) {
 	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
 	r, err := New(h.cfg)
@@ -194,10 +195,26 @@ func TestReconcileResumeReverifiesPass(t *testing.T) {
 	if st, _ := r.Run(ctx); st != core.RunAborted {
 		t.Fatalf("first run = %s", st)
 	}
-	h.exec(`UPDATE runs SET status = 'running'`)
 	h.cfg.Resume = true
 	if o := h.runOutcome(); o.Status != core.RunComplete {
 		t.Fatalf("resume = %+v", o)
+	}
+	if got := outcomes(h.attempts("2.a")); !reflect.DeepEqual(got, []string{"killed", "exited"}) {
+		t.Errorf("2.a outcomes = %v, want [killed exited]", got)
+	}
+	evs, err := events.ReadFile(h.cfg.EventLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finished []string
+	for _, ev := range evs {
+		var d events.RunFinishedData
+		if ev.Type == events.RunFinished && json.Unmarshal(ev.Data, &d) == nil {
+			finished = append(finished, d.Status)
+		}
+	}
+	if !reflect.DeepEqual(finished, []string{"aborted", "complete"}) {
+		t.Errorf("run_finished events = %v, want [aborted complete]", finished)
 	}
 	if n := len(h.v.callsFor("1.a")); n != 2 {
 		t.Errorf("1.a verified %d times, want 2 (run, then resume)", n)

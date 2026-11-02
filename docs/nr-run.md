@@ -185,8 +185,9 @@ its descendants are abandoned.
   and recording the pid. Only one `nr run` drives a run at a time: it holds
   an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
   `nr run --run ID` exits 2 with "run ID is in use by another nr run". Passed tasks are not re-run. Resuming a run
-  that already ended only runs those checks and rebuilds its report. An
-  `aborted` run cannot be continued.
+  that already ended (`complete`, `halted`) only runs those checks and
+  rebuilds its report. An `aborted` run (SIGINT/SIGTERM) is resumed the same
+  way: it goes back to `running` and continues.
 
 ## Verdicts
 

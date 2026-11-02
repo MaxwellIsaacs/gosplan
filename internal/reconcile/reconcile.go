@@ -308,6 +308,13 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 			return core.RunHalted, nil
 		}
 	}
+	if run.Status == core.RunAborted && r.cfg.Resume {
+		// An interrupted run continues: back to running.
+		if err := r.apply(ctx, func(x *txn) error { return x.reopenRun() }); err != nil {
+			return "", err
+		}
+		run.Status = core.RunRunning
+	}
 	if run.Status != core.RunRunning {
 		return run.Status, nil
 	}

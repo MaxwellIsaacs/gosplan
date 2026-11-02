@@ -366,6 +366,18 @@ func FinishRun(tx *sql.Tx, now time.Time, run, status, reason string) error {
 	return AppendEvent(tx, now, run, "", events.RunFinished, events.RunFinishedData{Status: status, Reason: reason})
 }
 
+// ReopenRun puts an aborted run back to running (resume after SIGINT).
+func ReopenRun(tx *sql.Tx, run string) error {
+	res, err := tx.Exec(`UPDATE runs SET status = 'running', finished_at = NULL WHERE id = ? AND status = 'aborted'`, run)
+	if err != nil {
+		return fmt.Errorf("state: reopen run %s: %w", run, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("state: reopen run %s: not aborted", run)
+	}
+	return nil
+}
+
 // SetIntegration records the integration branch and tip.
 func (s *Store) SetIntegration(ctx context.Context, run, branch, sha string) error {
 	return s.Immediate(ctx, func(tx *sql.Tx) error { return SetIntegrationTx(tx, run, branch, sha) })

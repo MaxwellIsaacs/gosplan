@@ -236,6 +236,14 @@ func (x *txn) update(id string, u state.TaskUpdate) error {
 	return nil
 }
 
+func (x *txn) reopenRun() error {
+	if err := state.ReopenRun(x.tx, x.run); err != nil {
+		return err
+	}
+	x.m.run.Status = core.RunRunning
+	return nil
+}
+
 func (x *txn) finishRun(status, reason string) error {
 	if err := state.FinishRun(x.tx, x.now, x.run, status, reason); err != nil {
 		return err
