@@ -297,17 +297,6 @@ func loadKey(opt Options) (ed25519.PrivateKey, []string, error) {
 	return key, nil, nil
 }
 
-// specSHA returns the content_sha256 of the spec a run was imported from.
-func specSHA(ctx context.Context, s *state.Store, run string) (string, error) {
-	var sha string
-	err := s.DB().QueryRowContext(ctx,
-		`SELECT s.content_sha256 FROM runs r JOIN specs s ON s.id = r.spec_id WHERE r.id = ?`, run).Scan(&sha)
-	if err != nil {
-		return "", fmt.Errorf("run %s: %w", run, err)
-	}
-	return sha, nil
-}
-
 // Run executes (or resumes) one run to a terminal status and writes its
 // report. The returned error is for setup and bookkeeping failures; a halted
 // or aborted run is an Outcome, not an error.
@@ -347,7 +336,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 	} else {
-		got, err := specSHA(ctx, store, run)
+		got, err := store.SpecSHA(ctx, run)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -401,7 +390,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		}
 	}()
 	var mut sync.WaitGroup
-	cfg := buildConfig(opt, store, run, runDir, key, &mut, win)
+	cfg := buildConfig(opt, sp, store, run, runDir, key, &mut, win)
 	rec, err := reconcile.New(cfg)
 	if err != nil {
 		close(win)
@@ -441,7 +430,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 }
 
 // buildConfig wires the reconciler to the real parts.
-func buildConfig(opt Options, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup,
+func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup,
 	win chan<- []state.WindowObservation) reconcile.Config {
 	base := os.Environ()
 	return reconcile.Config{
@@ -451,6 +440,7 @@ func buildConfig(opt Options, store *state.Store, run, runDir string, key ed2551
 		RunDir:            runDir,
 		IntegrationBranch: IntegrationBranch(run),
 		Resume:            opt.RunID != "",
+		Spec:              sp,
 		MaxParallel:       opt.MaxParallel,
 		MaxAttempts:       opt.MaxAttempts,
 		StallTimeout:      opt.StallTimeout,

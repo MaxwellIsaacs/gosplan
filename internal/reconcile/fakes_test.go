@@ -384,6 +384,7 @@ func newHarness(t *testing.T, tasks ...spec.Task) *harness {
 			}
 			return "opus"
 		},
+		Spec:      sp,
 		Store:     store,
 		Launcher:  h.l,
 		Verifier:  h.v,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/core"
@@ -37,12 +38,45 @@ type RunRow struct {
 // tasksNRVersion is the nr_version recorded in run_started events.
 const tasksNRVersion = "dev"
 
+// RunStartedRecord is the run_started payload nr run writes: the locked
+// events.RunStartedData plus the run's base and the spec's content hash,
+// so a resume can cross-check runs.base_sha and specs.content_sha256
+// against the event log (two same-uid-writable places to forge
+// consistently instead of one).
+type RunStartedRecord struct {
+	events.RunStartedData
+	BaseSHA    string `json:"base_sha"`
+	SpecSHA256 string `json:"spec_sha256"`
+}
+
+// SpecTasks returns the static part of the task rows ImportRun writes for
+// sp (tier, prompt path, deps source, deps, scope, allow_new_protected,
+// status pending), normalised the way ListTasks reads them back: deps in
+// dep_id order, nil for none; scope nil when empty. A resume compares the
+// DB's rows with these.
+func SpecTasks(run string, sp *spec.Spec) []TaskRow {
+	out := make([]TaskRow, 0, len(sp.Tasks))
+	for _, t := range sp.Tasks {
+		r := TaskRow{Run: run, ID: t.ID, Tier: t.Tier, PromptPath: t.PromptPath, Status: core.StatusPending,
+			DepsSource: t.DepsSource, AllowNewProtected: t.AllowNewProtected}
+		if len(t.Deps) > 0 {
+			r.Deps = slices.Sorted(slices.Values(t.Deps))
+		}
+		if len(t.Scope) > 0 {
+			r.Scope = slices.Clone(t.Scope)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // ImportRun writes specs (reusing a row with the same dir+sha), runs,
 // tasks (status pending), task_deps, one run_started event and one
 // task_state event per task (from "" to "pending"), in one Immediate tx.
 // It fails if the run id exists.
 func (s *Store) ImportRun(ctx context.Context, runID, project, baseSHA string, sp *spec.Spec) error {
 	now := s.Now()
+	rows := SpecTasks(runID, sp)
 	return s.Immediate(ctx, func(tx *sql.Tx) error {
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE id = ?`, runID).Scan(&exists); err != nil {
@@ -60,23 +94,24 @@ func (s *Store) ImportRun(ctx context.Context, runID, project, baseSHA string, s
 			runID, sp.Dir, sp.ContentSHA256, project, baseSHA, core.RunRunning, timestamp(now)); err != nil {
 			return fmt.Errorf("state: import %s: run: %w", runID, err)
 		}
-		if err := AppendEvent(tx, now, runID, "", events.RunStarted, events.RunStartedData{
-			Spec: sp.Dir, Project: project, NRVersion: tasksNRVersion,
+		if err := AppendEvent(tx, now, runID, "", events.RunStarted, RunStartedRecord{
+			RunStartedData: events.RunStartedData{Spec: sp.Dir, Project: project, NRVersion: tasksNRVersion},
+			BaseSHA:        baseSHA, SpecSHA256: sp.ContentSHA256,
 		}); err != nil {
 			return err
 		}
-		for _, t := range sp.Tasks {
+		for _, t := range rows {
 			scope, err := json.Marshal(t.Scope) // nil marshals to null
 			if err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO tasks (run_id, id, tier, prompt_path, status, deps_source, scope_json, allow_new_protected)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				runID, t.ID, t.Tier, t.PromptPath, core.StatusPending, t.DepsSource, string(scope), t.AllowNewProtected); err != nil {
+				runID, t.ID, t.Tier, t.PromptPath, t.Status, t.DepsSource, string(scope), t.AllowNewProtected); err != nil {
 				return fmt.Errorf("state: import %s: task %s: %w", runID, t.ID, err)
 			}
 		}
-		for _, t := range sp.Tasks {
+		for _, t := range rows {
 			for _, d := range t.Deps {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO task_deps (run_id, task_id, dep_id) VALUES (?, ?, ?)`, runID, t.ID, d); err != nil {
 					return fmt.Errorf("state: import %s: dep %s->%s: %w", runID, t.ID, d, err)
@@ -88,6 +123,17 @@ func (s *Store) ImportRun(ctx context.Context, runID, project, baseSHA string, s
 		}
 		return nil
 	})
+}
+
+// SpecSHA returns specs.content_sha256 of the spec run was imported from.
+func (s *Store) SpecSHA(ctx context.Context, run string) (string, error) {
+	var sha string
+	err := s.writer.QueryRowContext(ctx,
+		`SELECT s.content_sha256 FROM runs r JOIN specs s ON s.id = r.spec_id WHERE r.id = ?`, run).Scan(&sha)
+	if err != nil {
+		return "", fmt.Errorf("state: spec of run %s: %w", run, err)
+	}
+	return sha, nil
 }
 
 // tasksQuerier is satisfied by *sql.DB and *sql.Tx.

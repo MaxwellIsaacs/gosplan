@@ -29,8 +29,8 @@ Where things live:
 
 ## Defended: a tampered result cannot pass without a halt
 
-- **Forged task status, base, head, scope, attempt counts in `nr.db`.**
-  Dispatch, verify inputs, integration and completion read the
+- **Forged task status, base, head, scope, attempt counts in `nr.db`
+  while `nr run` is up.** Dispatch, verify inputs, integration and completion read the
   orchestrator's in-memory copy of the run, not the DB. Every transaction
   first reads every task row and the run row and compares them with memory;
   any difference rolls back and halts the run `halted`, reason
@@ -53,7 +53,19 @@ Where things live:
   recomputed from the same SHAs and the branch re-resolved; any difference
   halts `state_inconsistent`.
 - **Resume (`nr run --run ID`) treats the DB as untrusted.** Before
-  anything runs: the event log must replay to the DB's task statuses, the
+  anything runs: the DB's task set and every static task column (tier,
+  `prompt_path`, `deps_source`, deps, `scope_json` with `[]` = null,
+  `allow_new_protected`) must equal what importing the spec as it is on
+  disk now would write; `specs.content_sha256` must equal the spec dir's
+  hash; and `runs.base_sha` and that hash must equal what the log's
+  `run_started` event recorded. So a scope widened, a dep edge deleted or
+  a prompt redirected in `nr.db` while `nr run` is down halts
+  `state_tampered` naming the task and field (`TestRunE2EResumeForgedScope`,
+  `TestReconcileResumeChecksSpecColumns`). This does not make the
+  definition trustworthy: the spec dir (`~/specs/...`) and `events.jsonl`
+  are as writable by a worker as `nr.db`. It moves the forgery from one
+  file to three that must agree (spec dir, `nr.db`, the log's
+  `run_started`). Then the event log must replay to the DB's task statuses, the
   DB's integration tip must equal the one the log's `run_finished` records
   (and the branch), and each task's `base_sha` must equal the base its last
   `launch` event names. Then every task recorded `passed` is verified again
@@ -94,6 +106,12 @@ Where things live:
   recorded head pointing at a commit that really does pass `nr verify`, is
   not detected. The re-verify still means only content that passes the
   verifier can be integrated.
+- **Forging the spec together with the DB and the log.** A worker that
+  edits a sidecar in the spec dir (say, widens `scope`), the matching
+  `tasks` row and specs hash in `nr.db`, and the `spec_sha256` in the
+  log's `run_started` line, all while `nr run` is down, passes the resume
+  checks: the widened scope is then what `nr verify` checks against. The
+  spec dir is not under the orchestrator's control until D7.
 - **Denial of service.** A worker can halt the run at will (any DB write
   does it), hold the DB lock (halts after a minute), fill the disk, or kill
   the orchestrator. It can reset its own or another task's attempt counters

@@ -45,6 +45,7 @@ type Config struct {
 	RunDir            string                    // <state>/runs/<run>
 	IntegrationBranch string                    // default nr/<run>/integration
 	Resume            bool                      // the run existed before this process: treat the DB as untrusted
+	Spec              *spec.Spec                // the loaded spec; required with Resume (the static task columns are checked against it)
 	MaxParallel       int                       // required (runner.Defaults has nr run's)
 	MaxAttempts       int                       // required
 	StallTimeout      time.Duration             // required
@@ -191,6 +192,9 @@ func New(cfg Config) (*Reconciler, error) {
 	case cfg.MaxParallel <= 0, cfg.MaxAttempts <= 0, cfg.StallTimeout <= 0, cfg.Model == nil, cfg.RetryDelay == nil:
 		// nr run's defaults live in runner.Defaults only.
 		return nil, errors.New("reconcile: Config.MaxParallel, MaxAttempts, StallTimeout, Model and RetryDelay are required")
+	}
+	if cfg.Resume && cfg.Spec == nil {
+		return nil, errors.New("reconcile: Config.Spec is required with Resume")
 	}
 	bc, ok := cfg.Workspace.(BaseComputer)
 	if !ok {

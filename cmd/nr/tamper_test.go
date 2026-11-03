@@ -32,6 +32,7 @@ case $mode in
  happy) commit; res done;;
  setsidhold) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; res done;;
  setsidhang) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 600;;
+ outscope) commit; echo hacked >> README; $G add README; $G commit -qm readme; res done;;
  conflict) echo "$NR_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
  dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
  dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -

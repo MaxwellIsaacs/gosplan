@@ -54,7 +54,7 @@ and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
 
 | reason | meaning |
 |---|---|
-| `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with `events.jsonl`, the integration branch, or a re-verify. The detail names table, row and fields. |
+| `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
 | `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
 | `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The run row may still say `running`. |
 | `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
@@ -187,7 +187,10 @@ its descendants are abandoned.
   two in a row block the task ("could not verify"). Could-not-verify is never
   a pass.
 - **Resume.** `nr run --run ID` after a crash treats `nr.db` as untrusted:
-  the log must replay to it, the integration tip must match, and every
+  the task rows' static columns (tier, prompt path, deps source, deps,
+  scope, allow_new_protected) and the task set must match the spec as it
+  is on disk, the run base and spec hash must match the log's
+  `run_started` event, the log must replay to it, the integration tip must match, and every
   passed task is verified again by SHA (no cache) before anything runs.
   Then it kills its orphaned workers and ends those attempts `lost`. A lease
   records the leader's pid, pgid and `/proc/<pid>/stat` start time, and the

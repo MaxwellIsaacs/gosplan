@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
+	"strings"
 
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/events"
@@ -21,6 +24,9 @@ type logFacts struct {
 	statuses       map[string]string // replayed task statuses
 	integrationSHA string            // last integration_sha in a run_finished reason
 	launchBase     map[string]string // task -> base_sha of its last launch event
+	started        bool              // a run_started event was seen
+	runBase        string            // base_sha of the first run_started
+	specSHA        string            // spec_sha256 of the first run_started
 }
 
 func readLog(path, run string) (logFacts, error) {
@@ -44,6 +50,11 @@ func readLog(path, run string) (logFacts, error) {
 	}
 	for _, ev := range mine {
 		switch ev.Type {
+		case events.RunStarted:
+			var d state.RunStartedRecord
+			if !f.started && json.Unmarshal(ev.Data, &d) == nil {
+				f.started, f.runBase, f.specSHA = true, d.BaseSHA, d.SpecSHA256
+			}
 		case events.RunFinished:
 			var d events.RunFinishedData
 			if json.Unmarshal(ev.Data, &d) == nil {
@@ -72,6 +83,9 @@ func (r *Reconciler) resumeChecks(ctx context.Context) (string, error) {
 		return fmt.Sprintf("%s: read %s: %v", ReasonInconsistent, r.cfg.EventLog, err), nil
 	}
 	m := r.snapshot()
+	if reason, err := r.specChecks(ctx, m, f); reason != "" || err != nil {
+		return reason, err
+	}
 	if d := events.Diff(f.statuses, m.statuses()); d != "" {
 		return fmt.Sprintf("%s: events.jsonl does not replay to nr.db: %s", ReasonInconsistent, d), nil
 	}
@@ -92,6 +106,83 @@ func (r *Reconciler) resumeChecks(ctx context.Context) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// specChecks compares what nr.db holds about the run's definition with the
+// spec as loaded now (Config.Spec) and with the event log: the task set and
+// every static task column (tier, prompt_path, deps_source, deps, scope,
+// allow_new_protected) against the rows a fresh import of the spec would
+// write; specs.content_sha256 against the spec's hash; and runs.base_sha
+// and the spec hash against the log's run_started. The spec dir and the log
+// are as writable by a worker as nr.db (same uid): this moves a forgery
+// from one file to three that must agree, it does not prevent one.
+func (r *Reconciler) specChecks(ctx context.Context, m *memState, f logFacts) (string, error) {
+	sp := r.cfg.Spec
+	tampered := func(format string, args ...any) (string, error) {
+		return ReasonTampered + ": " + fmt.Sprintf(format, args...), nil
+	}
+	sha, err := r.cfg.Store.SpecSHA(ctx, r.cfg.Run)
+	if err != nil {
+		return "", err
+	}
+	if sha != sp.ContentSHA256 {
+		return tampered("specs row of run %s: content_sha256 db=%q, spec dir %s hashes to %q", r.cfg.Run, sha, sp.Dir, sp.ContentSHA256)
+	}
+	if !f.started {
+		return tampered("events.jsonl has no run_started event for run %s", r.cfg.Run)
+	}
+	if f.specSHA != sp.ContentSHA256 {
+		return tampered("spec %s hashes to %q, events.jsonl run_started recorded spec_sha256=%q", sp.Dir, sp.ContentSHA256, f.specSHA)
+	}
+	if f.runBase != m.run.BaseSHA {
+		return tampered("runs row %s: base_sha db=%q, events.jsonl run_started=%q", m.run.ID, m.run.BaseSHA, f.runBase)
+	}
+	want := map[string]state.TaskRow{}
+	for _, t := range state.SpecTasks(r.cfg.Run, sp) {
+		want[t.ID] = t
+	}
+	for _, id := range m.order {
+		if _, ok := want[id]; !ok {
+			return tampered("tasks row %s: not in the spec", id)
+		}
+	}
+	for _, w := range state.SpecTasks(r.cfg.Run, sp) {
+		t := m.tasks[w.ID]
+		if t == nil {
+			return tampered("tasks row %s: missing (the spec has it)", w.ID)
+		}
+		var fs []string
+		field := func(name string, db, spec any) {
+			if !reflect.DeepEqual(db, spec) {
+				fs = append(fs, fmt.Sprintf("%s db=%s spec=%s", name, show(db), show(spec)))
+			}
+		}
+		field("tier", t.Tier, w.Tier)
+		field("prompt_path", t.PromptPath, w.PromptPath)
+		field("deps_source", t.DepsSource, w.DepsSource)
+		field("deps", depSet(t.Deps), depSet(w.Deps))
+		field("scope_json", nilIfEmpty(t.Scope), nilIfEmpty(w.Scope))
+		field("allow_new_protected", t.AllowNewProtected, w.AllowNewProtected)
+		if len(fs) > 0 {
+			return tampered("tasks row %s: %s", w.ID, strings.Join(fs, ", "))
+		}
+	}
+	return "", nil
+}
+
+// depSet is deps sorted and deduplicated, nil for none.
+func depSet(deps []string) []string {
+	if len(deps) == 0 {
+		return nil
+	}
+	return slices.Compact(slices.Sorted(slices.Values(deps)))
+}
+
+func nilIfEmpty(s []string) []string {
+	if len(s) == 0 {
+		return nil
+	}
+	return s
 }
 
 // loadResume fills memory's attempt refs from the DB and verifies every
