@@ -110,3 +110,36 @@ func TestRunE2EResumeForgedScope(t *testing.T) {
 		t.Errorf("integration_sha recorded on %s runs", n)
 	}
 }
+
+// Crash loop (re-review finding 4): the worker's attempt is lost every time
+// nr run dies (here: kill -9 while it runs; a worker could do it itself).
+// Lost attempts are refunded, so before, every resume relaunched it at full
+// quota, forever. Now, once the task has MaxAttempts (2) lost/start_failed
+// attempts, the next dispatch blocks it `infrastructure` and the run halts.
+func TestRunE2ECrashLoopIsBounded(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	launched := "SELECT count(*) FROM leases WHERE pid IS NOT NULL"
+	cmd := f.start(nil, "ADV_MODE=hang")
+	f.waitSQL(launched, "1")
+	f.crash(cmd)
+	run := f.runID()
+
+	cmd = f.start([]string{"--run", run}, "ADV_MODE=hang")
+	f.waitSQL("SELECT count(*) FROM attempts WHERE outcome = 'lost'", "1")
+	f.waitSQL(launched, "1")
+	f.crash(cmd)
+
+	res := f.runArgs([]string{"--run", run}, "ADV_MODE=hang")
+	if res.code != 1 || !strings.Contains(res.stderr, "1.a (blocked)") {
+		t.Fatalf("want exit 1 with 1.a blocked, got %d\n%s", res.code, res.stderr)
+	}
+	if got := f.sql("SELECT blocked_reason FROM tasks WHERE id = '1.a'"); got != "infrastructure: 2 lost/start_failed attempts" {
+		t.Errorf("blocked_reason %q", got)
+	}
+	if n := strings.Count(f.log(), "hang 1.a "); n != 2 {
+		t.Errorf("worker launched %d times, want 2\n%s", n, f.log())
+	}
+	if got := f.sql("SELECT group_concat(outcome, ',') FROM (SELECT outcome FROM attempts ORDER BY n)"); got != "lost,lost" {
+		t.Errorf("attempt outcomes %q", got)
+	}
+}

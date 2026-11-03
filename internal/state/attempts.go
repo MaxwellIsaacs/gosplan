@@ -32,6 +32,17 @@ func NextAttempt(tx *sql.Tx, run, task string) (int, error) {
 	return n + 1, nil
 }
 
+// CountInfraAttempts is how many of the task's attempts ended lost or
+// start_failed: refunded attempts, which dispatch bounds separately.
+func CountInfraAttempts(tx *sql.Tx, run, task string) (int, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM attempts WHERE run_id = ? AND task_id = ? AND outcome IN ('lost', 'start_failed')`,
+		run, task).Scan(&n); err != nil {
+		return 0, fmt.Errorf("state: count infra attempts %s/%s: %w", run, task, err)
+	}
+	return n, nil
+}
+
 // StartAttempt (inside the dispatch tx): n = NextAttempt, inserts the
 // attempt row and the lease row (heartbeat_at = acquired_at = now),
 // increments tasks.attempts_used and writes a `launch` event. It fails if

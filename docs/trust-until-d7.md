@@ -122,7 +122,15 @@ Where things live:
 - **Denial of service.** A worker can halt the run at will (any DB write
   does it), hold the DB lock (halts after a minute), fill the disk, or kill
   the orchestrator. It can reset its own or another task's attempt counters
-  while `nr run` is down, buying extra retries (quota).
+  while `nr run` is down, buying extra retries (quota). The same goes for
+  the per-task bound on refunded attempts: the count of `lost` and
+  `start_failed` attempts is read from the `attempts` table, which the
+  in-memory tamper check does not cover. While `nr run` is up, the count
+  this process recorded itself is a floor, so deleting rows does not lower
+  it; while `nr run` is down, deleting or rewriting those rows resets the
+  bound. Without that, the bound stops a worker that kills `nr run` from
+  being relaunched at full quota on every resume
+  (`TestRunE2ECrashLoopIsBounded`).
 - **The project repo's shared object store, refs and config.** Objects are
   content-addressed, so a worker cannot change what a SHA names. But it can
   write `.git/config` (gitx disables only system and global config, hooks,

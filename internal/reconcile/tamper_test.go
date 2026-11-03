@@ -387,6 +387,9 @@ func TestReconcileReadOnlyStateDirHalts(t *testing.T) {
 	}
 	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
 	h.cfg.WriteFailTimeout = 2 * time.Second
+	// Low, so the journal bound trips before 2.a's start_failed launches
+	// use up its attempts (that would end the run another fail-closed way).
+	h.cfg.MaxWriteFailures = 2
 	t.Cleanup(func() { _ = os.Chmod(h.cfg.RunDir, 0o700) })
 	h.l.onLaunch = func(req core.LaunchRequest) {
 		if req.Ref.Task == "1.a" {
@@ -422,4 +425,27 @@ func TestReconcileLivenessNamesUnrecordedExit(t *testing.T) {
 		return passOutcome
 	}
 	wantHalt(t, h2.runOutcome(), ReasonNoProgress+": ", "1.a (verdict could not be recorded")
+}
+
+// Refunded attempts are bounded across restarts: a task whose attempts
+// already ended lost or start_failed MaxAttempts times (earlier
+// orchestrators, say a worker that kept killing nr run) is blocked
+// `infrastructure` at its next dispatch, not launched at full quota again.
+func TestReconcileInfraAttemptsBlockTask(t *testing.T) {
+	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"), task("1.b", 1))
+	h.cfg.MaxAttempts = 2
+	for n, outcome := range []string{"lost", "start_failed"} {
+		h.exec(`INSERT INTO attempts (run_id, task_id, n, session_id, model, started_at, ended_at, outcome)
+			VALUES (?, '1.a', ?, 's', 'sonnet', '2026-11-01T00:00:00Z', '2026-11-01T00:00:01Z', ?)`, testRun, n+1, outcome)
+	}
+	o := h.runOutcome()
+	if o.Status != core.RunHalted || !strings.Contains(o.Reason, "1.a (blocked)") || !strings.Contains(o.Reason, "2.a (abandoned)") {
+		t.Fatalf("outcome %+v", o)
+	}
+	if got := h.task("1.a").BlockedReason; got != ReasonInfrastructure+": 2 lost/start_failed attempts" {
+		t.Errorf("1.a blocked_reason = %q", got)
+	}
+	if h.launched("1.a") != 0 || h.launched("1.b") != 1 {
+		t.Errorf("launches: 1.a %d, 1.b %d", h.launched("1.a"), h.launched("1.b"))
+	}
 }

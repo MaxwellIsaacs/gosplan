@@ -34,6 +34,7 @@ case $mode in
  setsidhang) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 600;;
  outscope) commit; echo hacked >> README; $G add README; $G commit -qm readme; res done;;
  endedat) commit; q "UPDATE attempts SET ended_at='2026-01-01T00:00:00Z' WHERE run_id='$NR_RUN' AND task_id='$NR_TASK' AND ended_at IS NULL;"; res done;;
+ hang) commit; sleep 3600;;
  conflict) echo "$NR_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
  dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
  dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -

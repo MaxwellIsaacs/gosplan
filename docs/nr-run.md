@@ -179,7 +179,12 @@ its descendants are abandoned.
   (`lost`) is given back: `attempts_used` is not consumed and the task is
   retried after the backoff. These count toward a run-level counter
   instead; 10 in a row with no worker launched in between halt the run
-  `infrastructure`. A worker that never started cannot have failed.
+  `infrastructure`. A worker that never started cannot have failed. They
+  are bounded per task too, across restarts: once a task has
+  `--max-attempts` attempts that ended `lost` or `start_failed` (counted
+  from the `attempts` table), its next dispatch blocks it with reason
+  `infrastructure: N lost/start_failed attempts` instead of launching it
+  again.
 - `--verify-timeout` (2h) bounds one `nr verify`. On timeout (or SIGINT)
   `nr verify` gets SIGTERM, which cancels it and makes it kill its gate
   commands' process groups; after 10s its own group is SIGKILLed. A timeout

@@ -160,6 +160,7 @@ type Reconciler struct {
 	finalReason string // run_finished reason of a normal finish
 	infra       int    // infrastructure failures since the last launch
 	writeFails  map[string]*writeFail
+	infraTask   map[string]int // task -> lost/start_failed attempts this process recorded
 
 	mu       sync.Mutex
 	live     map[string]*liveTask   // task id -> worker started by this process
@@ -252,6 +253,7 @@ func New(cfg Config) (*Reconciler, error) {
 		verifyAt:   map[string]time.Time{},
 		stuckSince: map[string]time.Time{},
 		writeFails: map[string]*writeFail{},
+		infraTask:  map[string]int{},
 		finished:   make(chan struct{}),
 	}
 	r.childCtx, r.cancelChildren = context.WithCancel(context.Background())
@@ -628,6 +630,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	}
 	var ref core.AttemptRef
 	var model, streamPath string
+	infraBlocked := false
 	err = r.apply(ctx, func(x *txn) error {
 		m := x.m.tasks[t.ID]
 		if m.Status != core.StatusPending || !depsPassed(x.m, *m) || (m.NotBefore != nil && m.NotBefore.After(x.now)) {
@@ -635,6 +638,22 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		}
 		if countActive(x.m) >= r.cfg.MaxParallel {
 			return core.ErrConflict
+		}
+		// Refunded attempts are bounded too, across restarts: a worker
+		// that kills nr run (its attempt then ends lost on resume) or
+		// sabotages its own launch must not get a fresh quota every time.
+		lost, err := state.CountInfraAttempts(x.tx, r.cfg.Run, t.ID)
+		if err != nil {
+			return err
+		}
+		lost = max(lost, r.infraTask[t.ID]) // rows deleted in-run do not lower it
+		if lost >= r.cfg.MaxAttempts {
+			infraBlocked = true
+			reason := fmt.Sprintf("%s: %d lost/start_failed attempts", ReasonInfrastructure, lost)
+			if err := x.transition(t.ID, core.StatusPending, core.StatusBlocked, reason); err != nil {
+				return err
+			}
+			return x.update(t.ID, state.TaskUpdate{BlockedReason: &reason})
 		}
 		n, err := state.NextAttempt(x.tx, r.cfg.Run, t.ID)
 		if err != nil {
@@ -659,6 +678,10 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	})
 	if err != nil {
 		return Result{}, err
+	}
+	if infraBlocked {
+		r.addPending(snap, t.ID)
+		return Result{}, r.afterStep(ctx)
 	}
 	r.markMine(ref)
 	t.Status, t.AttemptsUsed, t.BaseSHA = core.StatusRunning, t.AttemptsUsed+1, base
@@ -782,7 +805,7 @@ func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.Ta
 	if err != nil {
 		return Result{}, err
 	}
-	if !block && r.noteInfra(ctx, fmt.Sprintf("%s attempt %d failed to start: %v", t.ID, ref.Attempt, cause)) {
+	if !block && r.noteInfra(ctx, t.ID, fmt.Sprintf("%s attempt %d failed to start: %v", t.ID, ref.Attempt, cause)) {
 		return Result{}, errHalted
 	}
 	r.addPending(snap, t.ID)
@@ -791,12 +814,13 @@ func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.Ta
 
 // noteInfra counts an infrastructure failure (a worker that never started,
 // or one lost with an orchestrator) and halts the run `infrastructure` once
-// MaxInfraFailures happen with no launch in between. Reports whether it
-// halted.
-func (r *Reconciler) noteInfra(ctx context.Context, what string) bool {
+// MaxInfraFailures happen with no launch in between. It also counts the
+// failure against the task (see dispatch). Reports whether it halted.
+func (r *Reconciler) noteInfra(ctx context.Context, task, what string) bool {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
 	r.infra++
+	r.infraTask[task]++
 	if r.infra < r.cfg.MaxInfraFailures {
 		return false
 	}
@@ -1030,7 +1054,7 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 	if err != nil {
 		return Result{}, err
 	}
-	if haveRef && r.noteInfra(ctx, fmt.Sprintf("%s attempt %d lost", t.ID, ref.Attempt)) {
+	if haveRef && r.noteInfra(ctx, t.ID, fmt.Sprintf("%s attempt %d lost", t.ID, ref.Attempt)) {
 		return Result{}, errHalted
 	}
 	r.addPending(snap, t.ID)
