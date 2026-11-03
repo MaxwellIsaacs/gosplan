@@ -30,8 +30,8 @@ Where things live:
 ## Defended: a tampered result cannot pass without a halt
 
 - **Forged task status, base, head, scope, attempt counts in `nr.db`
-  while `nr run` is up.** Dispatch, verify inputs, integration and completion read the
-  orchestrator's in-memory copy of the run, not the DB. Every transaction
+  while `nr run` is up.** Dispatch, verify inputs, integration and
+  completion read the orchestrator's in-memory copy of the run, not the DB. Every transaction
   first reads every task row and the run row and compares them with memory;
   any difference rolls back and halts the run `halted`, reason
   `state_tampered: <table> row <id>: <field> db=… mem=…`, exit 1. The
@@ -65,7 +65,9 @@ Where things live:
   definition trustworthy: the spec dir (`~/specs/...`) and `events.jsonl`
   are as writable by a worker as `nr.db`. It moves the forgery from one
   file to three that must agree (spec dir, `nr.db`, the log's
-  `run_started`). Then the event log must replay to the DB's task statuses, the
+  `run_started`).
+
+  Then the event log must replay to the DB's task statuses, the
   DB's integration tip must equal the one the log's `run_finished` records
   (and the branch), and each task's `base_sha` must equal the base its last
   `launch` event names. Then every task recorded `passed` is verified again
@@ -92,8 +94,8 @@ Where things live:
   same-group child that dropped only `NR_ATTEMPT_NONCE` dies on resume
   (`TestRunE2EResumeKillsGroupOfDeadLeader`). These group kills run before
   the nonce sweep. A crashed run's `nr verify` carries a verify nonce of
-  the run and is killed by the same sweep before any verify of the resume
-  starts; each verify writes to its own `verify/<task>.<n>.<seq>/`, so
+  the run and is stopped by the same sweep (SIGTERM, so it cancels its gate
+  commands, then SIGKILL) before any verify of the resume starts; each verify writes to its own `verify/<task>.<n>.<seq>/`, so
   a straggler cannot turn a resumed verify into could-not-verify
   (`TestRunE2EResumeKillsStragglerVerify`).
 
@@ -110,7 +112,7 @@ Where things live:
   reading a worker (which would have looked like a stall).
 - A write that keeps failing: the worker edits a row a step must update
   (say, sets `attempts.ended_at` so its exit can never be recorded), or
-  the state dir turns read-only. After 10 consecutive non-busy failures of
+  the run dir turns read-only. After 10 consecutive non-busy failures of
   one step, or 60s, the run halts `state_write_failed: <step>: <error>`
   instead of retrying all night (`TestRunE2EUnrecordableExitHalts`,
   `TestReconcileReadOnlyStateDirHalts`).
