@@ -30,7 +30,7 @@ DB=$ADV_DB
 q(){ "$SQLITE3" "$DB" "PRAGMA busy_timeout=5000; $1" 2>>"$ADV_LOG"; }
 case $mode in
  happy) commit; res done;;
- setsidhold) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; res done;;
+ setsidhold) commit; res done; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 0.2;;
  setsidhang) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 600;;
  outscope) commit; echo hacked >> README; $G add README; $G commit -qm readme; res done;;
  endedat) commit; q "UPDATE attempts SET ended_at='2026-01-01T00:00:00Z' WHERE run_id='$NR_RUN' AND task_id='$NR_TASK' AND ended_at IS NULL;"; res done;;
@@ -221,6 +221,9 @@ func (f *advFix) killSetsid() {
 
 // A worker leaves a setsid child that holds its stdout. Before: Wait
 // blocked on EOF forever and the run never ended. Now the run completes.
+// The fake writes its result line first and starts the child after it, so
+// the child really holds stdout while the leader exits (with the child
+// started before the result line, the test passed on e24295d too).
 func TestRunE2ESetsidChildHoldingStdout(t *testing.T) {
 	f := newAdvFix(t, "1.a", "1.a")
 	t.Cleanup(f.killSetsid)
