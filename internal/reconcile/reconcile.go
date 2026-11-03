@@ -317,6 +317,13 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 	run := r.snapshot().run
 	tasks := r.snapshot().rows()
 	if r.cfg.Resume {
+		// The crashed orchestrator's workers and verifies go first, whatever
+		// the checks find: a resume that halts must not leave them running
+		// (each kill is identity-checked, so a forged lease cannot aim it).
+		if err := r.killLeaseGroups(ctx); err != nil {
+			return "", err
+		}
+		r.sweepOrphans()
 		reason, err := r.resumeChecks(ctx)
 		if err != nil {
 			return "", err
@@ -337,10 +344,6 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		return run.Status, nil
 	}
 	if r.cfg.Resume {
-		if err := r.killLeaseGroups(ctx); err != nil {
-			return "", err
-		}
-		r.sweepOrphans()
 		reason, err := r.loadResume(ctx)
 		if err != nil {
 			return "", err
@@ -1067,7 +1070,7 @@ func (r *Reconciler) sweepOrphans() {
 			}
 			continue
 		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		driver.KillHolder(pid)
 	}
 	deadline := time.Now().Add(stragglerGrace)
 	for len(verifies) > 0 {

@@ -93,7 +93,11 @@ Where things live:
   carries the run (an attempt nonce of the run, or `NR_RUN=<run>`), so a
   same-group child that dropped only `NR_ATTEMPT_NONCE` dies on resume
   (`TestRunE2EResumeKillsGroupOfDeadLeader`). These group kills run before
-  the nonce sweep. A crashed run's `nr verify` carries a verify nonce of
+  the nonce sweep, and both run before the resume checks, so a resume that
+  halts leaves nothing of the crashed run running. A nonce holder that
+  leads its own process group is killed with its group, so a crash before
+  the pid reached the lease does not leave a nonce-less child behind
+  (`TestReconcileSweepKillsUnrecordedWorkerGroup`). A crashed run's `nr verify` carries a verify nonce of
   the run and is stopped by the same sweep (SIGTERM, so it cancels its gate
   commands, then SIGKILL) before any verify of the resume starts; each verify writes to its own `verify/<task>.<n>.<seq>/`, so
   a straggler cannot turn a resumed verify into could-not-verify

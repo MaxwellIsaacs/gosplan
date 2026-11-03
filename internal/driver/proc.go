@@ -170,6 +170,19 @@ func LeadsGroup(pid, pgid int) bool {
 	return pg == pgid
 }
 
+// KillHolder SIGKILLs pid, a process found carrying one of the run's
+// attempt nonces. If it leads its own process group it is a worker leader
+// (the launcher starts every worker with Setpgid) and its nonce proves the
+// group is the run's, lease or not (a crash before the pid was recorded),
+// so the whole group is killed first: children that dropped the nonce die
+// with it.
+func KillHolder(pid int) error {
+	if Alive(pid) && LeadsGroup(pid, pid) {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	return syscall.Kill(pid, syscall.SIGKILL)
+}
+
 // KillVerified SIGKILLs the group of a lease's worker of run, and then every
 // process carrying the lease's nonce (children that outlived the leader,
 // including setsid ones that kept the environment). The group is killed
@@ -199,7 +212,7 @@ func KillVerified(pid, pgid int, startTime uint64, nonce, run string) []int {
 			if v != nonce {
 				continue
 			}
-			if err := syscall.Kill(p, syscall.SIGKILL); err == nil || !errors.Is(err, syscall.ESRCH) {
+			if err := KillHolder(p); err == nil || !errors.Is(err, syscall.ESRCH) {
 				killed = append(killed, p)
 			}
 		}

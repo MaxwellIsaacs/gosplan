@@ -610,6 +610,48 @@ func TestReconcileSweepKillsUnrecordedWorker(t *testing.T) {
 	wantKilled(t, waited, true)
 }
 
+// A crash before the pid reached the lease, with the worker leader still
+// alive and a same-group child that dropped the nonce (the reviewer's
+// prelaunch case): the sweep kills the leader's whole group.
+func TestReconcileSweepKillsUnrecordedWorkerGroup(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	nonce := testRun + ".0badc0de"
+	c := exec.Command("sh", "-c", `env -u `+driver.EnvNonce+` sleep 60 </dev/null >/dev/null 2>&1 & echo $!; wait`)
+	c.Env = append(os.Environ(), driver.EnvNonce+"="+nonce)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL); _ = c.Wait() })
+	var b [32]byte
+	n, _ := out.Read(b[:])
+	child, err := strconv.Atoi(strings.TrimSpace(string(b[:n])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLost(t, h, 0, 0, nonce)
+	wantLostThenPassed(t, h)
+	for i := 0; i < 50 && driver.Alive(child); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if driver.Alive(child) {
+		t.Error("nonce-less child of an unrecorded worker survived the resume")
+	}
+}
+
+// A resume that halts on its checks still kills the crashed run's
+// processes first (before: the halt returned before the sweep, and the
+// straggler kept running).
+func TestReconcileResumeHaltStillSweeps(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	_, waited := sleeper(t, driver.EnvNonce+"="+testRun+".deadbeef")
+	h.exec(`UPDATE tasks SET scope_json = '["**"]'`)
+	h.cfg.Resume = true
+	wantHalt(t, h.runOutcome(), ReasonTampered+": ", "scope_json")
+	wantKilled(t, waited, true)
+}
+
 // Re-review 5b: the crashed run's `nr verify` (verifyexec gives it the
 // nonce "<run>.verify.<task>.<n>") is stopped by the resume sweep (SIGTERM,
 // so it can cancel its gates) before the resumed run starts a verify of its
