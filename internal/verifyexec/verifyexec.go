@@ -26,7 +26,7 @@ import (
 type Exec struct {
 	NRBin   string        // path to nr (required; runner resolves os.Executable)
 	Timeout time.Duration // required
-	OutDir  string        // where <task>.<n>.json / .stderr / .exit are kept
+	OutDir  string        // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
 }
 
 var _ core.Verifier = Exec{}
@@ -74,6 +74,50 @@ func Args(req core.VerifyRequest) []string {
 	return a
 }
 
+// claimDir creates base.<seq> for the lowest seq >= 1 that does not exist
+// yet. Mkdir is atomic, so every invocation, in this process or another
+// (a straggler `nr verify` of a crashed nr run, or a later resume), gets
+// its own directory and none writes over another's verdict.
+func claimDir(base string) (string, int, error) {
+	for seq := 1; ; seq++ {
+		dir := base + "." + strconv.Itoa(seq)
+		err := os.Mkdir(dir, 0o700)
+		if err == nil {
+			return dir, seq, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", 0, err
+		}
+	}
+}
+
+// VerifyNonce is the NR_ATTEMPT_NONCE `nr verify` runs with:
+// "<run>.verify.<task>.<n>". Its run prefix lets a resumed nr run find and
+// kill the verifies (and their gate commands) of a crashed one, as it does
+// workers, before it starts verifies of its own.
+func VerifyNonce(req core.VerifyRequest) string {
+	return req.Run + ".verify." + req.Task + "." + strconv.Itoa(req.Attempt)
+}
+
+// verifyEnv is base with NR_ATTEMPT_NONCE set to VerifyNonce(req) (when
+// the request names a run) and no other value of it.
+func verifyEnv(base []string, req core.VerifyRequest) []string {
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if !strings.HasPrefix(kv, envNonce+"=") {
+			out = append(out, kv)
+		}
+	}
+	if req.Run != "" {
+		out = append(out, envNonce+"="+VerifyNonce(req))
+	}
+	return out
+}
+
+// envNonce is driver.EnvNonce (not imported: verifyexec does not depend on
+// the worker driver).
+const envNonce = "NR_ATTEMPT_NONCE"
+
 func couldNot(format string, args ...any) core.VerifyOutcome {
 	return core.VerifyOutcome{Exit: 2, Detail: fmt.Sprintf(format, args...)}
 }
@@ -98,7 +142,14 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 	if err := os.MkdirAll(e.OutDir, 0o700); err != nil {
 		return couldNot("create out dir: %v", err), nil
 	}
-	prefix := filepath.Join(e.OutDir, req.Task+"."+strconv.Itoa(req.Attempt))
+	dir, seq, err := claimDir(filepath.Join(e.OutDir, req.Task+"."+strconv.Itoa(req.Attempt)))
+	if err != nil {
+		return couldNot("create verify dir: %v", err), nil
+	}
+	if req.LogsDir != "" {
+		req.LogsDir = filepath.Join(req.LogsDir, strconv.Itoa(seq))
+	}
+	prefix := filepath.Join(dir, "verdict")
 	stdout, err := os.Create(prefix + ".json")
 	if err != nil {
 		return couldNot("create %s.json: %v", prefix, err), nil
@@ -112,6 +163,7 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 
 	cmd := exec.Command(bin, Args(req)...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Env = verifyEnv(os.Environ(), req)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return couldNot("start %s: %v", bin, err), nil

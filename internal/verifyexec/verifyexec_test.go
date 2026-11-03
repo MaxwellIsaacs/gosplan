@@ -209,7 +209,7 @@ func TestVerifyExecKeepsOutputFiles(t *testing.T) {
 	if _, err := (Exec{NRBin: bin, OutDir: dir, Timeout: time.Minute}).Verify(context.Background(), req()); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"t1.1.json": failJSON, "t1.1.stderr": "some stderr\n", "t1.1.exit": "1\n"} {
+	for name, want := range map[string]string{"t1.1.1/verdict.json": failJSON, "t1.1.1/verdict.stderr": "some stderr\n", "t1.1.1/verdict.exit": "1\n"} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil || string(b) != want {
 			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
@@ -408,4 +408,43 @@ func TestVerifyExecTimeoutKillsGates(t *testing.T) {
 		t.Errorf("took %v", d)
 	}
 	assertChildGone(t, pidFile)
+}
+
+// Re-review 5b: every invocation gets its own directory (a straggler
+// `nr verify` of a crashed run can never write the files a live one
+// reads) and its own logs dir, and runs with the run's verify nonce so a
+// resume can find and kill stragglers.
+func TestVerifyExecOwnDirAndNonce(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nr")
+	argv := filepath.Join(dir, "argv")
+	script := `#!/bin/sh
+printf '%s\n' "$@" >> "` + argv + `"
+echo "nonce=$NR_ATTEMPT_NONCE" >&2
+printf '%s' '` + passJSON + `'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NR_ATTEMPT_NONCE", "inherited")
+	out := filepath.Join(dir, "verify")
+	r := req()
+	r.LogsDir = filepath.Join(dir, "logs")
+	for i := 0; i < 2; i++ {
+		if o, err := (Exec{NRBin: bin, OutDir: out, Timeout: time.Minute}).Verify(context.Background(), r); err != nil || o.Exit != 0 {
+			t.Fatalf("verify %d: %+v, %v", i, o, err)
+		}
+	}
+	for _, seq := range []string{"1", "2"} {
+		b, err := os.ReadFile(filepath.Join(out, "t1.1."+seq, "verdict.stderr"))
+		if err != nil || string(b) != "nonce=r1.verify.t1.1\n" {
+			t.Errorf("t1.1.%s/verdict.stderr = %q, %v", seq, b, err)
+		}
+	}
+	b, _ := os.ReadFile(argv)
+	for _, seq := range []string{"1", "2"} {
+		if !strings.Contains(string(b), filepath.Join(dir, "logs", seq)+"\n") {
+			t.Errorf("no --logs .../logs/%s in argv:\n%s", seq, b)
+		}
+	}
 }

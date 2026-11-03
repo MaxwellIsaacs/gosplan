@@ -15,7 +15,7 @@ import (
 // kill nr run while a task is verifying.
 func (f *advFix) slowCheck(secs int) {
 	f.t.Helper()
-	write(f.t, f.project, "check.sh", "sleep "+strconv.Itoa(secs)+"; ls fake-*.txt >/dev/null 2>&1 && ! grep -q BAD fake-*.txt\n")
+	write(f.t, f.project, "check.sh", "sleep "+strconv.Itoa(secs)+"; echo done >> "+f.logf+".checks; ls fake-*.txt >/dev/null 2>&1 && ! grep -q BAD fake-*.txt\n")
 	git(f.t, f.project, "commit", "-q", "-am", "slow check")
 }
 
@@ -198,5 +198,70 @@ func TestRunE2EResumeKillsGroupOfDeadLeader(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if procAlive(child) {
 		t.Fatalf("same-group child %d of the dead leader survived the resume", child)
+	}
+}
+
+// verifyPIDs are the live `nr verify` processes on this fixture's project.
+func (f *advFix) verifyPIDs() []int {
+	var out []int
+	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	for _, d := range dirs {
+		b, err := os.ReadFile(d + "/cmdline")
+		if err != nil || !strings.Contains(string(b), "verify\x00--project\x00"+f.project+"\x00") {
+			continue
+		}
+		if pid, err := strconv.Atoi(filepath.Base(d)); err == nil && procAlive(pid) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// crashverify (re-review finding 5b): nr run is killed during verify; its
+// `nr verify` survives. Before: the straggler kept running through the
+// resume and wrote the same verify/<task>.<n>.* files as the resumed
+// verify (one could-not-verify, a 30s retry; two in a row block the
+// task). Now the resume kills it by its verify nonce before verifying, and
+// each invocation has its own verify/<task>.<n>.<seq>/ directory.
+func TestRunE2EResumeKillsStragglerVerify(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	t.Cleanup(f.killVerifies)
+	f.slowCheck(3)
+	cmd := f.start(nil, "ADV_MODE=happy")
+	f.waitSQL("SELECT status FROM tasks WHERE id='1.a'", "verifying")
+	for deadline := time.Now().Add(10 * time.Second); len(f.verifyPIDs()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("no nr verify running")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	f.crash(cmd)
+	stragglers := f.verifyPIDs()
+	if len(stragglers) == 0 {
+		t.Fatal("the crashed run's nr verify is already gone")
+	}
+	run := f.runID()
+	res := f.runArgs([]string{"--run", run}, "ADV_MODE=happy")
+	if res.code != 0 {
+		t.Fatalf("resume exit %d\n%s", res.code, res.stderr)
+	}
+	for _, p := range stragglers {
+		if procAlive(p) {
+			t.Errorf("straggler nr verify %d survived the resume", p)
+		}
+	}
+	// Only the resumed verify's gate finished: the straggler's was killed.
+	if b, _ := os.ReadFile(f.logf + ".checks"); strings.Count(string(b), "done") != 1 {
+		t.Errorf("test gate completed %d times, want 1 (the straggler's must be killed)", strings.Count(string(b), "done"))
+	}
+	if got := f.sql("SELECT verify_errors || ',' || attempts_used FROM tasks WHERE id='1.a'"); got != "0,1" {
+		t.Errorf("verify_errors,attempts_used = %s, want 0,1", got)
+	}
+	if got := f.sql("SELECT group_concat(coalesce(verdict_result,'-'), ',') FROM attempts"); got != "pass" {
+		t.Errorf("verdicts %q", got)
+	}
+	dirs, _ := filepath.Glob(filepath.Join(f.state, "runs", run, "verify", "1.a.1.*"))
+	if len(dirs) != 2 {
+		t.Errorf("verify dirs %v, want 1.a.1.1 (crashed) and 1.a.1.2 (resume)", dirs)
 	}
 }

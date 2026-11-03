@@ -111,11 +111,15 @@ database and creates no worktree.
 <state>/runs/<run>/attempts/<task>.<n>.stream.jsonl   raw stream-json from the worker
 <state>/runs/<run>/attempts/<task>.<n>.stderr
 <state>/runs/<run>/attempts/<task>.<n>.argv.json      the worker argv (no environment)
-<state>/runs/<run>/verify/<task>.<n>.json | .stderr | .exit
-<state>/runs/<run>/verify-logs/<task>/<n>/
+<state>/runs/<run>/verify/<task>.<n>.<seq>/verdict.json | verdict.stderr | verdict.exit
+<state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify)
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
 <state>/runs/<run>/mutation/<task>.<n>.json
 ```
+
+Every `nr verify` invocation gets its own `<seq>` (the lowest free one,
+claimed with an atomic mkdir), so a verify left running by a crashed
+`nr run` can never write the files a live one reads.
 
 Run one `nr run` per state dir at a time. A second writer fails with
 "database is locked" (SQLITE_BUSY) and writes nothing.
@@ -206,7 +210,10 @@ its descendants are abandoned.
   other process holding the pid (reuse, another user's, EPERM) is left
   alone and the attempt still ends `lost`. Every live process carrying one
   of the run's nonces is killed too, which covers a crash between launch
-  and recording the pid. Only one `nr run` drives a run at a time: it holds
+  and recording the pid. `nr verify` runs with
+  `NR_ATTEMPT_NONCE=<run>.verify.<task>.<n>`, so the same sweep kills a
+  crashed run's verifies and their gate commands before the resume starts
+  verifying. Only one `nr run` drives a run at a time: it holds
   an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
   `nr run --run ID` exits 2 with "run ID is in use by another nr run". Passed tasks are not re-run. Resuming a run
   that already ended (`complete`, `halted`) only runs those checks and

@@ -610,6 +610,33 @@ func TestReconcileSweepKillsUnrecordedWorker(t *testing.T) {
 	wantKilled(t, waited, true)
 }
 
+// Re-review 5b: the crashed run's `nr verify` (verifyexec gives it the
+// nonce "<run>.verify.<task>.<n>") is killed by the resume sweep before
+// the resumed run starts a verify of its own.
+func TestReconcileSweepKillsStragglerVerify(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	c, waited := sleeper(t, driver.EnvNonce+"="+testRun+".verify.1.a.1")
+	pid := c.Process.Pid
+	var aliveAtVerify []bool
+	var mu sync.Mutex
+	h.v.outcomeReq = func(req core.VerifyRequest) core.VerifyOutcome {
+		mu.Lock()
+		defer mu.Unlock()
+		_, err := driver.ProcStartTime(pid)
+		st, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		aliveAtVerify = append(aliveAtVerify, err == nil && !strings.Contains(string(st), ") Z "))
+		return passOutcome
+	}
+	seedLost(t, h, 0, 0, testRun+".gone")
+	wantLostThenPassed(t, h)
+	wantKilled(t, waited, true)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(aliveAtVerify) == 0 || aliveAtVerify[0] {
+		t.Errorf("straggler verify alive when the first verify started: %v", aliveAtVerify)
+	}
+}
+
 // foreignPID is a live process of another user, or skips.
 func foreignPID(t *testing.T) int {
 	t.Helper()

@@ -86,7 +86,11 @@ Where things live:
   carries the run (an attempt nonce of the run, or `NR_RUN=<run>`), so a
   same-group child that dropped only `NR_ATTEMPT_NONCE` dies on resume
   (`TestRunE2EResumeKillsGroupOfDeadLeader`). These group kills run before
-  the nonce sweep.
+  the nonce sweep. A crashed run's `nr verify` carries a verify nonce of
+  the run and is killed by the same sweep before any verify of the resume
+  starts; each verify writes to its own `verify/<task>.<n>.<seq>/`, so
+  a straggler cannot turn a resumed verify into could-not-verify
+  (`TestRunE2EResumeKillsStragglerVerify`).
 
 ## Detected: halts loudly
 
