@@ -88,10 +88,12 @@ CREATE TABLE leases (
   owner        TEXT NOT NULL,                        -- "<hostname>:<pid>:<nonce>" of the orchestrator
   pid          INTEGER,
   pgid         INTEGER,
-  nonce        TEXT,                                 -- NR_ATTEMPT_NONCE given to the worker, set in the dispatch tx
-  start_time   INTEGER,                              -- /proc/<pid>/stat field 22 of the leader
   acquired_at  TEXT NOT NULL,
   heartbeat_at TEXT NOT NULL,
+  -- Added after v1 shipped; last, in the order migrateLeases adds them, so a
+  -- fresh and a migrated DB have the same column order.
+  nonce        TEXT,                                 -- NR_ATTEMPT_NONCE given to the worker, set in the dispatch tx
+  start_time   INTEGER,                              -- /proc/<pid>/stat field 22 of the leader
   PRIMARY KEY (run_id, task_id)
 );
 

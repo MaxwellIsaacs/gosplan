@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -605,5 +606,93 @@ func TestStoreReadOnlyRejectsWrites(t *testing.T) {
 	}
 	if _, err := OpenReadOnly(filepath.Join(t.TempDir(), "missing.db")); err == nil {
 		t.Fatal("OpenReadOnly created a missing database")
+	}
+}
+
+// tableInfo is every table's PRAGMA table_info rows (cid, name, type,
+// notnull, default, pk), in column order.
+func tableInfo(t *testing.T, s *Store) map[string][]string {
+	t.Helper()
+	names, err := s.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for names.Next() {
+		var n string
+		if err := names.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, n)
+	}
+	names.Close()
+	out := map[string][]string{}
+	for _, tb := range tables {
+		rows, err := s.DB().Query(`SELECT cid, name, type, "notnull", coalesce(dflt_value, 'NULL'), pk FROM pragma_table_info(?)`, tb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ, dflt string
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+				t.Fatal(err)
+			}
+			out[tb] = append(out[tb], fmt.Sprintf("%d %s %s notnull=%d default=%s pk=%d", cid, name, typ, notnull, dflt, pk))
+		}
+		rows.Close()
+	}
+	return out
+}
+
+// A fresh DB and a v1 DB from before the lease identity columns, once
+// migrated, have the same tables with the same columns in the same order
+// (code and later schema work that reads columns by position, or compares
+// schemas, must not see two layouts).
+func TestStoreFreshAndMigratedSchemasMatch(t *testing.T) {
+	fresh, err := Open(filepath.Join(t.TempDir(), "nr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+
+	// The v1 schema as shipped: schema.sql without the two lease columns.
+	var v1 []string
+	for _, l := range strings.Split(schemaSQL, "\n") {
+		f := strings.Fields(l)
+		if len(f) > 0 && (f[0] == "nonce" || f[0] == "start_time") {
+			continue
+		}
+		v1 = append(v1, l)
+	}
+	if len(v1) != len(strings.Split(schemaSQL, "\n"))-2 {
+		t.Fatalf("schema.sql no longer has exactly the two lease identity columns to strip")
+	}
+	oldPath := filepath.Join(t.TempDir(), "nr.db")
+	raw, err := sql.Open("sqlite", writerDSN(oldPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(strings.Join(v1, "\n")); err != nil {
+		t.Fatalf("apply v1 schema: %v", err)
+	}
+	raw.Close()
+	migrated, err := Open(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+
+	a, b := tableInfo(t, fresh), tableInfo(t, migrated)
+	if len(a) != 8 {
+		t.Fatalf("fresh DB has %d tables", len(a))
+	}
+	for tb, cols := range a {
+		if !reflect.DeepEqual(cols, b[tb]) {
+			t.Errorf("table %s differs:\nfresh:    %s\nmigrated: %s", tb, strings.Join(cols, " | "), strings.Join(b[tb], " | "))
+		}
+	}
+	if len(b) != len(a) {
+		t.Errorf("migrated DB has %d tables, fresh %d", len(b), len(a))
 	}
 }
