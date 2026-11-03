@@ -94,8 +94,15 @@ Where things live:
   halts `state_locked` instead of retrying forever. Heartbeat and window
   writes happen off the stdout read path, so a locked DB never stalls
   reading a worker (which would have looked like a stall).
+- A write that keeps failing: the worker edits a row a step must update
+  (say, sets `attempts.ended_at` so its exit can never be recorded), or
+  the state dir turns read-only. After 10 consecutive non-busy failures of
+  one step, or 60s, the run halts `state_write_failed: <step>: <error>`
+  instead of retrying all night (`TestRunE2EUnrecordableExitHalts`,
+  `TestReconcileReadOnlyStateDirHalts`).
 - A run that can no longer progress (a task ready but never dispatched,
-  running with no worker, or verifying with no verify for two minutes) halts
+  running with no worker or with an unrecorded exit, or verifying with no
+  verify or with an unrecorded verdict, for two minutes) halts
   `no_progress`, naming the tasks.
 
 ## Still open until D7

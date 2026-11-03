@@ -57,10 +57,11 @@ and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
 | `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
 | `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
 | `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The run row may still say `running`. |
+| `state_write_failed` | one step's write kept failing for a reason other than a busy lock: 10 failures in a row, or 60s since the first (`reconcile.Config.MaxWriteFailures`, `WriteFailTimeout`; no flag). The detail is `<step>: <error>`, where step is the work-queue key (`task/<id>`, `run`) or `journal` (writing `events.jsonl` / `state.json`). Examples: the attempt row the exit must close was edited, or the run dir turned read-only. |
 | `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
 | `integration_failed` | git failed while writing the integration branch. |
 | `infrastructure` | 10 infrastructure failures in a row (worker never started or lost) with no launch in between. No task is failed for them. |
-| `no_progress` | a task was ready but never dispatched, running with no worker, or verifying with no verify, for two minutes. The detail names the tasks. |
+| `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
 
 `nr run` never writes `main`, `master` or the project's checked-out branch.
 Task branches are `nr/<run>/<task>`; the integration branch is

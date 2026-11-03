@@ -19,6 +19,7 @@ const (
 	ReasonInconsistent = "state_inconsistent" // the final self-check (replay, integration tip) failed
 	ReasonLocked       = "state_locked"       // the DB stayed locked past Config.LockTimeout
 	ReasonNoProgress   = "no_progress"        // tasks stuck with nothing running, verifying or waiting
+	ReasonWriteFailed  = "state_write_failed" // one step's write kept failing (not busy) past WriteFailTimeout / MaxWriteFailures
 
 	ReasonIntegrationConflict = "integration_conflict" // a passed head does not merge into the integration branch
 	ReasonIntegrationFailed   = "integration_failed"   // git failed while integrating
@@ -299,10 +300,62 @@ func (r *Reconciler) apply(ctx context.Context, fn func(x *txn) error) error {
 		r.haltLocked(ctx, ReasonTampered+": "+tamper)
 		return errHalted
 	case err != nil:
+		if r.noteWrite(ctx, stepOf(ctx), err) {
+			return errHalted
+		}
 		return err
 	}
+	r.noteWrite(ctx, stepOf(ctx), nil)
 	r.mem = next
 	return nil
+}
+
+// stepKey is the context key under which Reconcile stores its work-queue
+// key, so a failing write can be attributed to its step.
+type stepKey struct{}
+
+func stepOf(ctx context.Context) string {
+	if k, ok := ctx.Value(stepKey{}).(string); ok && k != "" {
+		return k
+	}
+	return "setup"
+}
+
+// writeFail is one step's run of consecutive failed writes.
+type writeFail struct {
+	n     int
+	first time.Time
+}
+
+// noteWrite tracks consecutive failed writes per step (a work-queue key, or
+// "journal" for the events.jsonl/state.json flush). A busy DB is
+// state_locked's business and a conflict is a normal re-plan; any other
+// error counts. Past MaxWriteFailures in a row or WriteFailTimeout since the
+// first, the run halts state_write_failed instead of retrying the same
+// step all night (a worker that edits the attempt row FinishAttempt needs,
+// or a state dir that turned read-only). A success clears the step.
+// Reports whether it halted. stateMu must be held.
+func (r *Reconciler) noteWrite(ctx context.Context, step string, err error) bool {
+	if err == nil {
+		delete(r.writeFails, step)
+		return false
+	}
+	if state.IsBusy(err) || errors.Is(err, core.ErrConflict) || errors.Is(err, errHalted) || r.halted() {
+		return false
+	}
+	now := time.Now()
+	wf := r.writeFails[step]
+	if wf == nil {
+		wf = &writeFail{first: now}
+		r.writeFails[step] = wf
+	}
+	wf.n++
+	if wf.n < r.cfg.MaxWriteFailures && now.Sub(wf.first) < r.cfg.WriteFailTimeout {
+		return false
+	}
+	r.haltLocked(ctx, fmt.Sprintf("%s: %s: %s (%d failures in %s)", ReasonWriteFailed, step, firstLine(err.Error()),
+		wf.n, now.Sub(wf.first).Round(time.Second)))
+	return true
 }
 
 // check is the read-only form of apply's pre-check, for steps that write

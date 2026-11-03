@@ -94,7 +94,11 @@ func cmdRun(args []string) int {
 	out, err := runner.Run(ctx, o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nr run:", err)
-		return exitError
+		if out.Status != core.RunHalted {
+			return exitError
+		}
+		// Halted, and then the bookkeeping (log flush, report) failed too,
+		// e.g. a read-only state dir: still report the halt, exit 1.
 	}
 	status := out.Status
 	if out.Reason != "" && out.Status == core.RunHalted {

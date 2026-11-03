@@ -54,6 +54,8 @@ type Config struct {
 	LockTimeout       time.Duration             // default 1m: nr.db busy this long halts state_locked
 	ProgressTimeout   time.Duration             // default 2m: a task stuck this long halts no_progress
 	MaxInfraFailures  int                       // default 10: this many in a row (no launch between) halt infrastructure
+	WriteFailTimeout  time.Duration             // default 1m: a step whose write keeps failing (not busy) this long halts state_write_failed
+	MaxWriteFailures  int                       // default 10: this many consecutive failed writes of one step halt state_write_failed
 	RetryDelay        func(n int) time.Duration // required: runner.RetryDelay(base)
 	Workers           int                       // queue workers, default 2
 
@@ -157,6 +159,7 @@ type Reconciler struct {
 	stuckSince  map[string]time.Time
 	finalReason string // run_finished reason of a normal finish
 	infra       int    // infrastructure failures since the last launch
+	writeFails  map[string]*writeFail
 
 	mu       sync.Mutex
 	live     map[string]*liveTask   // task id -> worker started by this process
@@ -218,6 +221,12 @@ func New(cfg Config) (*Reconciler, error) {
 	if cfg.MaxInfraFailures <= 0 {
 		cfg.MaxInfraFailures = 10
 	}
+	if cfg.WriteFailTimeout <= 0 {
+		cfg.WriteFailTimeout = time.Minute
+	}
+	if cfg.MaxWriteFailures <= 0 {
+		cfg.MaxWriteFailures = 10
+	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 2
 	}
@@ -242,6 +251,7 @@ func New(cfg Config) (*Reconciler, error) {
 		verifies:   map[string]*verifyTask{},
 		verifyAt:   map[string]time.Time{},
 		stuckSince: map[string]time.Time{},
+		writeFails: map[string]*writeFail{},
 		finished:   make(chan struct{}),
 	}
 	r.childCtx, r.cancelChildren = context.WithCancel(context.Background())
@@ -496,6 +506,7 @@ func (r *Reconciler) processNextWorkItem(ctx context.Context) bool {
 // Reconcile takes one step for key "task/<id>" or "run". A failed apply-step
 // re-check returns core.ErrConflict (the worker requeues it).
 func (r *Reconciler) Reconcile(ctx context.Context, key string) (Result, error) {
+	ctx = context.WithValue(ctx, stepKey{}, key)
 	if key == runKey {
 		return r.reconcileRun(ctx)
 	}
@@ -1345,8 +1356,10 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 }
 
 // liveness names tasks that have been stuck for ProgressTimeout: running
-// with no worker in this process, verifying with no verify, or ready with a
-// free slot but never dispatched. A stuck run halts no_progress instead of
+// with no worker in this process (or a worker whose exit was never
+// recorded), verifying with no verify (or a finished verify whose verdict
+// was never recorded), or ready with a free slot but never dispatched.
+// It is the backstop behind noteWrite, which halts a failing write sooner. A stuck run halts no_progress instead of
 // idling all night.
 func (r *Reconciler) liveness(snap *memState) string {
 	now := time.Now()
@@ -1358,12 +1371,16 @@ func (r *Reconciler) liveness(snap *memState) string {
 		why := ""
 		switch t.Status {
 		case core.StatusRunning:
-			if r.live[t.ID] == nil {
+			if lt := r.live[t.ID]; lt == nil {
 				why = "running with no worker"
+			} else if lt.exited {
+				why = "exit could not be recorded"
 			}
 		case core.StatusVerifying:
-			if r.verifies[t.ID] == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) {
+			if vt := r.verifies[t.ID]; vt == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) {
 				why = "verifying with no verify running"
+			} else if vt != nil && vt.done {
+				why = "verdict could not be recorded"
 			}
 		case core.StatusPending:
 			if (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel {
@@ -1500,7 +1517,13 @@ func (r *Reconciler) addPending(snap *memState, self string) {
 // state.json, and Add the run key.
 func (r *Reconciler) afterStep(ctx context.Context) error {
 	err := r.flush(ctx)
+	r.stateMu.Lock()
+	halted := r.noteWrite(ctx, "journal", err)
+	r.stateMu.Unlock()
 	r.queue.Add(runKey)
+	if halted {
+		return errHalted
+	}
 	return err
 }
 

@@ -345,3 +345,81 @@ func TestTruncateKeepsUTF8(t *testing.T) {
 		t.Error("describeExit cut a rune")
 	}
 }
+
+// The worker closes its own attempt row (the reviewer's endedat case), so
+// FinishAttempt fails on every retry. Before: the run stayed running with
+// no halt. Now it halts state_write_failed naming the step and the error.
+func TestReconcileWriteFailureHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.WriteFailTimeout = 2 * time.Second
+	h.cfg.MaxWriteFailures = 1000 // the timeout decides here
+	h.l.onLaunch = func(core.LaunchRequest) {
+		h.exec(`UPDATE attempts SET ended_at = '2026-01-01T00:00:00Z' WHERE task_id = '1.a' AND ended_at IS NULL`)
+	}
+	start := time.Now()
+	o := h.runOutcome()
+	wantHalt(t, o, ReasonWriteFailed+": task/1.a: ", "no open attempt")
+	if d := time.Since(start); d > 15*time.Second {
+		t.Errorf("halt took %v", d)
+	}
+	if n := len(h.v.callsFor("1.a")); n != 0 {
+		t.Errorf("verified %d times", n)
+	}
+}
+
+// The consecutive-failure bound halts without waiting for the timeout.
+func TestReconcileWriteFailureCountHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.WriteFailTimeout = time.Hour
+	h.cfg.MaxWriteFailures = 3
+	h.l.onLaunch = func(core.LaunchRequest) {
+		h.exec(`UPDATE attempts SET ended_at = '2026-01-01T00:00:00Z' WHERE task_id = '1.a' AND ended_at IS NULL`)
+	}
+	wantHalt(t, h.runOutcome(), ReasonWriteFailed+": task/1.a: ", "(3 failures in")
+}
+
+// The run dir turns read-only mid-run (a disk-level failure): state.json
+// can no longer be written, and the run halts state_write_failed on the
+// journal instead of carrying on without one.
+func TestReconcileReadOnlyStateDirHalts(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
+	h.cfg.WriteFailTimeout = 2 * time.Second
+	t.Cleanup(func() { _ = os.Chmod(h.cfg.RunDir, 0o700) })
+	h.l.onLaunch = func(req core.LaunchRequest) {
+		if req.Ref.Task == "1.a" {
+			if err := os.Chmod(h.cfg.RunDir, 0o500); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	wantHalt(t, h.runOutcome(), ReasonWriteFailed+": journal: ", "state.json")
+	if h.launched("2.a") != 0 {
+		t.Errorf("2.a launched with no journal")
+	}
+}
+
+// The liveness belt: a worker exit or a verdict that could not be recorded
+// is named after ProgressTimeout even if noteWrite never fires.
+func TestReconcileLivenessNamesUnrecordedExit(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.ProgressTimeout = 300 * time.Millisecond
+	h.cfg.WriteFailTimeout = time.Hour
+	h.cfg.MaxWriteFailures = 1 << 30
+	h.l.onLaunch = func(core.LaunchRequest) {
+		h.exec(`UPDATE attempts SET ended_at = '2026-01-01T00:00:00Z' WHERE task_id = '1.a' AND ended_at IS NULL`)
+	}
+	wantHalt(t, h.runOutcome(), ReasonNoProgress+": ", "1.a (exit could not be recorded")
+
+	h2 := newHarness(t, task("1.a", 1))
+	h2.cfg.ProgressTimeout = 300 * time.Millisecond
+	h2.cfg.WriteFailTimeout = time.Hour
+	h2.cfg.MaxWriteFailures = 1 << 30
+	h2.v.outcomeReq = func(req core.VerifyRequest) core.VerifyOutcome {
+		h2.exec(`DELETE FROM attempts WHERE task_id = '1.a'`)
+		return passOutcome
+	}
+	wantHalt(t, h2.runOutcome(), ReasonNoProgress+": ", "1.a (verdict could not be recorded")
+}

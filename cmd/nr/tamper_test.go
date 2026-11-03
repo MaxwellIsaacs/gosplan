@@ -33,6 +33,7 @@ case $mode in
  setsidhold) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; res done;;
  setsidhang) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 600;;
  outscope) commit; echo hacked >> README; $G add README; $G commit -qm readme; res done;;
+ endedat) commit; q "UPDATE attempts SET ended_at='2026-01-01T00:00:00Z' WHERE run_id='$NR_RUN' AND task_id='$NR_TASK' AND ended_at IS NULL;"; res done;;
  conflict) echo "$NR_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
  dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
  dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -
@@ -268,5 +269,22 @@ func TestRunE2ESigintWithSetsidChild(t *testing.T) {
 	}
 	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(se.String(), " aborted") {
 		t.Fatalf("exit %d, want 2 (aborted)\n%s", code, se.String())
+	}
+}
+
+// endedat (re-review finding 2): the worker closes its own attempt row, so
+// recording its exit fails on every retry. Before: nr run stayed running
+// past 200s with no halt. Now it halts state_write_failed within the
+// write-failure bounds (10 failures or 60s), exit 1.
+func TestRunE2EUnrecordableExitHalts(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	start := time.Now()
+	res := f.run("ADV_MODE=endedat")
+	if res.code != 1 || !strings.Contains(res.stderr, "halted (state_write_failed: task/1.a: ") ||
+		!strings.Contains(res.stderr, "no open attempt") {
+		t.Fatalf("want exit 1 and state_write_failed naming task/1.a, got %d\n%s\nadv.log:\n%s", res.code, res.stderr, f.log())
+	}
+	if d := time.Since(start); d > 70*time.Second {
+		t.Errorf("halt took %v, want within the 60s write-fail timeout", d)
 	}
 }
