@@ -143,3 +143,60 @@ func TestRunE2ECrashLoopIsBounded(t *testing.T) {
 		t.Errorf("attempt outcomes %q", got)
 	}
 }
+
+// logPID is the pid the fake logged as "<word> <pid>".
+func (f *advFix) logPID(word string) int {
+	for _, l := range strings.Split(f.log(), "\n") {
+		if rest, ok := strings.CutPrefix(l, word+" "); ok {
+			if pid, err := strconv.Atoi(strings.TrimSpace(rest)); err == nil {
+				return pid
+			}
+		}
+	}
+	f.t.Fatalf("no %q pid in adv.log:\n%s", word, f.log())
+	return 0
+}
+
+func procAlive(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	return i < 0 || !strings.HasPrefix(strings.TrimSpace(string(b[i+1:])), "Z")
+}
+
+// crashleader (re-review finding 5a): nr run is killed while the worker
+// runs; the worker's leader then exits, leaving a same-group child that
+// dropped NR_ATTEMPT_NONCE. Before: the resume skipped the group kill
+// (the leader no longer passed Owns) and the child survived. Now the group
+// is killed because a member still carries the run (NR_RUN).
+func TestRunE2EResumeKillsGroupOfDeadLeader(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	cmd := f.start(nil, "ADV_MODE=dropnonce")
+	f.waitSQL("SELECT count(*) FROM leases WHERE pid IS NOT NULL", "1")
+	leader, _ := strconv.Atoi(f.sql("SELECT pid FROM leases"))
+	for !strings.Contains(f.log(), "child ") {
+		time.Sleep(50 * time.Millisecond)
+	}
+	f.crash(cmd)
+	child := f.logPID("child")
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	for deadline := time.Now().Add(20 * time.Second); procAlive(leader); {
+		if time.Now().After(deadline) {
+			t.Fatal("leader did not exit")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !procAlive(child) {
+		t.Fatal("child died before the resume")
+	}
+	res := f.runArgs([]string{"--run", f.runID()}, "ADV_MODE=happy")
+	if res.code != 0 {
+		t.Fatalf("resume exit %d\n%s", res.code, res.stderr)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if procAlive(child) {
+		t.Fatalf("same-group child %d of the dead leader survived the resume", child)
+	}
+}

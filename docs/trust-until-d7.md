@@ -81,7 +81,12 @@ Where things live:
   `/proc` start time and a per-attempt nonce (`NR_ATTEMPT_NONCE`, also in
   the worker's environment). A restarted orchestrator kills a recorded
   group only when one of them matches, so a reused pid or another user's
-  process is never killed and never wedges the run.
+  process is never killed and never wedges the run. If the leader has
+  already exited, the group is still killed when a live member of it
+  carries the run (an attempt nonce of the run, or `NR_RUN=<run>`), so a
+  same-group child that dropped only `NR_ATTEMPT_NONCE` dies on resume
+  (`TestRunE2EResumeKillsGroupOfDeadLeader`). These group kills run before
+  the nonce sweep.
 
 ## Detected: halts loudly
 
@@ -142,7 +147,9 @@ Where things live:
 - **Forging lease identity.** The lease row is in `nr.db`; a worker can
   point it at a process of its own choosing that carries a copied nonce, or
   clear `NR_ATTEMPT_NONCE` from a child's environment so the restart sweep
-  misses it. The worst case is a wrong same-uid kill or a surviving orphan.
+  misses it. A child that also clears `NR_RUN` (or calls `setsid()`) after
+  its leader exits is not recognised and survives the resume. The worst
+  case is a wrong same-uid kill or a surviving orphan.
 - **Escaping the process group.** A child that calls `setsid()` leaves the
   worker's process group and is not killed with it; it can keep running,
   editing worktrees, refs and the DB, after the attempt ends and during

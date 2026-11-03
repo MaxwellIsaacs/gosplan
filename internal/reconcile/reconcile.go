@@ -324,6 +324,9 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		return run.Status, nil
 	}
 	if r.cfg.Resume {
+		if err := r.killLeaseGroups(ctx); err != nil {
+			return "", err
+		}
 		r.sweepOrphans()
 		reason, err := r.loadResume(ctx)
 		if err != nil {
@@ -1002,6 +1005,24 @@ func withNonce(env []string, nonce string) []string {
 	return append(out, driver.EnvNonce+"="+nonce)
 }
 
+// killLeaseGroups (resume, before sweepOrphans) kills the process group of
+// every lease another orchestrator left, under KillVerified's identity
+// rules. It runs first because the sweep kills the nonce holders, and a
+// group whose last nonce holder is gone can no longer be told from a
+// reused one.
+func (r *Reconciler) killLeaseGroups(ctx context.Context) error {
+	leases, err := r.cfg.Store.Leases(ctx, r.cfg.Run)
+	if err != nil {
+		return err
+	}
+	for _, l := range leases {
+		if l.Owner != r.owner {
+			driver.KillVerified(l.PID, l.PGID, l.StartTime, l.Nonce, r.cfg.Run)
+		}
+	}
+	return nil
+}
+
 // sweepOrphans kills live processes of this run that carry an attempt
 // nonce while this process has no workers yet (resume): workers of a
 // crashed orchestrator, including any started between Launch and
@@ -1031,7 +1052,7 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 		}
 	}
 	if lease != nil && lease.Owner != r.owner {
-		driver.KillVerified(lease.PID, lease.PGID, lease.StartTime, lease.Nonce)
+		driver.KillVerified(lease.PID, lease.PGID, lease.StartTime, lease.Nonce, r.cfg.Run)
 	}
 	err = r.apply(ctx, func(x *txn) error {
 		if !haveRef {

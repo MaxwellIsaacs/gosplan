@@ -101,17 +101,73 @@ func NonceHolders(prefix string) map[int]string {
 	return out
 }
 
-// KillVerified SIGKILLs the group of a lease's worker, but only if its
-// leader is still ours (Owns), and then every process carrying the nonce
-// (children that outlived the leader, including setsid ones that kept the
-// environment). It never returns an error: EPERM or ESRCH mean the process
-// is not ours or gone, and the caller ends the attempt `lost` either way.
-// It reports what it killed.
-func KillVerified(pid, pgid int, startTime uint64, nonce string) []int {
+// procPgrp is field 5 of /proc/<pid>/stat: the process group.
+func procPgrp(pid int) (int, error) {
+	f, err := procStat(pid)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(f[2])
+}
+
+// carriesRun reports whether pid's environment marks it as one of run's:
+// an NR_ATTEMPT_NONCE with the run's prefix, or NR_RUN=<run>.
+func carriesRun(pid int, run string) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return false
+	}
+	for _, e := range bytes.Split(b, []byte{0}) {
+		if v, ok := bytes.CutPrefix(e, []byte(EnvNonce+"=")); ok && strings.HasPrefix(string(v), run+".") {
+			return true
+		}
+		if string(e) == "NR_RUN="+run {
+			return true
+		}
+	}
+	return false
+}
+
+// orphanGroupIsRuns reports whether a group whose leader is gone still
+// holds a live process that carries run (see carriesRun). Linux does not
+// hand out a pid that is still some group's id, so a live member with the
+// run's mark means the group is the one the lease's leader made; with no
+// such member the group may be a reused one and is left alone.
+func orphanGroupIsRuns(pgid int, run string) bool {
+	if run == "" {
+		return false
+	}
+	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	for _, d := range dirs {
+		pid, err := strconv.Atoi(filepath.Base(d))
+		if err != nil {
+			continue
+		}
+		if pg, err := procPgrp(pid); err == nil && pg == pgid && carriesRun(pid, run) {
+			return true
+		}
+	}
+	return false
+}
+
+// KillVerified SIGKILLs the group of a lease's worker of run, and then every
+// process carrying the lease's nonce (children that outlived the leader,
+// including setsid ones that kept the environment). The group is killed
+// only if its leader is still ours (Owns), or, once the leader has exited,
+// if some live member of the group still carries the run (an attempt nonce
+// of the run, or NR_RUN=<run>): a child that dropped only the nonce dies
+// with its group. It never returns an error: EPERM or ESRCH mean the
+// process is not ours or gone, and the caller ends the attempt `lost`
+// either way. It reports what it killed.
+func KillVerified(pid, pgid int, startTime uint64, nonce, run string) []int {
 	var killed []int
-	if pgid > 1 && Owns(pid, startTime, nonce) {
-		if err := syscall.Kill(-pgid, syscall.SIGKILL); err == nil {
-			killed = append(killed, -pgid)
+	if pgid > 1 {
+		_, gone := procStat(pid)
+		own := Owns(pid, startTime, nonce)
+		if own || (gone != nil && errors.Is(gone, os.ErrNotExist) && orphanGroupIsRuns(pgid, run)) {
+			if err := syscall.Kill(-pgid, syscall.SIGKILL); err == nil {
+				killed = append(killed, -pgid)
+			}
 		}
 	}
 	if nonce != "" {
