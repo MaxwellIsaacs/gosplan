@@ -259,9 +259,16 @@ func runDirs(stateDir, run string) []string {
 // instead of stealing leases. The lock dies with the process (crash
 // included). A worker, same uid, could take it too; that only stops the
 // next resume.
-func lockRun(runDir, run string) (func(), error) {
+func lockRun(runDir, run string, create bool) (func(), error) {
 	path := filepath.Join(runDir, "lock")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	flags := os.O_RDWR
+	if create {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(path, flags, 0o600)
+	if !create && errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil // nobody has locked this run
+	}
 	if err != nil {
 		return nil, fmt.Errorf("run lock: %w", err)
 	}
@@ -351,6 +358,13 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, fmt.Errorf("run %s belongs to project %s, not %s", run, rr.Project, opt.Project)
 		}
 		if reconcile.Ended(rr.Status) {
+			// Still refuse while another nr run holds the run; an existing
+			// lock file is only opened, never created.
+			unlock, err := lockRun(filepath.Join(opt.StateDir, "runs", run), run, false)
+			if err != nil {
+				return Outcome{}, err
+			}
+			defer unlock()
 			return reportEnded(ctx, opt, store, rr, notes)
 		}
 	}
@@ -360,7 +374,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
-	unlock, err := lockRun(runDir, run)
+	unlock, err := lockRun(runDir, run, true)
 	if err != nil {
 		return Outcome{}, err
 	}
