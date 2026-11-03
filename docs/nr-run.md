@@ -214,9 +214,10 @@ its descendants are abandoned.
   alone and the attempt still ends `lost`. Every live process carrying one
   of the run's nonces is killed too, which covers a crash between launch
   and recording the pid. `nr verify` runs with
-  `NR_ATTEMPT_NONCE=<run>.verify.<task>.<n>`, so the same sweep kills a
-  crashed run's verifies and their gate commands before the resume starts
-  verifying. Only one `nr run` drives a run at a time: it holds
+  `NR_ATTEMPT_NONCE=<run>.verify.<task>.<n>`, so the same sweep stops a
+  crashed run's verifies before the resume starts verifying: SIGTERM, so
+  `nr verify` cancels and kills its gate commands (which run with a
+  scrubbed environment and carry no nonce), then SIGKILL after 10s. Only one `nr run` drives a run at a time: it holds
   an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
   `nr run --run ID` exits 2 with "run ID is in use by another nr run". Passed tasks are not re-run. Resuming a run
   that already ended (`complete`, `halted`) only runs those checks and

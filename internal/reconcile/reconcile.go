@@ -1035,12 +1035,49 @@ func (r *Reconciler) killLeaseGroups(ctx context.Context) error {
 // sweepOrphans kills live processes of this run that carry an attempt
 // nonce while this process has no workers yet (resume): workers of a
 // crashed orchestrator, including any started between Launch and
-// SetLeaseProcess that no lease row names a pid for.
+// SetLeaseProcess that no lease row names a pid for, and its `nr verify`
+// runs (nonce "<run>.verify.<task>.<n>"). A verify gets SIGTERM first:
+// nr verify turns it into a cancel and kills its gate commands' groups,
+// which run with a scrubbed environment (no nonce) and would survive a
+// SIGKILL of nr verify alone. Whatever is left after stragglerGrace is
+// SIGKILLed. It returns once every holder is gone or killed.
 func (r *Reconciler) sweepOrphans() {
-	for pid := range driver.NonceHolders(r.cfg.Run + ".") {
+	var verifies []int
+	for pid, nonce := range driver.NonceHolders(r.cfg.Run + ".") {
+		if strings.HasPrefix(nonce, r.cfg.Run+".verify.") {
+			if syscall.Kill(pid, syscall.SIGTERM) == nil {
+				verifies = append(verifies, pid)
+			}
+			continue
+		}
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
+	deadline := time.Now().Add(stragglerGrace)
+	for len(verifies) > 0 {
+		left := verifies[:0]
+		for _, pid := range verifies {
+			if driver.Alive(pid) {
+				left = append(left, pid)
+			}
+		}
+		verifies = left
+		if len(verifies) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			for _, pid := range verifies {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
+
+// stragglerGrace is how long a crashed run's nr verify gets after SIGTERM
+// to cancel its gates (verifyexec.KillGrace, the same bound nr run itself
+// gives a verify it stops).
+const stragglerGrace = 10 * time.Second
 
 // recoverLost handles a running task with no live handle in this process.
 // The attempt comes from memory; the lease row only supplies the process to

@@ -81,11 +81,7 @@ func orphanGroup(t *testing.T, unset ...string) (leader int, start uint64, child
 	return leader, start, child
 }
 
-// alive reports whether pid is a live (not zombie) process.
-func alive(pid int) bool {
-	f, err := procStat(pid)
-	return err == nil && f[0] != "Z"
-}
+func alive(pid int) bool { return Alive(pid) }
 
 func waitDead(pid int) bool {
 	for i := 0; i < 50; i++ {

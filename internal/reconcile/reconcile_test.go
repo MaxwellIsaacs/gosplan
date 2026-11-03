@@ -611,25 +611,49 @@ func TestReconcileSweepKillsUnrecordedWorker(t *testing.T) {
 }
 
 // Re-review 5b: the crashed run's `nr verify` (verifyexec gives it the
-// nonce "<run>.verify.<task>.<n>") is killed by the resume sweep before
-// the resumed run starts a verify of its own.
+// nonce "<run>.verify.<task>.<n>") is stopped by the resume sweep (SIGTERM,
+// so it can cancel its gates) before the resumed run starts a verify of its
+// own; one that ignores SIGTERM is SIGKILLed after the grace.
 func TestReconcileSweepKillsStragglerVerify(t *testing.T) {
 	h := newHarness(t, task("1.a", 1))
 	c, waited := sleeper(t, driver.EnvNonce+"="+testRun+".verify.1.a.1")
+	stubborn := exec.Command("sh", "-c", "trap '' TERM; sleep 60 & wait")
+	stubborn.Env = append(os.Environ(), driver.EnvNonce+"="+testRun+".verify.1.a.2")
+	if err := stubborn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stubborn.Process.Kill() })
+	stubbornDone := make(chan error, 1)
+	go func() { stubbornDone <- stubborn.Wait() }()
 	pid := c.Process.Pid
 	var aliveAtVerify []bool
 	var mu sync.Mutex
 	h.v.outcomeReq = func(req core.VerifyRequest) core.VerifyOutcome {
 		mu.Lock()
 		defer mu.Unlock()
-		_, err := driver.ProcStartTime(pid)
-		st, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		aliveAtVerify = append(aliveAtVerify, err == nil && !strings.Contains(string(st), ") Z "))
+		aliveAtVerify = append(aliveAtVerify, driver.Alive(pid) || driver.Alive(stubborn.Process.Pid))
 		return passOutcome
 	}
 	seedLost(t, h, 0, 0, testRun+".gone")
 	wantLostThenPassed(t, h)
-	wantKilled(t, waited, true)
+	select {
+	case err := <-waited:
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGTERM {
+			t.Errorf("straggler ended with %v, want SIGTERM", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("straggler verify not stopped")
+	}
+	select {
+	case err := <-stubbornDone:
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			t.Errorf("stubborn straggler ended with %v, want SIGKILL", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("stubborn straggler not killed")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(aliveAtVerify) == 0 || aliveAtVerify[0] {

@@ -150,6 +150,12 @@ func orphanGroupIsRuns(pgid int, run string) bool {
 	return false
 }
 
+// Alive reports whether pid is a live process (not gone, not a zombie).
+func Alive(pid int) bool {
+	f, err := procStat(pid)
+	return err == nil && f[0] != "Z"
+}
+
 // LeadsGroup reports whether pid is the leader of process group pgid:
 // pgid == pid (what Setpgid gives the worker) and /proc/<pid>/stat agrees,
 // or the process has already exited (nothing to contradict it).
