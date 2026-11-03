@@ -98,22 +98,68 @@ func TestReconcileTamperHeadSHAHalts(t *testing.T) {
 	}
 }
 
-// The integration tip in the runs row is forged mid-run (halt), and after a
-// complete run (a resume cross-checks it against events.jsonl and halts).
+// The integration tip in the runs row is forged mid-run: halt.
 func TestReconcileTamperIntegrationTipHalts(t *testing.T) {
 	h := newHarness(t, task("1.a", 1))
 	h.l.onLaunch = func(core.LaunchRequest) {
 		h.exec(`UPDATE runs SET integration_sha = 'forged'`)
 	}
 	wantHalt(t, h.runOutcome(), "integration_sha db=\"forged\" mem=\"\"")
+}
 
-	h2 := newHarness(t, task("1.a", 1))
-	if o := h2.runOutcome(); o.Status != core.RunComplete || o.IntegrationSHA != "merge(runbase+head-1.a)" {
+// The integration tip forged in an interrupted run is caught by the resume
+// cross-check against events.jsonl. (The tip is only in the log once a
+// run_finished names it, so the run is aborted after integrating.)
+func TestReconcileResumeChecksIntegrationTip(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	if o := h.runOutcome(); o.Status != core.RunComplete || o.IntegrationSHA != "merge(runbase+head-1.a)" {
 		t.Fatalf("first run = %+v", o)
 	}
-	h2.exec(`UPDATE runs SET integration_sha = 'forged'`)
-	h2.cfg.Resume = true
-	wantHalt(t, h2.runOutcome(), ReasonTampered, "integration_sha db=\"forged\", events.jsonl=\"merge(runbase+head-1.a)\"")
+	h.exec(`UPDATE runs SET status = 'aborted', integration_sha = 'forged'`)
+	h.cfg.Resume = true
+	wantHalt(t, h.runOutcome(), ReasonTampered, "integration_sha db=\"forged\", events.jsonl=\"merge(runbase+head-1.a)\"")
+}
+
+// Re-review 6: resuming a run that already ended (here complete, with a
+// log in the old format: no integration_sha= in run_finished) reports its
+// recorded status and writes nothing. Before, the cross-check failed on
+// the old log and the run was rewritten halted.
+func TestReconcileResumeEndedRunWritesNothing(t *testing.T) {
+	for _, status := range []string{core.RunComplete, core.RunHalted} {
+		t.Run(status, func(t *testing.T) {
+			h := newHarness(t, task("1.a", 1))
+			if o := h.runOutcome(); o.Status != core.RunComplete {
+				t.Fatalf("first run = %+v", o)
+			}
+			h.exec(`UPDATE runs SET status = ?`, status)
+			log, err := os.ReadFile(h.cfg.EventLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := []byte(strings.ReplaceAll(string(log), "integration_sha=merge(runbase+head-1.a)", ""))
+			if err := os.WriteFile(h.cfg.EventLog, old, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var events0 int
+			_ = h.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&events0)
+			h.cfg.Resume = true
+			o := h.runOutcome()
+			if o.Status != status {
+				t.Fatalf("resume = %+v, want %s", o, status)
+			}
+			if got, _ := os.ReadFile(h.cfg.EventLog); string(got) != string(old) {
+				t.Error("events.jsonl changed")
+			}
+			var events1 int
+			_ = h.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&events1)
+			if events1 != events0 {
+				t.Errorf("%d events written", events1-events0)
+			}
+			if rr, _ := h.store.GetRun(context.Background(), testRun); rr.Status != status {
+				t.Errorf("runs.status = %s", rr.Status)
+			}
+		})
+	}
 }
 
 // A task that is ready but can never be dispatched halts the run

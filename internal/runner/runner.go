@@ -350,6 +350,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		if rr.Project != opt.Project {
 			return Outcome{}, fmt.Errorf("run %s belongs to project %s, not %s", run, rr.Project, opt.Project)
 		}
+		if reconcile.Ended(rr.Status) {
+			return reportEnded(ctx, opt, store, rr, notes)
+		}
 	}
 	runDir := filepath.Join(opt.StateDir, "runs", run)
 	for _, d := range runDirs(opt.StateDir, run) {
@@ -425,6 +428,26 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	if err := report.Write(out.ReportPath, rep); err != nil {
 		return out, err
 	}
+	fmt.Fprint(opt.Stdout, report.Text(rep, now))
+	return out, nil
+}
+
+// reportEnded is a resume of a run that already ended: it prints the
+// report rebuilt from nr.db and returns the recorded status. Nothing is
+// written: no DB row, log line, state.json or report.json.
+func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.RunRow, notes []string) (Outcome, error) {
+	runDir := filepath.Join(opt.StateDir, "runs", rr.ID)
+	out := Outcome{Run: rr.ID, Status: rr.Status, IntegrationBranch: rr.IntegrationBranch, IntegrationSHA: rr.IntegrationSHA}
+	if _, err := os.Stat(filepath.Join(runDir, "report.json")); err == nil {
+		out.ReportPath = filepath.Join(runDir, "report.json")
+	}
+	fmt.Fprintf(opt.Stderr, "nr run: run %s already ended %s; reporting it, nothing written\n", rr.ID, rr.Status)
+	now := store.Now()
+	rep, err := report.Build(ctx, store, rr.ID, now)
+	if err != nil {
+		return out, err
+	}
+	rep.Notes = append(rep.Notes, notes...)
 	fmt.Fprint(opt.Stdout, report.Text(rep, now))
 	return out, nil
 }

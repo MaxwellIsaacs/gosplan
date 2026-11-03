@@ -121,6 +121,10 @@ Where things live:
 
 ## Still open until D7
 
+- **Ended runs are not re-checked.** `nr run --run ID` on a `complete` or
+  `halted` run only reports what `nr.db` records and writes nothing; a
+  forged status or tip on an ended run is not detected by it (nothing is
+  integrated or decided either).
 - **Consistent forgery of DB and log together while `nr run` is down.** The
   resume checks compare the DB with `events.jsonl`; a worker (or a process it
   left behind) that edits both the same way, and keeps every `passed` task's

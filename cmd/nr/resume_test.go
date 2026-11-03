@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -263,5 +266,62 @@ func TestRunE2EResumeKillsStragglerVerify(t *testing.T) {
 	dirs, _ := filepath.Glob(filepath.Join(f.state, "runs", run, "verify", "1.a.1.*"))
 	if len(dirs) != 2 {
 		t.Errorf("verify dirs %v, want 1.a.1.1 (crashed) and 1.a.1.2 (resume)", dirs)
+	}
+}
+
+// Old-run resume (re-review finding 6): `nr run --run ID` on a run that
+// already completed, with a log in the old format (no integration_sha=).
+// Before: the resume rewrote it halted state_tampered. Now it reports the
+// recorded status (exit 0 for complete, 1 for halted) and writes nothing.
+func TestRunE2EResumeEndedRunWritesNothing(t *testing.T) {
+	f := newAdvFix(t, "1.a", "1.a")
+	if res := f.run("ADV_MODE=happy"); res.code != 0 {
+		t.Fatalf("first run exit %d\n%s", res.code, res.stderr)
+	}
+	run := f.runID()
+	dir := filepath.Join(f.state, "runs", run)
+	logPath := filepath.Join(dir, "events.jsonl")
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := regexp.MustCompile(`;? ?integration_sha=[0-9a-f]+`).ReplaceAllString(string(b), "")
+	if old == string(b) {
+		t.Fatal("log has no integration_sha= to strip")
+	}
+	if err := os.WriteFile(logPath, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap := func() string {
+		var out []string
+		for _, n := range []string{"events.jsonl", "state.json", "report.json"} {
+			st, err := os.Stat(filepath.Join(dir, n))
+			if err != nil {
+				out = append(out, n+": "+err.Error())
+				continue
+			}
+			c, _ := os.ReadFile(filepath.Join(dir, n))
+			out = append(out, fmt.Sprintf("%s %d %s %x", n, st.Size(), st.ModTime(), sha256.Sum256(c)))
+		}
+		out = append(out, f.sql("SELECT status || ' ' || coalesce(finished_at,'') || ' ' || coalesce(integration_sha,'') FROM runs"),
+			f.sql("SELECT count(*) FROM events"), f.sql("SELECT group_concat(id || '=' || status) FROM tasks"))
+		return strings.Join(out, "\n")
+	}
+	for _, c := range []struct {
+		status string
+		code   int
+	}{{"complete", 0}, {"halted", 1}} {
+		f.sql("UPDATE runs SET status = '" + c.status + "'")
+		before := snap()
+		res := f.runArgs([]string{"--run", run}, "ADV_MODE=happy")
+		if res.code != c.code || !strings.Contains(res.stderr, "already ended "+c.status) {
+			t.Fatalf("%s: resume exit %d, want %d\n%s", c.status, res.code, c.code, res.stderr)
+		}
+		if after := snap(); after != before {
+			t.Errorf("%s: resume wrote something:\nbefore:\n%s\nafter:\n%s", c.status, before, after)
+		}
+	}
+	if n := strings.Count(f.log(), "happy 1.a"); n != 1 {
+		t.Errorf("worker launched %d times", n)
 	}
 }

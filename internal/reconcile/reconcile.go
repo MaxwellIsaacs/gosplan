@@ -286,8 +286,9 @@ func taskKey(id string) string { return taskPrefix + id }
 // nil error.
 //
 // A new run's rows are loaded once at the start: this process imported
-// them and no worker has run yet. On resume (Config.Resume) the DB is
-// untrusted: the log is replayed against it, the integration tip is
+// them and no worker has run yet. Resuming a run that already ended
+// returns its recorded status and writes nothing. On resume (Config.Resume)
+// the DB is untrusted: the log is replayed against it, the integration tip is
 // cross-checked, and every passed task is verified again by SHA before
 // anything is dispatched.
 func (r *Reconciler) Run(ctx context.Context) (string, error) {
@@ -295,6 +296,18 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 	stop := context.AfterFunc(ctx, r.cancelChildren)
 	defer stop()
 
+	if r.cfg.Resume {
+		// A run that already ended (complete or halted) has nothing left
+		// to decide: report what nr.db records and write nothing. (An old
+		// binary's log, without integration_sha=, would otherwise fail the
+		// checks below and the run would be rewritten halted.)
+		if err := r.load(ctx); err != nil {
+			return "", err
+		}
+		if st := r.snapshot().run.Status; Ended(st) {
+			return st, nil
+		}
+	}
 	if err := r.flush(ctx); err != nil {
 		return "", err
 	}
@@ -369,6 +382,10 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		return r.abort(context.WithoutCancel(ctx))
 	}
 }
+
+// Ended reports whether a run status is final: complete or halted. An
+// aborted run is not: a resume continues it.
+func Ended(status string) bool { return status == core.RunComplete || status == core.RunHalted }
 
 // load reads the run and task rows into memory.
 func (r *Reconciler) load(ctx context.Context) error {

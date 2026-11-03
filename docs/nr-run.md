@@ -219,10 +219,16 @@ its descendants are abandoned.
   `nr verify` cancels and kills its gate commands (which run with a
   scrubbed environment and carry no nonce), then SIGKILL after 10s. Only one `nr run` drives a run at a time: it holds
   an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
-  `nr run --run ID` exits 2 with "run ID is in use by another nr run". Passed tasks are not re-run. Resuming a run
-  that already ended (`complete`, `halted`) only runs those checks and
-  rebuilds its report. An `aborted` run (SIGINT/SIGTERM) is resumed the same
-  way: it goes back to `running` and continues.
+  `nr run --run ID` exits 2 with "run ID is in use by another nr run".
+  Passed tasks are not re-run. Resuming a run that already ended
+  (`complete`, `halted`) reports it and changes nothing: it prints the
+  report rebuilt from `nr.db` and exits 0 for `complete`, 1 for `halted`,
+  without running the checks above and without writing any DB row, log
+  line, `state.json` or `report.json` (a run finished by an older `nr`,
+  whose log has no `integration_sha=`, is reported as it ended). Use
+  `nr replay --check` and `nr status` to inspect an ended run. An
+  `aborted` run (SIGINT/SIGTERM) is resumed like a crashed one: the checks
+  run, it goes back to `running` and continues.
 
 ## Verdicts
 
