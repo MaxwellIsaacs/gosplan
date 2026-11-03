@@ -150,10 +150,25 @@ func orphanGroupIsRuns(pgid int, run string) bool {
 	return false
 }
 
+// LeadsGroup reports whether pid is the leader of process group pgid:
+// pgid == pid (what Setpgid gives the worker) and /proc/<pid>/stat agrees,
+// or the process has already exited (nothing to contradict it).
+func LeadsGroup(pid, pgid int) bool {
+	if pid <= 1 || pgid != pid {
+		return false
+	}
+	pg, err := procPgrp(pid)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return pg == pgid
+}
+
 // KillVerified SIGKILLs the group of a lease's worker of run, and then every
 // process carrying the lease's nonce (children that outlived the leader,
 // including setsid ones that kept the environment). The group is killed
-// only if its leader is still ours (Owns), or, once the leader has exited,
+// only if the lease's pgid is its pid, and the leader is still ours (Owns)
+// and its /proc pgrp is that group, or, once the leader has exited,
 // if some live member of the group still carries the run (an attempt nonce
 // of the run, or NR_RUN=<run>): a child that dropped only the nonce dies
 // with its group. It never returns an error: EPERM or ESRCH mean the
@@ -161,10 +176,13 @@ func orphanGroupIsRuns(pgid int, run string) bool {
 // either way. It reports what it killed.
 func KillVerified(pid, pgid int, startTime uint64, nonce, run string) []int {
 	var killed []int
-	if pgid > 1 {
-		_, gone := procStat(pid)
-		own := Owns(pid, startTime, nonce)
-		if own || (gone != nil && errors.Is(gone, os.ErrNotExist) && orphanGroupIsRuns(pgid, run)) {
+	// Workers are started with Setpgid, so the lease's group is the
+	// leader's pid; a lease naming any other group is not killed by group.
+	if pgid > 1 && pgid == pid {
+		pg, err := procPgrp(pid)
+		own := err == nil && pg == pgid && Owns(pid, startTime, nonce)
+		gone := err != nil && errors.Is(err, os.ErrNotExist)
+		if own || (gone && orphanGroupIsRuns(pgid, run)) {
 			if err := syscall.Kill(-pgid, syscall.SIGKILL); err == nil {
 				killed = append(killed, -pgid)
 			}

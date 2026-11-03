@@ -750,11 +750,20 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	r.mu.Unlock()
 	r.bg.Add(1)
 	go r.supervise(ctx, t.ID, lt)
+	pid, pgid := h.PID(), h.PGID()
 	var started uint64
-	if h.PID() > 0 {
-		started, _ = driver.ProcStartTime(h.PID())
+	if pid > 0 {
+		started, _ = driver.ProcStartTime(pid)
+		if !driver.LeadsGroup(pid, pgid) {
+			// The launcher starts each worker as its own group leader
+			// (pgid == pid). Anything else is a group this process did not
+			// make: record none, so no restart ever kills it by group, and
+			// stop this worker (it takes the normal exit path).
+			pgid = 0
+			_ = h.Kill()
+		}
 	}
-	if err := r.cfg.Store.SetLeaseProcess(ctx, ref, h.PID(), h.PGID(), started); err != nil {
+	if err := r.cfg.Store.SetLeaseProcess(ctx, ref, pid, pgid, started); err != nil {
 		return Result{}, err
 	}
 	return Result{RequeueAfter: r.cfg.LeaseCheck}, nil

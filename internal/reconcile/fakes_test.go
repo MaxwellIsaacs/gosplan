@@ -47,6 +47,7 @@ type launchRec struct {
 type fakeLauncher struct {
 	script   func(task string, attempt int) step
 	onLaunch func(req core.LaunchRequest)
+	ids      func(task string, attempt int) (pid, pgid int) // optional: what PID/PGID report
 
 	mu       sync.Mutex
 	launches []launchRec
@@ -75,6 +76,9 @@ func (l *fakeLauncher) Launch(ctx context.Context, req core.LaunchRequest) (core
 	}
 	l.mu.Unlock()
 	h := &fakeHandle{l: l, task: req.Ref.Task, lines: make(chan []byte, 16), kill: make(chan struct{}), done: make(chan struct{})}
+	if l.ids != nil {
+		h.pid, h.pgid = l.ids(req.Ref.Task, req.Ref.Attempt)
+	}
 	go h.run(s, f, req.Dir)
 	return h, nil
 }
@@ -99,6 +103,8 @@ type fakeHandle struct {
 	killOnce sync.Once
 	done     chan struct{}
 	exit     core.Exit
+	pid      int
+	pgid     int
 }
 
 func (h *fakeHandle) run(s step, f *os.File, dir string) {
@@ -154,8 +160,8 @@ func (h *fakeHandle) run(s step, f *os.File, dir string) {
 	close(h.done)
 }
 
-func (h *fakeHandle) PID() int             { return 0 }
-func (h *fakeHandle) PGID() int            { return 0 }
+func (h *fakeHandle) PID() int             { return h.pid }
+func (h *fakeHandle) PGID() int            { return h.pgid }
 func (h *fakeHandle) Lines() <-chan []byte { return h.lines }
 func (h *fakeHandle) Wait() core.Exit      { <-h.done; return h.exit }
 func (h *fakeHandle) Kill() error {

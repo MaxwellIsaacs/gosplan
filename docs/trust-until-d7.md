@@ -81,7 +81,12 @@ Where things live:
   `/proc` start time and a per-attempt nonce (`NR_ATTEMPT_NONCE`, also in
   the worker's environment). A restarted orchestrator kills a recorded
   group only when one of them matches, so a reused pid or another user's
-  process is never killed and never wedges the run. If the leader has
+  process is never killed and never wedges the run. The lease's pgid is
+  what gets signalled, so it must be the leader's own: a group is killed
+  only when the lease's pgid equals its pid (the launcher starts every
+  worker with `Setpgid`, and a launch whose pgid is not its pid records no
+  group and is stopped) and, while the leader lives, its `/proc` pgrp is
+  that group (`TestKillVerifiedRequiresLeaderGroup`). If the leader has
   already exited, the group is still killed when a live member of it
   carries the run (an attempt nonce of the run, or `NR_RUN=<run>`), so a
   same-group child that dropped only `NR_ATTEMPT_NONCE` dies on resume

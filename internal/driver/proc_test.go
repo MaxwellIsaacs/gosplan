@@ -130,3 +130,48 @@ func TestKillVerifiedOrphanGroupUnmarkedLeftAlone(t *testing.T) {
 		t.Fatal("killed a group marked with another run")
 	}
 }
+
+// Re-review 5c: the lease's pgid is what gets signalled, so it must be the
+// leader's own group. A lease whose pid is ours (nonce) but whose pgid
+// names another group, or whose pid is not a group leader, gets no group
+// kill; the nonce holder itself is still killed.
+func TestKillVerifiedRequiresLeaderGroup(t *testing.T) {
+	start := func(setpgid bool, env ...string) *exec.Cmd {
+		c := exec.Command("sleep", "60")
+		c.Env = append(os.Environ(), env...)
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: setpgid}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = c.Wait() }()
+		t.Cleanup(func() { _ = c.Process.Kill() })
+		return c
+	}
+	other := start(true) // an unrelated group the forged lease points at
+	ours := start(true, EnvNonce+"=r1.n1")
+	killed := KillVerified(ours.Process.Pid, other.Process.Pid, 0, "r1.n1", "r1")
+	for _, k := range killed {
+		if k < 0 {
+			t.Errorf("group kill %d with pgid != pid", k)
+		}
+	}
+	if !waitDead(ours.Process.Pid) {
+		t.Error("nonce holder not killed")
+	}
+	if !alive(other.Process.Pid) {
+		t.Error("the other group was killed")
+	}
+
+	member := start(false, EnvNonce+"=r1.n2") // in this test's group, not a leader
+	if LeadsGroup(member.Process.Pid, member.Process.Pid) {
+		t.Fatal("LeadsGroup true for a non-leader")
+	}
+	for _, k := range KillVerified(member.Process.Pid, member.Process.Pid, 0, "r1.n2", "r1") {
+		if k < 0 {
+			t.Errorf("group kill %d of a pid that leads no group", k)
+		}
+	}
+	if !LeadsGroup(other.Process.Pid, other.Process.Pid) || LeadsGroup(other.Process.Pid, other.Process.Pid+1) {
+		t.Error("LeadsGroup wrong for a real leader")
+	}
+}

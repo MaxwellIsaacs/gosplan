@@ -205,8 +205,11 @@ its descendants are abandoned.
   Then it kills its orphaned workers and ends those attempts `lost`. A lease
   records the leader's pid, pgid and `/proc/<pid>/stat` start time, and the
   per-attempt nonce the worker got as `NR_ATTEMPT_NONCE` (written in the
-  dispatch transaction, before launch). A group is killed only if the
-  leader's start time matches or its environment carries the nonce; any
+  dispatch transaction, before launch). A group is killed only if its
+  pgid is the leader's pid and the leader's `/proc` pgrp, and the
+  leader's start time matches or its environment carries the nonce (or,
+  once the leader has exited, a live member of the group still carries
+  the run's nonce or `NR_RUN`); any
   other process holding the pid (reuse, another user's, EPERM) is left
   alone and the attempt still ends `lost`. Every live process carrying one
   of the run's nonces is killed too, which covers a crash between launch

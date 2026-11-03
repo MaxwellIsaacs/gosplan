@@ -14,6 +14,7 @@ import (
 
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/events"
+	"forgejo.local/max/nightrunner/internal/state"
 	"forgejo.local/max/nightrunner/internal/streamjson"
 )
 
@@ -447,5 +448,38 @@ func TestReconcileInfraAttemptsBlockTask(t *testing.T) {
 	}
 	if h.launched("1.a") != 0 || h.launched("1.b") != 1 {
 		t.Errorf("launches: 1.a %d, 1.b %d", h.launched("1.a"), h.launched("1.b"))
+	}
+}
+
+// Re-review 5c: a handle whose pgid is not its pid is not a group this
+// orchestrator made. Its lease records no group (so no restart kills it by
+// group) and the worker is stopped; the task retries normally.
+func TestReconcileRecordsOnlyLeaderGroup(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	pid := os.Getpid() // a live process; pgid deliberately not its pid
+	h.l.ids = func(task string, n int) (int, int) {
+		if n == 1 {
+			return pid, pid + 1
+		}
+		return 0, 0
+	}
+	h.l.script = func(string, int) step { return step{hang: true, heartbeat: 20 * time.Millisecond} }
+	// Record what SetLeaseProcess writes (the lease row is gone by the end).
+	h.exec(`CREATE TABLE lease_log (pid INTEGER, pgid INTEGER)`)
+	h.exec(`CREATE TRIGGER lease_log_t AFTER UPDATE OF pid ON leases BEGIN INSERT INTO lease_log VALUES (NEW.pid, NEW.pgid); END`)
+	h.cfg.MaxAttempts = 1
+	o := h.runOutcome()
+	var l state.LeaseRow
+	if err := h.store.DB().QueryRow(`SELECT pid, pgid FROM lease_log`).Scan(&l.PID, &l.PGID); err != nil || l.PID != pid {
+		t.Fatalf("lease_log: pid %d, %v", l.PID, err)
+	}
+	if l.PGID != 0 {
+		t.Errorf("lease pgid = %d, want 0 (not a group this process made)", l.PGID)
+	}
+	if h.l.killCount("1.a") == 0 {
+		t.Error("worker with a foreign pgid was not stopped")
+	}
+	if o.Status != core.RunHalted {
+		t.Errorf("outcome %+v", o)
 	}
 }
