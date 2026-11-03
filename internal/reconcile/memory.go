@@ -385,8 +385,8 @@ func (r *Reconciler) check(ctx context.Context) error {
 
 // noteDB tracks how long the DB has been busy, from the start of the first
 // operation that came back busy (it already waited busy_timeout). Only a
-// successful write clears the clock: in WAL mode reads still work while
-// another connection holds the write lock. Past LockTimeout the run halts
+// successful write (a step's, or busyExpired's probe) clears the clock: in
+// WAL mode reads still work while another connection holds the write lock. Past LockTimeout the run halts
 // state_locked. stateMu must be held.
 func (r *Reconciler) noteDB(ctx context.Context, start time.Time, err error, write bool) {
 	now := time.Now()
@@ -404,17 +404,23 @@ func (r *Reconciler) noteDB(ctx context.Context, start time.Time, err error, wri
 	}
 }
 
-// busyExpired is noteDB's timer checked from the run key's poll.
+// busyExpired is noteDB's timer checked from the run key's poll. While the
+// clock runs it probes the write lock for real (an empty BEGIN IMMEDIATE;
+// COMMIT, which waits at most the store's busy_timeout, 5s): success means
+// the lock is free and clears the clock, so one busy read followed by a
+// quiet spell is not a lock; only a probe that is busy again advances it.
 func (r *Reconciler) busyExpired(ctx context.Context) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	if !r.busySince.IsZero() && !r.halted() {
-		r.noteDB(ctx, time.Now(), errBusyProbe, false)
+	if r.busySince.IsZero() || r.halted() {
+		return
+	}
+	start := time.Now()
+	err := r.cfg.Store.Immediate(ctx, func(*sql.Tx) error { return nil })
+	if err == nil || state.IsBusy(err) {
+		r.noteDB(ctx, start, err, true)
 	}
 }
-
-// errBusyProbe stands for "still busy" when re-checking the timer.
-var errBusyProbe = errors.New("SQLITE_BUSY (probe)")
 
 func (r *Reconciler) halted() bool { return r.haltReason != "" }
 

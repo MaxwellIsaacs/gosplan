@@ -529,3 +529,52 @@ func TestReconcileRecordsOnlyLeaderGroup(t *testing.T) {
 		t.Errorf("outcome %+v", o)
 	}
 }
+
+// Re-review 7: one busy result (say a read) starts the lock clock; if the
+// next poll's probe finds the write lock free, the clock clears and a
+// quiet spell longer than LockTimeout does not halt. A lock that is still
+// held when the probe runs halts state_locked as before.
+func TestReconcileBusyClockProbes(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.LockTimeout = 200 * time.Millisecond
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := r.load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	busy := errors.New("database is locked (5) (SQLITE_BUSY)")
+	r.stateMu.Lock()
+	r.noteDB(ctx, time.Now(), busy, false)
+	r.stateMu.Unlock()
+	time.Sleep(300 * time.Millisecond) // past LockTimeout with no write
+	r.busyExpired(ctx)
+	if r.isHalted() {
+		t.Fatalf("halted on a stale clock: %s", r.Outcome().Reason)
+	}
+	if !r.busySince.IsZero() {
+		t.Error("probe succeeded but the clock still runs")
+	}
+
+	// Now really hold the write lock: the probe is busy and the run halts.
+	s, err := openSecond(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tx, err := s.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	r.stateMu.Lock()
+	r.noteDB(ctx, time.Now(), busy, false)
+	r.stateMu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	r.busyExpired(ctx)
+	if o := r.Outcome(); !strings.HasPrefix(o.Reason, ReasonLocked+": ") {
+		t.Fatalf("lock held: reason %q, want state_locked", o.Reason)
+	}
+}
