@@ -1,0 +1,298 @@
+# `nr run`: operator guide
+
+`nr run` is the Go orchestrator. It imports a nightrunner spec directory,
+schedules its tasks by dependency, runs one `claude` worker per task as a
+supervised subprocess, verifies each finished task with `nr verify` (the M1
+verifier), optionally signs each verdict, records an advisory mutation result
+and the rate-limit windows it observed, merges the passed work into an
+integration branch and writes a run report.
+
+**Status: tested only with the fake claude.** `nr run` has been exercised
+end to end only with fake `claude` workers: the conformance suite's
+`conformance/fakeclaude` (also used by `cmd/nr/run_test.go`) and the
+adversarial shell fakes in `cmd/nr/tamper_test.go`. It has never run real
+work. The **bash orchestrator remains the launcher** for real runs. Until
+D7, workers share this user's uid: read
+[trust-until-d7.md](trust-until-d7.md) for what that leaves open.
+
+## What it does
+
+1. Resolves `--base` (default `HEAD`) in the project to a full SHA, once.
+2. Loads and validates the spec (`prompts/sequence.txt`, `prompts/<id>.md`,
+   optional `prompts/<id>.task.toml`). An invalid spec is refused before
+   anything is written.
+3. Opens `<state>/nr.db` (SQLite, WAL) and imports the run, or resumes
+   `--run ID` after checking that the spec content hash is unchanged
+   ("spec changed since import" otherwise, exit 2).
+4. If `--usage-probe` is on and the newest window observation is stale, runs
+   the $0 `claude -p /usage` probe (failures are warnings).
+5. Runs the reconciler: dispatches ready tasks up to `--max-parallel`,
+   launches workers, kills stalled ones, verifies finished ones, retries with
+   backoff, abandons descendants of failed/blocked tasks. Decisions read the
+   orchestrator's in-memory copy of the run; every DB transaction first
+   checks that `nr.db` still says what this process wrote
+   ([trust-until-d7.md](trust-until-d7.md)).
+6. When every task is terminal, merges the passed tasks' verified head SHAs
+   in (tier, id) order into `nr/<run>/integration` from the run base, then
+   finishes the run. A conflict blocks the task and halts the run.
+7. Runs the `nr replay --check` logic in-process (DB, log and integration
+   tip must agree with memory), waits for in-flight mutation runs, flushes
+   `events.jsonl`, writes `state.json` and `report.json`, prints the report
+   text.
+
+Exit codes: **0** run `complete`: every task passed **and** was merged into
+the integration branch. **1** run `halted`: some task failed, blocked or was
+abandoned, a passed task could not be integrated, or the orchestrator halted
+the run for one of the reasons below. **2** usage/setup error or run
+`aborted` (SIGINT/SIGTERM).
+
+### Halt reasons
+
+When the orchestrator itself stops a run, the run ends `halted` (exit 1)
+and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
+`run_finished` event's reason.
+
+| reason | meaning |
+|---|---|
+| `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
+| `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
+| `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The clock starts at the first busy result; every 2s poll then probes the write lock (an empty `BEGIN IMMEDIATE`), and a free lock clears it, so only a lock that stays held halts. The run row may still say `running`. |
+| `state_write_failed` | one step's write kept failing for a reason other than a busy lock: 10 failures in a row, or 60s since the first (`reconcile.Config.MaxWriteFailures`, `WriteFailTimeout`; no flag). The detail is `<step>: <error>`, where step is the work-queue key (`task/<id>`, `run`) or `journal` (writing `events.jsonl` / `state.json`). Examples: the attempt row the exit must close was edited, or the run dir turned read-only. |
+| `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
+| `integration_failed` | git failed while writing the integration branch. |
+| `infrastructure` | 10 infrastructure failures in a row (worker never started or lost) with no launch in between. No task is failed for them. |
+| `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
+
+`nr run` never writes `main`, `master` or the project's checked-out branch.
+Task branches are `nr/<run>/<task>`; the integration branch is
+`nr/<run>/integration`.
+
+A run's `run_finished` reason ends with `integration_sha=<tip>` when the
+integration branch was written; resume cross-checks it against `nr.db`.
+
+## Flags
+
+```
+nr run --spec DIR --project DIR [flags]
+  --state-dir DIR        default $XDG_STATE_HOME/nightrunner/<project>-<sha256(path)[:12]>
+  --base REF             base of a new run (default HEAD), resolved once
+  --run ID               resume this run
+  --max-parallel N       tasks running or verifying at once (3)
+  --max-attempts N       attempts per task (3)
+  --stall-timeout D      kill a worker silent on stdout this long (5m)
+  --retry-base D         backoff base: delay = min(base*2^(n-1), 5m) (10s)
+  --claude BIN           worker binary (claude)
+  --model M              model for attempt 1 (sonnet)
+  --retry-model M        model for later attempts (opus)
+  --max-turns N          claude --max-turns (200)
+  --nr-bin PATH          nr binary for `nr verify` (default: this binary)
+  --verify-timeout D     stop one `nr verify` after this long (2h)
+  --attest-key PATH      sign verdicts with this ed25519 key (default: unsigned)
+  --require-attest       fail before any task runs if no key is usable
+  --mutation advisory|off  run gremlins after each pass (advisory)
+  --gremlins BIN         gremlins binary (gremlins)
+  --usage-probe=true|false  allow the /usage probe (true; on/off accepted)
+  --dry-run              validate the spec, print tasks and ready order; touch nothing
+```
+
+`--dry-run` prints every task with its tier, deps and deps source, then the
+waves in which tasks become ready if every task passes. It opens no
+database and creates no worktree.
+
+## State directory
+
+```
+<state>/nr.db                                    SQLite state (one writer process)
+<state>/worktrees/<run>/<task>/                  git worktrees (branch nr/<run>/<task>)
+<state>/runs/<run>/lock                          flock held by the nr run driving the run
+<state>/runs/<run>/events.jsonl                  M1 event log (orchestrator outbox + nr verify --log)
+<state>/runs/<run>/state.json                    flat {task: status}, for nr replay --check
+<state>/runs/<run>/report.json                   run report, nightrunner.run-report/v1
+<state>/runs/<run>/attempts/<task>.<n>.stream.jsonl   raw stream-json from the worker
+<state>/runs/<run>/attempts/<task>.<n>.stderr
+<state>/runs/<run>/attempts/<task>.<n>.argv.json      the worker argv (no environment)
+<state>/runs/<run>/verify/<task>.<n>.<seq>/verdict.json | verdict.stderr | verdict.exit
+<state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify)
+<state>/runs/<run>/attest/<task>.<n>.dsse.json
+<state>/runs/<run>/mutation/<task>.<n>.json
+```
+
+Every `nr verify` invocation gets its own `<seq>` (the lowest free one,
+claimed with an atomic mkdir), so a verify left running by a crashed
+`nr run` can never write the files a live one reads.
+
+Run one `nr run` per state dir at a time. A second writer fails with
+"database is locked" (SQLITE_BUSY) and writes nothing.
+
+## Dependencies
+
+- **Sidecar `deps`.** `deps = ["1.a", ...]` in `prompts/<id>.task.toml`
+  replaces the tier-derived edges for that task (`deps_source = sidecar`).
+  `deps = []` means "no deps": the task is ready at once.
+- **Tier-derived fallback.** A task without a `deps` key depends on every
+  task of the previous tier (`deps_source = tiers`); tier 1 has no deps. Old
+  specs import unchanged.
+- **Validation.** A dep must exist, must not be the task itself, and must sit
+  in a lower tier. So every spec still runs under the tier-ordered bash
+  orchestrator, and cycles are impossible.
+- **Bash compatibility.** The bash parser ignores `deps` and reads only
+  one-line arrays of double-quoted strings for `scope`. Keep sidecars in that
+  form.
+- **No tier barrier.** A failed, blocked or abandoned task blocks only its
+  descendants (they end `abandoned`). Independent tasks keep running.
+
+## Workers
+
+Argv: `<claude> -p <prompt> --output-format stream-json --verbose
+--permission-mode bypassPermissions --session-id <uuid> --model <model>
+--max-turns <n>`, in the task worktree, in its own process group. Each
+attempt gets a fresh session id. Attempt 1 runs on `--model`, later attempts on
+`--retry-model`.
+
+Environment: the orchestrator's environment minus every variable whose name
+starts with `NR_ATTEST` or `NIGHTRUNNER_`, plus `NR_RUN`, `NR_TASK`,
+`NR_ATTEMPT`, plus `NR_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
+uses to recognise its own orphaned workers after a restart). The attest key path is never in the argv, prompt or environment.
+
+**Retries start fresh.** Before every launch, the runner resets the task
+worktree and branch to the recomputed task base (`git reset --hard <base>`,
+`git clean -fdx`). The new attempt sees the previous failure only as a summary
+in its prompt.
+
+**NR_BLOCKED.** If the worker's final result text has a line
+`NR_BLOCKED: <reason>`, the task goes to `blocked` without verification, and
+its descendants are abandoned.
+
+## Retry, backoff and stall rules
+
+- A worker silent on stdout for `--stall-timeout` is SIGKILLed with its whole
+  process group; the attempt ends `stalled`. An attempt ends when its
+  leader exits: the rest of the group is killed and stdout is read for at
+  most 2s more, so a `setsid` child that keeps stdout open cannot hold the
+  attempt (it can keep running, though: docs/trust-until-d7.md).
+- **SIGINT/SIGTERM** abort the run: workers are killed, `nr run` waits at
+  most 2s (stdout) + 10s (workers, verifies) and then records the run
+  `aborted` and exits 2; with a responsive `nr.db` that is within about 15s.
+  A second signal ends `nr run` at once.
+- A non-zero exit, a stall or a `fail` verdict takes the retry path: back to
+  `pending` with `not_before = now + min(retry-base*2^(n-1), 5m)` while
+  attempts remain, else `failed`.
+- **Infrastructure failures do not use up attempts.** An attempt whose
+  worker never started (`start_failed`: worktree, prompt, launch, or
+  `events.jsonl` not writable) or was lost with a crashed orchestrator
+  (`lost`) is given back: `attempts_used` is not consumed and the task is
+  retried after the backoff. These count toward a run-level counter
+  instead; 10 in a row with no worker launched in between halt the run
+  `infrastructure`. A worker that never started cannot have failed. They
+  are bounded per task too, across restarts: once a task has
+  `--max-attempts` attempts that ended `lost` or `start_failed` (counted
+  from the `attempts` table), its next dispatch blocks it with reason
+  `infrastructure: N lost/start_failed attempts` instead of launching it
+  again.
+- `--verify-timeout` (2h) bounds one `nr verify`. On timeout (or SIGINT)
+  `nr verify` gets SIGTERM, which cancels it and makes it kill its gate
+  commands' process groups; after 10s its own group is SIGKILLed. A timeout
+  is a could-not-verify result.
+- `nr verify` exit 2 (could not verify) retries the verify once after 30s;
+  two in a row block the task ("could not verify"). Could-not-verify is never
+  a pass.
+- **Resume.** `nr run --run ID` after a crash treats `nr.db` as untrusted:
+  the task rows' static columns (tier, prompt path, deps source, deps,
+  scope, allow_new_protected) and the task set must match the spec as it
+  is on disk, the run base and spec hash must match the log's
+  `run_started` event, the log must replay to it, the integration tip must match, and every
+  passed task is verified again by SHA (no cache) before anything runs.
+  Then it kills its orphaned workers and ends those attempts `lost`. A lease
+  records the leader's pid, pgid and `/proc/<pid>/stat` start time, and the
+  per-attempt nonce the worker got as `NR_ATTEMPT_NONCE` (written in the
+  dispatch transaction, before launch). A group is killed only if its
+  pgid is the leader's pid and the leader's `/proc` pgrp, and the
+  leader's start time matches or its environment carries the nonce (or,
+  once the leader has exited, a live member of the group still carries
+  the run's nonce or `NR_RUN`); any
+  other process holding the pid (reuse, another user's, EPERM) is left
+  alone and the attempt still ends `lost`. Every live process carrying one
+  of the run's nonces is killed too, which covers a crash between launch
+  and recording the pid. `nr verify` runs with
+  `NR_ATTEMPT_NONCE=<run>.verify.<task>.<n>`, so the same sweep stops a
+  crashed run's verifies before the resume starts verifying: SIGTERM, so
+  `nr verify` cancels and kills its gate commands (which run with a
+  scrubbed environment and carry no nonce), then SIGKILL after 10s. Only one `nr run` drives a run at a time: it holds
+  an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
+  `nr run --run ID` exits 2 with "run ID is in use by another nr run".
+  Passed tasks are not re-run. Resuming a run that already ended
+  (`complete`, `halted`) reports it and changes nothing: it prints the
+  report rebuilt from `nr.db` and exits 0 for `complete`, 1 for `halted`,
+  without running the checks above and without writing any DB row, log
+  line, `state.json` or `report.json` (a run finished by an older `nr`,
+  whose log has no `integration_sha=`, is reported as it ended). Use
+  `nr replay --check` and `nr status` to inspect an ended run. An
+  `aborted` run (SIGINT/SIGTERM) is resumed like a crashed one: the checks
+  run, it goes back to `running` and continues.
+
+## Verdicts
+
+The verdict comes only from `nr verify --base <recomputed task base> --head
+<head SHA resolved at worker exit>`, run as a subprocess, never with
+`--cache`. A pass counts only if its JSON names that same base and head.
+Nothing in the worktree (`DONE.md`, `VERDICT`, ...) counts.
+
+## Signing: what a signature does and does not mean
+
+Without `--attest-key`, verdicts are **unsigned** and the report notes
+"signing off until D7". With `--attest-key PATH` every verdict that has JSON
+(pass and fail) is signed: an in-toto v1 statement with an SLSA VSA
+predicate in a DSSE envelope, ed25519, at `attest/<task>.<n>.dsse.json`. A
+missing key file means unsigned plus a warning, unless `--require-attest`
+is set, which then fails before any task runs.
+
+A valid signature means only: **the holder of this key made this statement
+about this tree.** It does not show that the tests ran, or ran honestly.
+
+**Workers run unsandboxed as the same OS user** (no sandbox until D7). The key
+is kept out of the repo, the worktree and the worker's argv, prompt and
+environment, but a worker can still read the key file and the whole state
+dir (`nr.db`, verdicts, envelopes). A signature can therefore look
+authoritative without being unforgeable.
+
+Check an envelope offline:
+
+```
+nr verify-attestation --envelope <state>/runs/<run>/attest/<task>.<n>.dsse.json \
+  --pubkey <key>.pub [--tree <tree_sha from the verdict>] [--json]
+```
+
+## Mutation (advisory)
+
+With `--mutation advisory` (default), after each **pass** the runner starts
+`gremlins unleash --diff <base> ...` on a detached worktree of the head SHA, in
+the background. The result is an **advisory signal about test strength on
+changed lines**. It is stored on the attempt and shown with `advisory: true`.
+It never changes a task's status, never blocks a dependent and never enters
+the signed verdict. A missing gremlins binary is status `unavailable`. The run
+waits for in-flight mutation runs before it writes the report.
+
+Where it runs: each mutation run makes a temp dir `$TMPDIR/mutation-*` (Go's
+`os.TempDir()`, usually `/tmp`), holding the detached worktree of the head
+(`tree/`, registered in the project repo with `git worktree add --detach`)
+and its `gremlins.yaml`. The dir and the worktree registration are removed
+when the run ends. The report is `<state>/runs/<run>/mutation/<task>.<n>.json`.
+
+## Windows and cost
+
+Window rows come from the workers' `rate_limit_event` / `api_retry` stream
+lines and the `/usage` probe text. `unifiedWindows`, `rateLimitType` and the
+`/usage` text layout are **undocumented**: rows from them carry
+`documented: false`. They are observed and stored only; nothing in `nr run`
+decides anything from them. `cost_usd_estimate` is the client-side list-price
+estimate claude reports, not billing or plan usage.
+
+## Inspecting a run
+
+```
+nr status --state-dir <state> [--run ID] [--json]     # tasks, attempts, verdicts, mutation, windows
+cat <state>/runs/<run>/report.json
+nr replay --log <state>/runs/<run>/events.jsonl --state <state>/runs/<run>/state.json --check
+nr verify-attestation --envelope ... --pubkey ... --tree ...
+git -C <project> log nr/<run>/integration
+```
