@@ -3,7 +3,7 @@ package budget
 // Model routing (spec §14). Routing is opt-in only: a candidate's prefer list
 // is tried only when budget.routing.enabled is true; otherwise the candidate
 // has exactly one model. There is no automatic downgrade without `prefer`,
-// and this package never produces a client-side fallback-model flag.
+// and this package never asks claude for a fallback model of its own.
 
 // Models is the list of models Admit tries for c, in order (spec §14). With
 // routing on and more than one model in c.Models, it is c.Models with
