@@ -38,6 +38,7 @@ var commands = map[string]func(args []string) int{
 	"keygen":             cmdKeygen,            // cmd_attest.go
 	"attest":             cmdAttest,            // cmd_attest.go
 	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go
+	"budget":             cmdBudget,            // cmd_budget.go
 }
 
 func main() {
@@ -68,9 +69,12 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   nr verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
-  nr replay --log FILE --state FILE --check
+  nr replay --log FILE --state FILE --check [--budget-log FILE]
   nr run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
   nr status [--project DIR | --state-dir DIR] [--run ID] [--json]
+  nr budget [--project DIR | --state-dir DIR] [--json]
+  nr budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]
+  nr budget calibrate [--since DUR] [--project DIR | --state-dir DIR] [--json]
   nr keygen [--out FILE]
   nr attest --verdict FILE --key FILE --out FILE --run ID --attempt N
   nr verify-attestation --envelope FILE --pubkey FILE [--tree SHA] [--json]
@@ -218,6 +222,7 @@ func cmdReplay(args []string) int {
 	logPath := fs.String("log", "", "events.jsonl path")
 	statePath := fs.String("state", "", "state.json path")
 	check := fs.Bool("check", false, "exit 1 if replayed statuses differ from state.json")
+	budgetLog := fs.String("budget-log", "", "budget.jsonl to replay after the M1 check (default: budget.jsonl next to --log, when it exists)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
 	}
@@ -239,7 +244,7 @@ func cmdReplay(args []string) int {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(replayed)
-		return exitPass
+		return replayBudget(*logPath, *budgetLog, *check) // cmd_replay_budget.go
 	}
 	if *statePath == "" {
 		fmt.Fprintln(os.Stderr, "nr replay: --state is required with --check")
@@ -260,5 +265,5 @@ func cmdReplay(args []string) int {
 		return exitFail
 	}
 	fmt.Println("ok: replayed statuses match state")
-	return exitPass
+	return replayBudget(*logPath, *budgetLog, *check) // cmd_replay_budget.go
 }
