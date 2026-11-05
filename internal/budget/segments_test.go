@@ -8,8 +8,7 @@ import (
 
 var t0 = time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 
-func fp(f float64) *float64 { return &f }
-func ip(i int64) *int64     { return &i }
+// fp and ip are shared with admit_test.go (same package).
 
 // row builds an observation at t0+min minutes.
 func row(id int64, min float64, u float64, resets *int64) Obs {
