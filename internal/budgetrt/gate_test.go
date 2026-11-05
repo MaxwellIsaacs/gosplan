@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -321,6 +322,78 @@ func TestBudgetGateEnforcedRefusalParks(t *testing.T) {
 	if err != nil || task.NotBefore == nil || !task.NotBefore.Equal(res.NotBefore) {
 		t.Fatalf("not_before: want the reconciler's %s, got %v", res.NotBefore, task.NotBefore)
 	}
+}
+
+// TestBudgetGateParkLeavesTasksUntouched: an enforced refusal writes the
+// park row only. Inside the dispatch tx, before the caller sets not_before,
+// every tasks row is exactly what it was before Admit, for the first logged
+// refusal and for a suppressed repeat. (Through the real reconciler a gate
+// write of the same not_before is masked: the reconciler writes that value
+// in the same tx, so its memory check cannot see it. This test does.)
+func TestBudgetGateParkLeavesTasksUntouched(t *testing.T) {
+	f := fullFix(t, budget.ModeEnforce)
+	for i := 0; i < 2; i++ {
+		f.imm(func(tx *sql.Tx) error {
+			before := dumpTasks(t, tx)
+			n, err := state.NextAttempt(tx, f.run, "1.a")
+			if err != nil {
+				return err
+			}
+			res, err := f.g.Admit(tx, reconcile.AdmitRequest{Run: f.run, Task: "1.a", Attempt: n, Model: f.model, Now: f.clk.Now()})
+			if err != nil {
+				return err
+			}
+			if res.Admit {
+				t.Fatalf("round %d: want a refusal", i)
+			}
+			if n := countTx(t, tx, `SELECT count(*) FROM budget_parks`); n != 1 {
+				t.Fatalf("round %d: want the park row, got %d", i, n)
+			}
+			if after := dumpTasks(t, tx); after != before {
+				t.Fatalf("round %d: Admit wrote tasks:\nbefore %s\nafter  %s", i, before, after)
+			}
+			nb := res.NotBefore
+			p := &nb
+			return state.UpdateTask(tx, f.run, "1.a", state.TaskUpdate{NotBefore: &p})
+		})
+		f.clk.Advance(time.Second)
+	}
+}
+
+// dumpTasks renders every column of every tasks row, in key order.
+func dumpTasks(t *testing.T, tx *sql.Tx) string {
+	t.Helper()
+	rows, err := tx.Query(`SELECT * FROM tasks ORDER BY run_id, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range cols {
+			if v, ok := vals[i].([]byte); ok {
+				vals[i] = string(v)
+			}
+			b.WriteString(c + "=" + strings.TrimSpace(fmt.Sprint(vals[i])) + " ")
+		}
+		b.WriteString("\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 // TestBudgetGateRolledBackDecisionLeavesNothing: a dispatch tx that rolls
