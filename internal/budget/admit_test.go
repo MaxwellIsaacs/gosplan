@@ -154,9 +154,11 @@ func TestBudgetAdmitRules(t *testing.T) {
 			rule: RuleCap, reason: []string{"spent 4.50", "belt 1.01", "= 5.51", "> cap_usd_estimate 5.00"}, target: recheck,
 		},
 		{
-			name:  "cap window",
-			build: one(func(s *Snapshot, r *RunState) { r.CapWindow, r.Attributable = map[string]float64{"five_hour": 0.2}, map[string]float64{"five_hour": 0.18} }, tView("five_hour", 0.5)),
-			rule:  RuleCap, reason: []string{"pool five_hour", "attributable 0.1800", "reserve 0.0500 (unit)", "= 0.2300", "> cap_window 0.2000"}, target: recheck,
+			name: "cap window",
+			build: one(func(s *Snapshot, r *RunState) {
+				r.CapWindow, r.Attributable = map[string]float64{"five_hour": 0.2}, map[string]float64{"five_hour": 0.18}
+			}, tView("five_hour", 0.5)),
+			rule: RuleCap, reason: []string{"pool five_hour", "attributable 0.1800", "reserve 0.0500 (unit)", "= 0.2300", "> cap_window 0.2000"}, target: recheck,
 		},
 		{
 			name: "cap window on a pool that does not apply is ignored",
@@ -261,9 +263,9 @@ func TestBudgetAdmitRules(t *testing.T) {
 			target: func(s Snapshot) time.Time { return tNow.Add(90 * time.Second) },
 		},
 		{
-			name:  "class hold: normal fits headroom but not the critical hold",
-			build: one(nil, tView("five_hour", 0.054)),
-			rule:  RuleClassHold,
+			name:   "class hold: normal fits headroom but not the critical hold",
+			build:  one(nil, tView("five_hour", 0.054)),
+			rule:   RuleClassHold,
 			reason: []string{"pool five_hour", "headroom 0.0540", "fits reserve 0.0500 (unit)", "hold 0.0054", `classes above "normal"`, "leaves 0.0486"},
 			target: recheck,
 		},
