@@ -1,4 +1,6 @@
-# OPERATION_DYNAMO project config.
+# OPERATION_VITTLES project config (structure copied from OPERATION_DYNAMO;
+# rebased 2026-11-04 onto master ef27864). It replaces master's
+# nightrunner.toml (DYNAMO's) for the duration of the operation.
 #
 # Project root = the Go repo root: ~/devdev/nightrunner-go (go.mod lives there).
 # No `cd` prefix in any command: the verifier runs them from the root of the
@@ -7,9 +9,15 @@
 # Copy this to the project root AND COMMIT IT ON master before the run
 # (nr verify reads nightrunner.toml from the base commit; uncommitted = every
 # shadow verify is "error"):
-#   cp ~/specs/OPERATION_DYNAMO/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
+#   cp ~/specs/OPERATION_VITTLES/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
 #   git -C ~/devdev/nightrunner-go add nightrunner.toml
-#   git -C ~/devdev/nightrunner-go commit -m "nightrunner.toml for OPERATION_DYNAMO"
+#   git -C ~/devdev/nightrunner-go commit -m "nightrunner.toml for OPERATION_VITTLES"
+#
+# GUARD SHA: the three `custom` guards diff against 30130560 (master when
+# this set was rebased). That is a placeholder: before launch, replace it
+# everywhere in this file with the commit that installs the OPERATION_VITTLES
+# conformance set (README checklist step 3), or guard 1 fails every task on
+# the conformance/ files that install changed.
 #
 # Quoting rule (both parsers must read the same string): every command is a
 # double-quoted TOML string with NO double quotes and NO backslashes inside.
@@ -20,23 +28,32 @@
 # fails the bash verifier, which retries up to retry.max_attempts.
 
 [verify]
-# The full suite including conformance (DYNAMO merged at a5d0e0a). Under nr verify (fresh HOME) nix re-fetches
-# the nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
-test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
+# The brief's command. Under nr verify (fresh HOME) nix re-fetches the
+# nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
+# master's own toml runs ./... (all green there); this one excludes
+# ./conformance because the 24 OPERATION_VITTLES rows are red by design until
+# 4.a. Tasks check conformance with run.sh + the GREEN FAILED count instead.
+test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 $(go list ./... | grep -v /conformance)'"
 # Strict gofmt plus the static CGO_ENABLED=0 build of every command.
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
-# Two guards for the bash verifier, which enforces no scope, protected or
+# Three guards for the bash verifier, which enforces no scope, protected or
 # locked paths itself (the pack-runner fix for project_config_get_list is
 # required: without it the last entry here is silently skipped).
-# 1: fail if the worktree (committed or not) differs from a5d0e0a9 (master after
-#    the DYNAMO merge) in the verifier, git layer, event log, golden fixtures or
-#    the conformance suite. --no-replace-objects stops a `git replace` bypass.
-# 2: fail if any M1 test or testdata file is modified/deleted/type-changed, or
-#    cmd/nr gains a TestMain.
+# 1: fail if the worktree (committed or not) differs from the guard SHA in the
+#    verifier, git layer, event log, golden fixtures, conformance suite,
+#    internal/core, the v1 schema, cmd/nr/eventlog.go, or the files the DYNAMO
+#    fix made trust-critical (reconcile memory.go/resume.go, verifyexec, attest).
+#    --no-replace-objects stops a `git replace` bypass.
+# 2: fail if any existing test or testdata file is modified/deleted/
+#    type-changed, or cmd/nr gains a TestMain.
+# 3: fail if the bodies of cmdVerify or printHuman in cmd/nr/main.go differ
+#    from the guard SHA (1.a must edit main.go for the table entry and the
+#    replay hook, so the file cannot be locked whole). Uses mktemp, no quotes.
 # Under nr verify the export has no .git, so both are no-ops there and nr's own
-# locked_paths/protected_paths gates (below) do the job. If master legitimately
-# changes these paths before a run, replace the SHA with the new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet a5d0e0a94b5ea1f60bf16394611dbf1e02ba7cb0 -- internal/verify internal/gitx internal/events cmd/nr/eventlog.go testdata/golden conformance && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events cmd/nr/eventlog.go testdata/golden conformance | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT a5d0e0a94b5ea1f60bf16394611dbf1e02ba7cb0 -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi"]
+# locked_paths/protected_paths gates (below) do the job. If master
+# legitimately changes these paths before the run, replace the SHA with the
+# new master.
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 30130560427c18cfe3fe1a1e85587177f01ade45 -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 30130560427c18cfe3fe1a1e85587177f01ade45 -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show 30130560427c18cfe3fe1a1e85587177f01ade45:cmd/nr/main.go | sed -n '/^func cmdVerify(/,/^}/p;/^func printHuman(/,/^}/p' > $t/a && sed -n '/^func cmdVerify(/,/^}/p;/^func printHuman(/,/^}/p' cmd/nr/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
 
 [verify.timeouts]
 test_seconds = 1800
@@ -47,13 +64,16 @@ custom_seconds = 60
 # Added to nr's default locks (nightrunner.toml, .gitattributes, .mcp.json,
 # .claude/**, CLAUDE.md). No task may change these; changes there are a
 # human-reviewed job.
-paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/nr/eventlog.go", "testdata/golden/**", "conformance/**", "go.work"]
+paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/nr/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**"]
+# docs/trust-until-d7.md is NOT locked: 4.a must add the budget items to its
+# "Still open" section (spec.md section 22); README's manual review checks the
+# diff is additions only.
 
 [retry]
 max_attempts = 2
 
 [tests]
-location_hint = "Go tests next to the code: internal/<pkg>/*_test.go, cmd/nr/*_test.go, conformance/*_test.go"
+location_hint = "Go tests next to the code: internal/<pkg>/*_test.go (most budget coverage is in internal/budget), cmd/nr/*_test.go; black-box suite conformance/*_test.go (locked, never edited by a task)"
 audit_globs = ["**/*_test.go"]
 
 [handoff]
