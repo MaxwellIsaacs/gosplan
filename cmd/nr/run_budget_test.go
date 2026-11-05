@@ -458,31 +458,40 @@ func TestBudgetE2ERetryStormCooldown(t *testing.T) {
 	runScenario(t, f.scn, "1.b", map[string][]map[string]any{"1": fail, "2": fail, "*": runCommitSteps("1.b", "ok\n")})
 	cfg := bgCfg(t, "", "[budget.breaker.retry_storm]\nretries = 2\nwindow = \"1m\"\ncooldown = \"4s\"\n")
 	f.mustExit(f.brun("--budget-config", cfg, "--max-attempts", "4"), 0)
+	evs := bgEvents(t, f)
 	var openAt time.Time
-	for _, ev := range bgEvents(t, f) {
+	for _, ev := range evs {
 		if ev.Type != budgetlog.TypeBreaker || !openAt.IsZero() {
 			continue
 		}
 		var b budgetrt.BreakerEvent
 		_ = json.Unmarshal(ev.Data, &b)
 		if b.Breaker.Kind == "RETRY_STORM" && b.Action == "open" {
-			openAt = ev.TS
+			openAt = b.Breaker.OpenedAt.UTC()
 		}
 	}
 	if openAt.IsZero() {
 		t.Fatal("two retries within 1m never opened RETRY_STORM")
 	}
-	later := 0
-	for _, s := range bgSpans(t, f) {
-		if s.start > openAt.UnixMilli() {
+	// The rule is on admissions: no attempt of the run is admitted while the
+	// breaker is open (a worker admitted just before it opened may still be
+	// spawning, so process start times are not the measure).
+	later, refused := 0, false
+	for _, d := range bgDecisions(t, evs, "") {
+		if !d.Now.After(openAt) {
+			continue
+		}
+		if d.Decision.Admit {
 			later++
-			if s.start < openAt.UnixMilli()+4000-500 {
-				t.Fatalf("%s.%s started %d ms after RETRY_STORM opened (cooldown 4s)", s.task, s.attempt, s.start-openAt.UnixMilli())
+			if d.Now.Before(openAt.Add(4 * time.Second)) {
+				t.Fatalf("%s attempt %d admitted %s after RETRY_STORM opened (cooldown 4s)", d.For.Task, d.For.Attempt, d.Now.Sub(openAt))
 			}
+		} else if d.Decision.Breaker == "RETRY_STORM" {
+			refused = true
 		}
 	}
-	if later == 0 {
-		t.Fatal("no attempt after the storm")
+	if later == 0 || !refused {
+		t.Fatalf("want refusals under RETRY_STORM and admits after the cooldown, got %d later admits, refused=%v", later, refused)
 	}
 }
 
