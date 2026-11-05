@@ -18,8 +18,19 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
-// schemaVersion is the user_version schema.sql sets.
-const schemaVersion = 1
+// schemaV2SQL adds the budget tables (OPERATION_VITTLES spec.md §5). Tables
+// only: no column of schema.sql changes.
+//
+//go:embed schema_v2.sql
+var schemaV2SQL string
+
+// schemaVersion is the user_version schema_v2.sql sets: the newest this nr
+// writes and reads. schema.sql alone is version 1.
+const schemaVersion = 2
+
+// schemaVersionV1 is the DYNAMO schema (schema.sql), migrated on Open and
+// still readable by OpenReadOnly.
+const schemaVersionV1 = 1
 
 // errReadOnly is returned by write calls on a store from OpenReadOnly.
 var errReadOnly = errors.New("state: store is read-only")
@@ -27,6 +38,8 @@ var errReadOnly = errors.New("state: store is read-only")
 // Store is the SQLite state of one state directory.
 type Store struct {
 	Now func() time.Time // defaults to time.Now; tests replace it
+
+	version int // user_version after Open (always 2) or as found by OpenReadOnly (1 or 2)
 
 	writer   *sql.DB // MaxOpenConns 1; the read-only pool for OpenReadOnly
 	path     string
@@ -59,7 +72,9 @@ func checkPath(path string) error {
 
 // Open opens or creates the DB at path with the DSN from spec.md §5
 // (WAL, busy_timeout 5000, foreign_keys, synchronous NORMAL, _txlock=immediate),
-// applies schema.sql when user_version is 0, and refuses user_version > 1.
+// applies schema.sql then schema_v2.sql when user_version is 0, migrates a
+// version-1 file to 2 (migrateLeases, then schema_v2.sql), and refuses
+// user_version > 2.
 func Open(path string) (*Store, error) {
 	if err := checkPath(path); err != nil {
 		return nil, err
@@ -78,7 +93,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("state: open %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{Now: time.Now, writer: db, path: path}
+	s := &Store{Now: time.Now, writer: db, path: path, version: schemaVersion}
 	if err := s.init(context.Background()); err != nil {
 		db.Close()
 		return nil, err
@@ -93,8 +108,9 @@ func Open(path string) (*Store, error) {
 }
 
 // init checks the journal mode and applies the schema. The user_version
-// check and the schema run in one IMMEDIATE transaction, so two processes
-// opening a new file at once cannot both apply it.
+// check and the schema (or the v1 -> v2 migration: master's migrateLeases,
+// then schema_v2.sql, rows untouched) run in one IMMEDIATE transaction, so
+// two processes opening a file at once cannot both apply it.
 func (s *Store) init(ctx context.Context) error {
 	var mode string
 	if err := s.writer.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
@@ -110,7 +126,17 @@ func (s *Store) init(ctx context.Context) error {
 		}
 		switch {
 		case v == schemaVersion:
+			// Idempotent: adds the lease identity columns only if a file
+			// lacks them, as master does on every open.
 			return migrateLeases(ctx, tx)
+		case v == schemaVersionV1:
+			if err := migrateLeases(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, schemaV2SQL); err != nil {
+				return fmt.Errorf("state: migrate schema 1 -> 2: %w", err)
+			}
+			return nil
 		case v > schemaVersion:
 			return fmt.Errorf("state: %s has schema version %d, this nr supports up to %d", s.path, v, schemaVersion)
 		case v != 0:
@@ -118,6 +144,9 @@ func (s *Store) init(ctx context.Context) error {
 		}
 		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 			return fmt.Errorf("state: apply schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, schemaV2SQL); err != nil {
+			return fmt.Errorf("state: apply schema v2: %w", err)
 		}
 		return nil
 	})
@@ -152,7 +181,8 @@ func migrateLeases(ctx context.Context, tx *sql.Tx) error {
 }
 
 // OpenReadOnly opens path with mode=ro for readers such as `nr status`.
-// Write calls on it return an error.
+// Write calls on it return an error. It accepts user_version 1 (a DYNAMO
+// file not yet migrated: no budget tables) and 2; SchemaVersion says which.
 func OpenReadOnly(path string) (*Store, error) {
 	if err := checkPath(path); err != nil {
 		return nil, err
@@ -169,12 +199,16 @@ func OpenReadOnly(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("state: open %s: %w", path, err)
 	}
-	if v != schemaVersion {
+	if v != schemaVersion && v != schemaVersionV1 {
 		db.Close()
-		return nil, fmt.Errorf("state: %s has schema version %d, want %d", path, v, schemaVersion)
+		return nil, fmt.Errorf("state: %s has schema version %d, want %d or %d", path, v, schemaVersionV1, schemaVersion)
 	}
-	return &Store{Now: time.Now, writer: db, path: path, readOnly: true}, nil
+	return &Store{Now: time.Now, writer: db, path: path, readOnly: true, version: v}, nil
 }
+
+// SchemaVersion is the database's user_version: 2 for a store from Open,
+// 1 or 2 for one from OpenReadOnly. Version 1 has no budget tables.
+func (s *Store) SchemaVersion() int { return s.version }
 
 // IsBusy reports whether err is SQLITE_BUSY or SQLITE_LOCKED: another
 // connection holds a lock this one waited busy_timeout for.
