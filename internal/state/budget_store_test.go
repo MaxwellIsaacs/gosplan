@@ -552,7 +552,10 @@ func TestBudgetStoreNeverWritesTasks(t *testing.T) {
 	tx := bsTx(t, s)
 	for _, err := range []error{
 		Park(tx, "A", "a2", budget.Decision{Rule: budget.RuleHeadroom, NotBefore: &nb}, 1, bsNow),
-		func() error { _, _, _, err := SettleReservation(tx, ref.AttemptID, &events.Usage{Input: 3}, bsNow); return err }(),
+		func() error {
+			_, _, _, err := SettleReservation(tx, ref.AttemptID, &events.Usage{Input: 3}, bsNow)
+			return err
+		}(),
 		func() error { _, err := SettleOrphans(tx, bsNow, time.Minute); return err }(),
 		func() error { _, err := RearmParks(tx); return err }(),
 		HeartbeatBudgetRun(tx, "A", bsNow),
