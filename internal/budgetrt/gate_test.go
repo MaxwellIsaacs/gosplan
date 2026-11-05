@@ -583,7 +583,9 @@ func TestBudgetGateCrossChecks(t *testing.T) {
 		}},
 		{"budget_runs mode", func(f *budgetFix) { f.exec(`UPDATE budget_runs SET mode = 'observe'`) }},
 		{"budget_runs halt", func(f *budgetFix) { f.exec(`UPDATE budget_runs SET halt = 'drain', halt_reason = 'x'`) }},
-		{"reservation pools", func(f *budgetFix) { f.exec(`UPDATE budget_reservations SET pools_json = '[{"pool":"x","reserve":0,"basis":"unit"}]'`) }},
+		{"reservation pools", func(f *budgetFix) {
+			f.exec(`UPDATE budget_reservations SET pools_json = '[{"pool":"x","reserve":0,"basis":"unit"}]'`)
+		}},
 		{"reservation deleted", func(f *budgetFix) { f.exec(`DELETE FROM budget_reservations`) }},
 		{"reservation settled", func(f *budgetFix) {
 			f.exec(`UPDATE budget_reservations SET state = 'settled', actual_basis = 'usage', settled_at = ?`, f.clk.Now().Format(time.RFC3339Nano))
