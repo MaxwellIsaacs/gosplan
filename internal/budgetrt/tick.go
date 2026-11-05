@@ -43,7 +43,7 @@ func (g *Gate) Tick(ctx context.Context, now time.Time) (budget.Halt, error) {
 			}
 			return err
 		}
-		if err := g.checkOwn(tx, false); err != nil {
+		if err := g.checkOwn(tx, true); err != nil {
 			return err
 		}
 		s, err := g.snapshot(tx, "", 0, g.o.Model, now)
