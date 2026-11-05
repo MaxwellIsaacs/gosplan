@@ -13,7 +13,7 @@
 #   git -C ~/devdev/nightrunner-go add nightrunner.toml
 #   git -C ~/devdev/nightrunner-go commit -m "nightrunner.toml for OPERATION_VITTLES"
 #
-# GUARD SHA: the three `custom` guards diff against 30130560 (master when
+# GUARD SHA: the three `custom` guards diff against aca874e2 (master when
 # this set was rebased). That is a placeholder: before launch, replace it
 # everywhere in this file with the commit that installs the OPERATION_VITTLES
 # conformance set (README checklist step 3), or guard 1 fails every task on
@@ -53,7 +53,7 @@ lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | 
 # locked_paths/protected_paths gates (below) do the job. If master
 # legitimately changes these paths before the run, replace the SHA with the
 # new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 30130560427c18cfe3fe1a1e85587177f01ade45 -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 30130560427c18cfe3fe1a1e85587177f01ade45 -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show 30130560427c18cfe3fe1a1e85587177f01ade45:cmd/nr/main.go | sed -n '/^func cmdVerify(/,/^}/p;/^func printHuman(/,/^}/p' > $t/a && sed -n '/^func cmdVerify(/,/^}/p;/^func printHuman(/,/^}/p' cmd/nr/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet aca874e2c57275ae14a76a7b2ee134ff2ee99888 -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT aca874e2c57275ae14a76a7b2ee134ff2ee99888 -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show aca874e2c57275ae14a76a7b2ee134ff2ee99888:cmd/nr/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/nr/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
 
 [verify.timeouts]
 test_seconds = 1800
