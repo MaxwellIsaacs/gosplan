@@ -28,6 +28,8 @@ import (
 
 	"k8s.io/client-go/util/workqueue"
 
+	"forgejo.local/max/nightrunner/internal/budget"
+	"forgejo.local/max/nightrunner/internal/budgetlog"
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/driver"
 	"forgejo.local/max/nightrunner/internal/events"
@@ -78,6 +80,15 @@ type Config struct {
 	EventLog    string                                                                 // default <RunDir>/events.jsonl, flushed after each applied step
 	Now         func() time.Time                                                       // default time.Now
 	Budget      Budget                                                                 // optional budget gate (OPERATION_VITTLES §18); nil keeps master's behaviour
+	// MaxVerifyErrors consecutive could-not-verify verdicts across the run
+	// halt it verifier_error (spec §12.3), with or without a gate. Policy,
+	// not a measurement; default 3.
+	MaxVerifyErrors int
+	// StallQuietMax caps the extra silence one api_retry line buys (spec
+	// §12.5), with or without a gate. Policy, not a measurement; default 15m.
+	StallQuietMax time.Duration
+
+	bst *budgetRunState // run-wide budget/verifier state; New allocates it
 }
 
 // BaseComputer recomputes a task base from the run base and the dependency
@@ -125,15 +136,35 @@ const (
 	AbortWait = 10 * time.Second
 )
 
+// Halt reasons added by OPERATION_VITTLES (master's are in memory.go).
+const (
+	ReasonVerifierError = "verifier_error" // MaxVerifyErrors consecutive could-not-verify verdicts (spec §12.3)
+	ReasonDeadline      = "deadline"       // budget stop halt at --deadline (spec §13.3)
+	ReasonCap           = "cap"            // budget drain halt at a per-run cap (spec §13.2)
+)
+
 type liveTask struct {
 	ref        core.AttemptRef
 	h          core.Handle
 	streamPath string
 	lastLine   time.Time
+	quietUntil time.Time // stall backstop deadline: last line + StallTimeout + its capped quiet allowance
 	exited     bool
 	exit       core.Exit
 	stallKill  bool      // killed by Reconcile's own heartbeat check
 	killedAt   time.Time // when stallKill was set
+	budgetStop bool      // killed by a budget stop halt: refunded, back to pending (spec §13.4)
+}
+
+// budgetRunState is the run-wide state of the always-on verifier_error rule
+// and of a budget halt. verifyErrs is read and written under stateMu (in the
+// verdict apply); halt and stopped under mu.
+type budgetRunState struct {
+	verifyErrs int // consecutive verdicts recorded "error", across the run
+
+	mu      sync.Mutex
+	halt    budget.Halt // the first budget halt Tick returned (Kind "" = none)
+	stopped bool        // the stop kill has been sent
 }
 
 type verifyTask struct {
@@ -241,6 +272,13 @@ func New(cfg Config) (*Reconciler, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.MaxVerifyErrors <= 0 {
+		cfg.MaxVerifyErrors = 3 // policy
+	}
+	if cfg.StallQuietMax <= 0 {
+		cfg.StallQuietMax = driver.DefaultStallQuietMax // policy
+	}
+	cfg.bst = &budgetRunState{}
 	if err := os.MkdirAll(filepath.Join(cfg.RunDir, "attempts"), 0o700); err != nil {
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}
@@ -377,6 +415,10 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 		if !r.isHalted() {
 			if reason := r.selfCheck(context.WithoutCancel(ctx)); reason != "" {
 				r.halt(ctx, reason)
+			} else if r.cfg.Budget != nil {
+				if reason := r.cfg.Budget.SelfCheck(context.WithoutCancel(ctx)); reason != "" {
+					r.halt(ctx, reason)
+				}
 			}
 		}
 		return r.Outcome().Status, nil
@@ -457,6 +499,11 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 			if err := state.FinishAttempt(tx, now, ref, end); err != nil {
 				return err
 			}
+			if r.cfg.Budget != nil {
+				if err := r.cfg.Budget.Settle(tx, ref, end); err != nil {
+					return err
+				}
+			}
 		}
 		if r.mem.run.Status != core.RunRunning {
 			status = r.mem.run.Status
@@ -464,6 +511,10 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 		}
 		return state.FinishRun(tx, now, r.cfg.Run, core.RunAborted, "context cancelled")
 	})
+	if errors.Is(err, ErrBudgetTampered) {
+		r.haltLocked(ctx, ReasonTampered+": budget: "+err.Error()) // stateMu is held
+		return core.RunHalted, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -644,6 +695,12 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 			ReasonInconsistent, t.ID, base, t.BaseSHA))
 		return Result{}, errHalted
 	}
+	r.cfg.bst.mu.Lock()
+	budgetHalted := r.cfg.bst.halt.Kind != ""
+	r.cfg.bst.mu.Unlock()
+	if budgetHalted {
+		return Result{RequeueAfter: pollInterval}, nil // spec §13.4: no new attempt while a budget halt is set
+	}
 	sessionID, err := newUUID()
 	if err != nil {
 		return Result{}, err
@@ -655,6 +712,8 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	var ref core.AttemptRef
 	var model, streamPath string
 	infraBlocked := false
+	var adm AdmitResult
+	refused := false
 	err = r.apply(ctx, func(x *txn) error {
 		m := x.m.tasks[t.ID]
 		if m.Status != core.StatusPending || !depsPassed(x.m, *m) || (m.NotBefore != nil && m.NotBefore.After(x.now)) {
@@ -684,6 +743,26 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 			return err
 		}
 		model = r.cfg.Model(m.AttemptsUsed + 1)
+		if r.cfg.Budget != nil {
+			adm, err = r.cfg.Budget.Admit(x.tx, AdmitRequest{Run: r.cfg.Run, Task: t.ID, Attempt: n, Model: model, Now: x.now})
+			if err != nil {
+				return err
+			}
+			if !adm.Admit {
+				// Refused: the gate wrote its park row and events; the task
+				// stays pending and not_before goes through txn (spec §10.2).
+				if !adm.NotBefore.After(x.now) {
+					adm.NotBefore = x.now.Add(time.Second)
+				}
+				refused = true
+				nb := adm.NotBefore
+				p := &nb
+				return x.update(t.ID, state.TaskUpdate{NotBefore: &p})
+			}
+			if adm.Model != "" {
+				model = adm.Model
+			}
+		}
 		streamPath = filepath.Join(r.cfg.RunDir, "attempts", fmt.Sprintf("%s.%d.stream.jsonl", t.ID, n))
 		if err := x.transition(t.ID, core.StatusPending, core.StatusRunning, fmt.Sprintf("attempt %d", n)); err != nil {
 			return err
@@ -695,13 +774,28 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		if err != nil {
 			return err
 		}
+		if r.cfg.Budget != nil {
+			if err := r.cfg.Budget.Reserve(x.tx, ref, adm); err != nil {
+				return err
+			}
+		}
 		m.AttemptsUsed++
 		x.m.attempt[t.ID] = ref
 		delete(x.m.verdicts, t.ID)
 		return x.update(t.ID, state.TaskUpdate{BaseSHA: &base})
 	})
+	if errors.Is(err, ErrBudgetTampered) {
+		r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+		return Result{}, errHalted
+	}
 	if err != nil {
 		return Result{}, err
+	}
+	if refused {
+		if err := r.afterStep(ctx); err != nil {
+			return Result{}, err
+		}
+		return Result{RequeueAfter: adm.NotBefore.Sub(r.cfg.Now())}, nil
 	}
 	if infraBlocked {
 		r.addPending(snap, t.ID)
@@ -749,6 +843,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		return r.startFailed(ctx, snap, t, ref, err, false)
 	}
 	req := r.cfg.BuildLaunch(t, ref, prompt, sessionID, model, wt)
+	req.Argv = append(req.Argv, adm.ExtraArgv...) // budget belts (spec §13.1)
 	req.Env = withNonce(req.Env, nonce)
 	req.Ref = ref
 	req.StreamPath = streamPath
@@ -765,10 +860,21 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	r.stateMu.Lock()
 	r.infra = 0
 	r.stateMu.Unlock()
-	lt := &liveTask{ref: ref, h: h, streamPath: streamPath, lastLine: r.cfg.Now()}
+	launched := r.cfg.Now()
+	lt := &liveTask{ref: ref, h: h, streamPath: streamPath, lastLine: launched, quietUntil: launched.Add(r.cfg.StallTimeout)}
 	r.mu.Lock()
 	r.live[t.ID] = lt
 	r.mu.Unlock()
+	r.cfg.bst.mu.Lock()
+	if r.cfg.bst.stopped {
+		// A budget stop swept the live table while this launch was in
+		// flight: stop this worker the same way.
+		r.mu.Lock()
+		lt.budgetStop = true
+		r.mu.Unlock()
+		_ = h.Kill()
+	}
+	r.cfg.bst.mu.Unlock()
 	r.bg.Add(1)
 	go r.supervise(ctx, t.ID, lt)
 	pid, pgid := h.PID(), h.PGID()
@@ -794,13 +900,23 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 // exit in the live table and Adds the task key. It changes no state.
 func (r *Reconciler) supervise(ctx context.Context, id string, lt *liveTask) {
 	defer r.bg.Done()
+	// The api_retry quiet allowance is always on (spec §12.5): the gate's
+	// when one is set, else retry_delay_ms capped at StallQuietMax.
+	quiet := func(line []byte) time.Duration { return driver.APIRetryQuiet(line, r.cfg.StallQuietMax) }
+	if r.cfg.Budget != nil {
+		quiet = r.cfg.Budget.Quiet
+	}
 	sup := driver.Supervisor{
 		Store:        r.cfg.Store,
 		StallTimeout: r.cfg.StallTimeout,
 		Now:          r.cfg.Now,
+		Quiet:        quiet,
+		QuietMax:     r.cfg.StallQuietMax,
 		OnLine: func(line []byte) {
+			allow := min(max(quiet(line), 0), r.cfg.StallQuietMax)
 			r.mu.Lock()
 			lt.lastLine = r.cfg.Now()
+			lt.quietUntil = lt.lastLine.Add(r.cfg.StallTimeout + allow)
 			r.mu.Unlock()
 			if r.cfg.OnLine != nil {
 				r.cfg.OnLine(lt.ref, line)
@@ -820,8 +936,14 @@ func (r *Reconciler) supervise(ctx context.Context, id string, lt *liveTask) {
 // consumed) and counts as an infrastructure failure instead.
 func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.TaskRow, ref core.AttemptRef, cause error, block bool) (Result, error) {
 	err := r.apply(ctx, func(x *txn) error {
-		if err := state.FinishAttempt(x.tx, x.now, ref, state.AttemptEnd{Outcome: "start_failed"}); err != nil {
+		end := state.AttemptEnd{Outcome: "start_failed"}
+		if err := state.FinishAttempt(x.tx, x.now, ref, end); err != nil {
 			return err
+		}
+		if r.cfg.Budget != nil {
+			if err := r.cfg.Budget.Settle(x.tx, ref, end); err != nil {
+				return err
+			}
 		}
 		if err := x.refund(t.ID); err != nil {
 			return err
@@ -835,6 +957,10 @@ func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.Ta
 		}
 		return r.retryPath(x, t.ID, core.StatusRunning, fmt.Sprintf("attempt %d failed to start: %v", ref.Attempt, cause))
 	})
+	if errors.Is(err, ErrBudgetTampered) {
+		r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+		return Result{}, errHalted
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -867,6 +993,19 @@ func (r *Reconciler) noteInfra(ctx context.Context, task, what string) bool {
 func (r *Reconciler) retryPath(x *txn, id, from, failure string) error {
 	failure = truncate(failure)
 	zero := 0
+	if r.cfg.Budget != nil {
+		block, err := r.cfg.Budget.Retry(x.tx, *x.m.tasks[id])
+		if err != nil {
+			return err
+		}
+		if block != "" { // SAME_FAILURE (spec §12.2): a human moment, not another retry
+			block = truncate(block)
+			if err := x.transition(id, from, core.StatusBlocked, block); err != nil {
+				return err
+			}
+			return x.update(id, state.TaskUpdate{BlockedReason: &block, LastFailure: &failure, VerifyErrors: &zero})
+		}
+	}
 	used := x.m.tasks[id].AttemptsUsed
 	if used < r.cfg.MaxAttempts {
 		if err := x.transition(id, from, core.StatusPending, "retry: "+firstLine(failure)); err != nil {
@@ -888,9 +1027,12 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, snap *memState, t sta
 	lt := r.live[t.ID]
 	var exited, stallKill bool
 	var exit core.Exit
-	var lastLine time.Time
+	var quietUntil time.Time
 	if lt != nil {
-		exited, exit, stallKill, lastLine = lt.exited, lt.exit, lt.stallKill, lt.lastLine
+		exited, exit, stallKill, quietUntil = lt.exited, lt.exit, lt.stallKill, lt.quietUntil
+		if quietUntil.IsZero() {
+			quietUntil = lt.lastLine.Add(r.cfg.StallTimeout)
+		}
 	}
 	r.mu.Unlock()
 	switch {
@@ -902,7 +1044,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, snap *memState, t sta
 		// Killed for silence, and still no exit: record it stalled rather
 		// than wait on a handle that may never return.
 		return r.handleExit(ctx, snap, t, lt, core.Exit{Code: -1, Stalled: true}, true)
-	case r.cfg.Now().Sub(lastLine) > r.cfg.StallTimeout:
+	case r.cfg.Now().After(quietUntil):
 		// Backstop for the Supervisor's own stall timer; the exit path
 		// records the outcome as stalled and Adds the key. Look again
 		// shortly (spec §7: requeue at once) in case it never does.
@@ -950,10 +1092,34 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		end.ResultSubtype, end.IsError, end.NumTurns = res.Subtype, res.IsError, res.NumTurns
 		end.DurationMS, end.CostUSDEstimate, end.Usage = res.DurationMS, res.CostUSDEstimate, res.Usage
 	}
+	r.mu.Lock()
+	budgetStop := lt.budgetStop
+	r.mu.Unlock()
+	stopReason := ""
+	if budgetStop {
+		end.Outcome = "killed"
+		r.cfg.bst.mu.Lock()
+		stopReason = r.cfg.bst.halt.Reason
+		r.cfg.bst.mu.Unlock()
+	}
 	toVerify := false
 	err := r.apply(ctx, func(x *txn) error {
 		if err := state.FinishAttempt(x.tx, x.now, lt.ref, end); err != nil {
 			return err
+		}
+		if r.cfg.Budget != nil {
+			if err := r.cfg.Budget.Settle(x.tx, lt.ref, end); err != nil {
+				return err
+			}
+		}
+		if budgetStop {
+			// Budget stop (spec §13.4): refund the attempt and park the task.
+			// Never retryPath: no attempt consumed, no backoff, not failed;
+			// not_before and last_failure stay as they are.
+			if err := x.refund(t.ID); err != nil {
+				return err
+			}
+			return x.transition(t.ID, core.StatusRunning, core.StatusPending, "budget stop: "+stopReason)
 		}
 		if headErr == nil {
 			if err := x.update(t.ID, state.TaskUpdate{HeadSHA: &head}); err != nil {
@@ -981,6 +1147,10 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 			return r.retryPath(x, t.ID, core.StatusRunning, describeExit(lt.ref.Attempt, outcome, code, res, found, headErr, r.cfg.StallTimeout))
 		}
 	})
+	if errors.Is(err, ErrBudgetTampered) {
+		r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+		return Result{}, errHalted
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -1126,8 +1296,14 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 			return r.retryPath(x, t.ID, core.StatusRunning,
 				fmt.Sprintf("attempt %d ended without a recorded exit", t.AttemptsUsed))
 		}
-		if err := state.FinishAttempt(x.tx, x.now, ref, state.AttemptEnd{Outcome: "lost"}); err != nil {
+		end := state.AttemptEnd{Outcome: "lost"}
+		if err := state.FinishAttempt(x.tx, x.now, ref, end); err != nil {
 			return err
+		}
+		if r.cfg.Budget != nil {
+			if err := r.cfg.Budget.Settle(x.tx, ref, end); err != nil {
+				return err
+			}
 		}
 		if err := x.refund(t.ID); err != nil {
 			return err
@@ -1139,6 +1315,10 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 		return r.retryPath(x, t.ID, core.StatusRunning,
 			fmt.Sprintf("attempt %d lost: lease owner %s has no live worker in this orchestrator", ref.Attempt, owner))
 	})
+	if errors.Is(err, ErrBudgetTampered) {
+		r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+		return Result{}, errHalted
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -1260,6 +1440,7 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 		detail = fmt.Sprintf("verifier exit %d, result %q", out.Exit, out.Result)
 	}
 	retryVerify := false
+	verrs, prevVerrs := 0, 0
 	err := r.apply(ctx, func(x *txn) error {
 		rec := state.VerdictRecord{VerdictJSON: out.VerdictJSON, FailedGates: out.FailedGates, HeadSHA: vt.req.Head}
 		switch kind {
@@ -1274,6 +1455,18 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			return err
 		}
 		x.m.verdicts[t.ID] = verdictMem{attempt: vt.ref.Attempt, result: rec.Result, base: vt.req.Base, head: vt.req.Head, tree: out.TreeSHA}
+		// Run-wide consecutive could-not-verify count (spec §12.3; stateMu
+		// is held by apply): +1 on error, reset by a pass or a fail.
+		prevVerrs = r.cfg.bst.verifyErrs
+		if rec.Result == "error" {
+			verrs = prevVerrs + 1
+		}
+		r.cfg.bst.verifyErrs = verrs
+		if r.cfg.Budget != nil {
+			if err := r.cfg.Budget.Verdict(x.tx, vt.ref, rec.Result, verrs, verrs >= r.cfg.MaxVerifyErrors); err != nil {
+				return err
+			}
+		}
 		switch kind {
 		case verdictPass:
 			zero := 0
@@ -1301,6 +1494,18 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			return x.update(t.ID, state.TaskUpdate{BlockedReason: &reason})
 		}
 	})
+	if err != nil {
+		// Rolled back: the count did not happen.
+		r.stateMu.Lock()
+		if r.cfg.bst.verifyErrs == verrs {
+			r.cfg.bst.verifyErrs = prevVerrs
+		}
+		r.stateMu.Unlock()
+	}
+	if errors.Is(err, ErrBudgetTampered) {
+		r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+		return Result{}, errHalted
+	}
 	if errors.Is(err, core.ErrConflict) {
 		r.mu.Lock()
 		delete(r.verifies, t.ID)
@@ -1318,6 +1523,11 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 	r.mu.Unlock()
 	if r.cfg.OnVerdict != nil {
 		r.cfg.OnVerdict(ctx, vt.ref, vt.req, out)
+	}
+	if verrs >= r.cfg.MaxVerifyErrors {
+		// Nothing is trustworthy when the verifier cannot run (spec §12.3).
+		r.halt(ctx, fmt.Sprintf("%s: %d consecutive could-not-verify results; last: %s", ReasonVerifierError, verrs, firstLine(detail)))
+		return Result{}, errHalted
 	}
 	if retryVerify {
 		return Result{RequeueAfter: r.cfg.VerifyRetryDelay}, r.afterStep(ctx)
@@ -1342,6 +1552,76 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		}
 		return Result{RequeueAfter: pollInterval}, nil
 	}
+	if r.cfg.Budget != nil {
+		// Budget run key (spec §18 site 5): Tick outside any tx, then one
+		// apply re-arming this run's parked tasks through txn.
+		h, err := r.cfg.Budget.Tick(ctx, r.cfg.Now())
+		if errors.Is(err, ErrBudgetTampered) {
+			r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+			return Result{}, nil
+		}
+		var stop []*liveTask
+		if err == nil && h.Kind != "" {
+			r.cfg.bst.mu.Lock()
+			if r.cfg.bst.halt.Kind == "" {
+				r.cfg.bst.halt = h // the first halt wins
+			}
+			if r.cfg.bst.halt.Kind == "stop" && !r.cfg.bst.stopped {
+				r.cfg.bst.stopped = true
+				r.mu.Lock()
+				for _, lt := range r.live {
+					if !lt.exited {
+						lt.budgetStop = true
+						stop = append(stop, lt)
+					}
+				}
+				r.mu.Unlock()
+			}
+			r.cfg.bst.mu.Unlock()
+		}
+		for _, lt := range stop {
+			_ = lt.h.Kill() // handleExit refunds and parks it
+		}
+		var rearmed []string
+		err = r.apply(ctx, func(x *txn) error {
+			rearmed = nil
+			nbs, err := r.cfg.Budget.Rearm(x.tx, x.now)
+			if err != nil {
+				return err
+			}
+			ids := make([]string, 0, len(nbs))
+			for id := range nbs {
+				ids = append(ids, id)
+			}
+			slices.Sort(ids)
+			for _, id := range ids {
+				if m := x.m.tasks[id]; m == nil || m.Status != core.StatusPending {
+					continue
+				}
+				nb := nbs[id]
+				p := &nb
+				if err := x.update(id, state.TaskUpdate{NotBefore: &p}); err != nil {
+					return err
+				}
+				rearmed = append(rearmed, id)
+			}
+			return nil
+		})
+		switch {
+		case errors.Is(err, ErrBudgetTampered):
+			r.halt(ctx, ReasonTampered+": budget: "+err.Error())
+			return Result{}, nil
+		case errors.Is(err, errHalted):
+			return Result{}, nil
+		case err == nil:
+			for _, id := range rearmed {
+				r.queue.Add(taskKey(id))
+			}
+		}
+	}
+	r.cfg.bst.mu.Lock()
+	bhalt := r.cfg.bst.halt
+	r.cfg.bst.mu.Unlock()
 	snap := r.snapshot()
 	if reason := r.liveness(snap); reason != "" {
 		r.halt(ctx, reason)
@@ -1354,6 +1634,8 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		case t.Status == core.StatusRunning, t.Status == core.StatusVerifying:
 			return Result{RequeueAfter: pollInterval}, nil
 		case t.Status != core.StatusPending:
+		case bhalt.Kind != "":
+			// A budget halt is set: a pending task is not ready (spec §13.4).
 		case t.NotBefore != nil && t.NotBefore.After(now):
 			return Result{RequeueAfter: pollInterval}, nil
 		case depsPassed(snap, t):
@@ -1395,6 +1677,22 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	if len(notPassed) > 0 {
 		final, reason = core.RunHalted, "not passed: "+strings.Join(notPassed, ", ")
 	}
+	var parked []string
+	if bhalt.Kind != "" {
+		// Budget halt: pending tasks that are not abandoned stay pending
+		// (parked) so a later `nr run --run ID` can resume them.
+		for _, t := range tasks {
+			if t.Status == core.StatusPending && !seen[t.ID] {
+				parked = append(parked, t.ID)
+			}
+		}
+		slices.Sort(parked)
+		ids := "none"
+		if len(parked) > 0 {
+			ids = strings.Join(parked, ", ")
+		}
+		final, reason = core.RunHalted, bhalt.Reason+": parked "+ids
+	}
 
 	tip, conflict, err := r.integrate(ctx, snap)
 	if errors.Is(err, errHalted) {
@@ -1417,7 +1715,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 			return core.ErrConflict
 		}
 		for _, t := range x.m.rows() {
-			if t.Status == core.StatusPending && depsPassed(x.m, t) && (t.NotBefore == nil || !t.NotBefore.After(x.now)) {
+			if t.Status == core.StatusPending && bhalt.Kind == "" && depsPassed(x.m, t) && (t.NotBefore == nil || !t.NotBefore.After(x.now)) {
 				return core.ErrConflict
 			}
 		}
@@ -1427,6 +1725,12 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 			}
 			reason := a.reason
 			if err := x.update(a.id, state.TaskUpdate{BlockedReason: &reason}); err != nil {
+				return err
+			}
+		}
+		if bhalt.Kind != "" {
+			if _, err := state.AppendBudgetEvent(x.tx, x.now, r.cfg.Run, "", budgetlog.TypeHalt,
+				budget.Halt{Kind: bhalt.Kind, Reason: bhalt.Reason, Parked: append([]string{}, parked...)}); err != nil {
 				return err
 			}
 		}
@@ -1476,6 +1780,9 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 func (r *Reconciler) liveness(snap *memState) string {
 	now := time.Now()
 	active := countActive(snap)
+	r.cfg.bst.mu.Lock()
+	budgetHalted := r.cfg.bst.halt.Kind != "" // a pending task is not ready (spec §13.4)
+	r.cfg.bst.mu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var stuck []string
@@ -1495,7 +1802,7 @@ func (r *Reconciler) liveness(snap *memState) string {
 				why = "verdict could not be recorded"
 			}
 		case core.StatusPending:
-			if (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel {
+			if !budgetHalted && (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel {
 				why = "ready but not dispatched"
 			}
 		}
