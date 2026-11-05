@@ -17,8 +17,9 @@ a table row. `<file>` is the contract file the clause is quoted from:
 | `02-protected-config.md` | `~/specs/nightrunner-go/m1/02-protected-config.md` |
 | `events-writer` | M1 writer guarantees documented in `internal/events/events.go` package and `Log` docs (commits 713e785, fa9a6b1) |
 | `OPERATION_DYNAMO/spec.md` | `~/specs/OPERATION_DYNAMO/spec.md` (and its task 5.a / 4.a / 4.c CLI shapes) |
+| `OPERATION_VITTLES/spec.md` | `~/specs/OPERATION_VITTLES/spec.md` (budget: pools, admission, breakers, surfaces) |
 
-Kind: **G** = green now (M1 or DYNAMO implements it), **R** = red by design (the next operation builds it). DYNAMO's clauses went G at a5d0e0a.
+Kind: **G** = green now (M1 or DYNAMO implements it), **R** = red by design (OPERATION_VITTLES builds it). DYNAMO's clauses went G at a5d0e0a; DY-SQLITE-WAL is R again only because OPERATION_VITTLES amends it.
 
 ## Event log (M1)
 
@@ -72,7 +73,7 @@ Kind: **G** = green now (M1 or DYNAMO implements it), **R** = red by design (the
 | `02-protected-config.md#CF-TIMEOUTS` | G | `[verify.timeouts]` keys in seconds; `custom_seconds` applies to every custom entry; defaults (600/120/600/300) do not kill a short command. | Config |
 | `02-protected-config.md#CF-PROTECTED-DEFAULT` | G | `[verify.protected] paths` defaults to the three globs; project globs add to them. | Config |
 
-## Orchestrator (DYNAMO, red by design)
+## Orchestrator (DYNAMO; green since a5d0e0a, except DY-SQLITE-WAL as amended)
 
 | clause | kind | statement | source |
 |---|---|---|---|
@@ -98,7 +99,7 @@ Kind: **G** = green now (M1 or DYNAMO implements it), **R** = red by design (the
 | `OPERATION_DYNAMO/spec.md#DY-NR-BLOCKED` | G | A result whose text has a line `NR_BLOCKED: <reason>` sends the task to `blocked` without verifying. | §8 |
 | `OPERATION_DYNAMO/spec.md#DY-INTEGRATION` | G | Passed heads are merged into `nr/<run>/integration`; `master` and the checked-out branch are never written. | §4, 5.a |
 | `OPERATION_DYNAMO/spec.md#DY-OUTBOX` | G | The run's `events.jsonl` passes validation, has no duplicate event, and `nr replay --check` agrees with `state.json`. | §1, §5 outbox |
-| `OPERATION_DYNAMO/spec.md#DY-SQLITE-WAL` | G | `nr.db` is SQLite in WAL mode with `user_version = 1` and exactly the 8 tables of the §5 DDL. | §5 |
+| `OPERATION_DYNAMO/spec.md#DY-SQLITE-WAL` | R | `nr.db` is SQLite in WAL mode with `user_version = 2`: exactly the 8 DYNAMO tables with their columns as of master ef27864 (DYNAMO §5 plus `leases.nonce`, `leases.start_time` at the end), plus the 6 budget tables of OPERATION_VITTLES §5 with their columns. (Amended by OPERATION_VITTLES: was `user_version = 1` and exactly the 8 tables.) | §5; VITTLES §5 |
 | `OPERATION_DYNAMO/spec.md#DY-SQLITE-IMMEDIATE` | G | Writes use `BEGIN IMMEDIATE` with busy_timeout 5000: while another writer holds the write lock, `nr run` gets SQLITE_BUSY and fails without a partial write; read-only `nr status` still works. | §5 |
 | `OPERATION_DYNAMO/spec.md#DY-ATTEST-DSSE` | G | Each verdict signs to a DSSE envelope (payloadType `application/vnd.in-toto+json`) holding an in-toto v1 Statement with SLSA VSA predicate, subjects `gitTree`/`gitCommit`, `verifiedLevels` `NIGHTRUNNER_GATE_<gate>` for passed gates only, none starting `SLSA_`. | §10 |
 | `OPERATION_DYNAMO/spec.md#DY-ATTEST-VERIFY` | G | `nr verify-attestation` exits 0 on a valid envelope and 1 on a tampered payload, a wrong key, or a tree mismatch. | §10 |
@@ -114,6 +115,38 @@ Kind: **G** = green now (M1 or DYNAMO implements it), **R** = red by design (the
 | `OPERATION_DYNAMO/spec.md#DY-STATUS-TEXT` | G | `nr status` text shows the run status, one line per task, the mutation column marked `(advisory)` and `(undocumented)` windows; missing DB → exit 2. | §13, 4.c |
 | `OPERATION_DYNAMO/spec.md#CORE-CONTRACT` | G | `internal/core` exists with §14's exported names, fields and types verbatim. | §14 |
 | `OPERATION_DYNAMO/spec.md#CORE-RETRYDELAY` | G | `core.RetryDelay(n)` = `min(10s·2^(n-1), 5m)`, n < 1 treated as 1. | §14 |
+
+## Budget (OPERATION_VITTLES, red by design)
+
+| clause | kind | statement | source |
+|---|---|---|---|
+| `OPERATION_VITTLES/spec.md#BG-SCHEMA` | R | `nr.db` moves to `user_version = 2` by adding the 6 budget tables only; a v1 DB is migrated in place (after `migrateLeases`), DYNAMO tables, columns (as of master) and rows unchanged. | §5 |
+| `OPERATION_VITTLES/spec.md#BG-MODE` | R | Without a budget config the run is in `observe` mode: it says so on stderr and in the report, enforces nothing, and still logs every decision with `enforced: false`. | §6.1 |
+| `OPERATION_VITTLES/spec.md#BG-EVENTS` | R | Budget events go to `<run>/budget.jsonl` with the M1 envelope (v 1, contiguous seq, run, ts, eid), types `budget_*` only; every input row a decision names (config, observations, spans, samples) is logged once as `budget_input` before it; one settle per attempt; `events.jsonl` carries no budget type. | §16 |
+| `OPERATION_VITTLES/spec.md#BG-BOOTSTRAP` | R | With no observation at all, enforce mode admits exactly one attempt at a time (rule `bootstrap`) and never deadlocks. | §7.4 |
+| `OPERATION_VITTLES/spec.md#BG-POOLS` | R | A pool per observed window (rateLimitType, unifiedWindows, /usage names), level from the newest row with utilisation, with source, documented flag and age; `week_`/`_<family>` pools apply only to that model family. | §7.1–7.2 |
+| `OPERATION_VITTLES/spec.md#BG-ADMIT` | R | An attempt is admitted only if, in every applicable pool, projected headroom at the horizon (the reset, or `max_horizon` when that is sooner) minus live open reservations (all runs, plus those settled after the pool's newest observation) minus class hold covers its reserve; a refusal names rule and pool and records every input number. | §8.3, §10.1 |
+| `OPERATION_VITTLES/spec.md#BG-PARK` | R | A refused task stays `pending` with `not_before` no later than the projected admit time (the observed reset) and starts only after it. | §10.2 |
+| `OPERATION_VITTLES/spec.md#BG-STALE` | R | A pool older than `stale_after` or past its reset is stale: the gate runs the $0 /usage probe during the run, and a still-stale pool admits under rule `stale` only (`stale_max_open`). | §7.3–7.4 |
+| `OPERATION_VITTLES/spec.md#BG-SETTLE` | R | When an attempt ends its reservation is settled with the result's usage (sum of the four token classes) and a `budget_settle` event. | §10.2 |
+| `OPERATION_VITTLES/spec.md#BG-EST` | R | The token estimate is the nearest-rank quantile (default p90) of the same model's prior attempts across runs, with n and basis `history…`; below `min_samples` the basis is `cold…`. | §9.1 |
+| `OPERATION_VITTLES/spec.md#BG-CLASS` | R | A class's `reserve_fraction` of projected headroom (a share of headroom, not of the window) is held back from lower classes (rule `class_hold`); higher classes go first. | §10.3, §11.2 |
+| `OPERATION_VITTLES/spec.md#BG-SHARED` | R | `nr run` processes sharing a state dir see each other's open reservations in the admission snapshot, so they cannot both claim the same headroom. | §11.1 |
+| `OPERATION_VITTLES/spec.md#BG-RATELIMITED` | R | A `rejected`/`rate_limited` observation opens RATE_LIMITED: no new attempt starts until the observed reset; the worker that saw it is not killed; open and close are events and the row ends closed. | §12.4 |
+| `OPERATION_VITTLES/spec.md#BG-HEARTBEAT` | R | An `api_retry` line extends the stall allowance by its `retry_delay_ms`, so a worker waiting on a retry is not killed as stalled (all modes). | §12.5 |
+| `OPERATION_VITTLES/spec.md#BG-SAMEFAILURE` | R | Three consumed attempts of a task with the same no-commit or failed-gates signature send it to `blocked` with reason `SAME_FAILURE`, even with attempts left. | §12.2 |
+| `OPERATION_VITTLES/spec.md#BG-RETRYSTORM` | R | N retries started within the window open RETRY_STORM; no attempt of the run starts before the cooldown ends. | §12.1 |
+| `OPERATION_VITTLES/spec.md#BG-VERIFIERERR` | R | `--max-verify-errors` consecutive could-not-verify results across the run halt it `verifier_error` (exit 1), in every mode (the reconciler's rule); later tasks never start; the gate logs a VERIFIER_ERROR breaker event. | §12.3, §13.4 |
+| `OPERATION_VITTLES/spec.md#BG-DEADLINE` | R | At `--deadline` the run stops, ends `halted` (exit 1) with reason `deadline` and the parked tasks listed and left `pending`; a past deadline starts nothing. | §13.3–13.4 |
+| `OPERATION_VITTLES/spec.md#BG-BELT` | R | In enforce mode with cost history, the worker gets `--max-budget-usd` = quantile cost estimate × `usd_factor`, rounded up to cents; observe mode passes none. | §13.1 |
+| `OPERATION_VITTLES/spec.md#BG-CAPS` | R | `--cap-usd-estimate` drains the run once settled cost estimates reach it: no new attempt, run `halted` with reason `cap:usd_estimate`, later tasks `pending`. | §13.2 |
+| `OPERATION_VITTLES/spec.md#BG-ROUTING` | R | With `budget.routing.enabled`, a sidecar `prefer` list picks the first model whose pools admit; with routing off the list is ignored with a warning. | §14 |
+| `OPERATION_VITTLES/spec.md#BG-SURFACE` | R | `nr budget [--json]` (`nightrunner.budget/v1`) shows pools with level, source, documented flag, age, staleness, rate, projection and headroom, plus reservations, breakers, estimates and fits; text marks `(undocumented)`. | §15.1 |
+| `OPERATION_VITTLES/spec.md#BG-EXPLAIN` | R | `nr budget explain TASK --json` (`nightrunner.budget-explain/v1`) gives admit, rule, admit_at, the pool numbers and the last recorded decision. | §15.2 |
+| `OPERATION_VITTLES/spec.md#BG-CALIBRATE` | R | `nr budget calibrate --json` (`nightrunner.budget-calibrate/v1`) gives fits, estimate quantiles with observed and expected overrun rate, refusals by rule, projection error and alias evidence. | §15.3 |
+| `OPERATION_VITTLES/spec.md#BG-REPORT` | R | `report.json` / `nr status --json` carry an additive `budget` block (mode, pools, reservations, breakers, estimates, decisions by rule, halt, notes); `nr status` text prints a `budget:` line. | §15.4 |
+| `OPERATION_VITTLES/spec.md#BG-CLAIMS` | R | Help text and report notes say estimates are estimates, window numbers are undocumented, `--max-budget-usd` does not cap plan usage, and defaults are policy. | §3 |
+| `OPERATION_VITTLES/spec.md#BG-REPLAY` | R | `nr replay --check` recomputes every budget decision from its recorded inputs (`ok: … budget decisions recomputed`); a tampered decision exits 1 with `budget drift`. | §16 |
 
 ## The suite's own rules
 

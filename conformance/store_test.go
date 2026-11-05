@@ -16,9 +16,13 @@ import (
 	"time"
 )
 
-// TestStoreWALAndSchema: nr.db is WAL, user_version 1, exactly the 8 tables,
-// and every outbox row is flushed after the run.
+// TestStoreWALAndSchema: nr.db is WAL, user_version 2, exactly the 8 DYNAMO
+// tables with their §5 columns unchanged plus the 6 budget tables of
+// OPERATION_VITTLES §5, and every outbox row is flushed after the run.
+// (Amended by OPERATION_VITTLES in a Max-reviewed commit: user_version 1 -> 2
+// and the budget tables; the DYNAMO column check is new and stricter.)
 // Clause: OPERATION_DYNAMO/spec.md#DY-SQLITE-WAL
+// Clause: OPERATION_VITTLES/spec.md#BG-SCHEMA
 func TestStoreWALAndSchema(t *testing.T) {
 	f := newRunFix(t, "1.a -> 2.a", nil)
 	mustExit(t, "nr run", f.runNR(), 0)
@@ -26,13 +30,23 @@ func TestStoreWALAndSchema(t *testing.T) {
 	if m := sql(t, db, "PRAGMA journal_mode;"); m != "wal" {
 		t.Fatalf("journal_mode: want wal, got %q", m)
 	}
-	if v := sql(t, db, "PRAGMA user_version;"); v != "1" {
-		t.Fatalf("user_version: want 1, got %q", v)
+	if v := sql(t, db, "PRAGMA user_version;"); v != "2" {
+		t.Fatalf("user_version: want 2, got %q", v)
 	}
 	tables := sql(t, db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
-	want := "attempts\nevents\nleases\nruns\nspecs\ntask_deps\ntasks\nwindow_observations"
+	want := "attempts\nbudget_breakers\nbudget_events\nbudget_parks\nbudget_reservations\nbudget_runs\nbudget_tasks\nevents\nleases\nruns\nspecs\ntask_deps\ntasks\nwindow_observations"
 	if tables != want {
 		t.Fatalf("tables: want\n%s\ngot\n%s", want, tables)
+	}
+	for table, cols := range dynamoColumns {
+		if got := sql(t, db, "SELECT group_concat(name, ',') FROM pragma_table_info('"+table+"');"); got != cols {
+			t.Fatalf("table %s: DYNAMO columns changed: want %s, got %s", table, cols, got)
+		}
+	}
+	for table, cols := range budgetColumns {
+		if got := sql(t, db, "SELECT group_concat(name, ',') FROM pragma_table_info('"+table+"');"); got != cols {
+			t.Fatalf("table %s: columns are not OPERATION_VITTLES spec.md §5: want %s, got %s", table, cols, got)
+		}
 	}
 	if n := sql(t, db, "SELECT count(*) FROM events WHERE flushed = 0;"); n != "0" {
 		t.Fatalf("%s outbox events left unflushed after the run", n)
@@ -102,4 +116,30 @@ func TestStoreBeginImmediateBusy(t *testing.T) {
 	if after := sql(t, db, "SELECT count(*) FROM runs;"); after != before {
 		t.Fatalf("busy run left a partial write: runs %s -> %s", before, after)
 	}
+}
+
+// dynamoColumns are the columns of the 8 DYNAMO tables as of master ef27864, in
+// order (OPERATION_DYNAMO/spec.md §5 plus the review fix's leases.nonce and
+// leases.start_time, which migrateLeases appends to a v1 file). OPERATION_VITTLES
+// adds tables only; these must never change.
+var dynamoColumns = map[string]string{
+	"specs":               "id,dir,content_sha256,imported_at",
+	"runs":                "id,spec_id,project,base_sha,status,started_at,finished_at,integration_branch,integration_sha",
+	"tasks":               "run_id,id,tier,prompt_path,status,deps_source,scope_json,allow_new_protected,not_before,base_sha,branch,worktree,head_sha,attempts_used,verify_errors,last_failure,blocked_reason",
+	"task_deps":           "run_id,task_id,dep_id",
+	"attempts":            "id,run_id,task_id,n,session_id,model,started_at,ended_at,outcome,exit_code,result_subtype,is_error,num_turns,duration_ms,cost_usd_estimate,usage_json,stream_path,blocked_request,head_sha,verdict_result,verdict_json,failed_gates_json,attestation_path,mutation_json",
+	"leases":              "run_id,task_id,attempt_id,owner,pid,pgid,acquired_at,heartbeat_at,nonce,start_time",
+	"events":              "id,run_id,task_id,type,data_json,ts,flushed",
+	"window_observations": "id,window,utilization,resets_at,status,source,documented,observed_at,attempt_id,raw_json",
+}
+
+// budgetColumns are OPERATION_VITTLES/spec.md §5's columns of the 6 budget
+// tables, in order.
+var budgetColumns = map[string]string{
+	"budget_tasks":        "run_id,task_id,class,prefer_json,max_turns",
+	"budget_runs":         "run_id,owner,mode,max_parallel,deadline,caps_json,config_sha256,config_json,heartbeat_at,halt,halt_reason",
+	"budget_reservations": "id,run_id,task_id,attempt_id,model,class,created_at,est_tokens,est_basis,pools_json,belt_usd,enforced,state,settled_at,actual_tokens,actual_json,actual_basis,decision_eid",
+	"budget_parks":        "run_id,task_id,rule,reason,parked_at,admit_at,not_before,decision_eid",
+	"budget_breakers":     "id,kind,scope,run_id,task_id,state,count,opened_at,closes_at,closed_at,reason,enforced,inputs_json",
+	"budget_events":       "id,run_id,task_id,type,data_json,ts,flushed",
 }

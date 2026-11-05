@@ -27,6 +27,13 @@
 //	write_env   {}               write the environment to $CONF_FAKE_DIR/env-<task>-<attempt>.txt
 //	result      {text, is_error, subtype}  set the final result line
 //	exit        {code}           finish now with this exit code
+//	rate_limit  {window, utilization, resets_in, status, unified}  print a
+//	            rate_limit_event; resetsAt = now + resets_in (unix seconds);
+//	            unified = {name: {utilization, resets_in}} (OPERATION_VITTLES)
+//	api_retry   {attempt, retry_delay_ms, error, error_status}  print a
+//	            system/api_retry line (error default rate_limit, status 429)
+//	usage       {input, output, cache_read, cache_create, cost, num_turns,
+//	            duration_ms}  set these fields of the final result line
 //
 // The ledger ($CONF_FAKE_DIR/ledger.jsonl, one JSON object per line, flocked)
 // gets "start", "child", "overlap", "end" and "usage" records. "overlap" means
@@ -58,7 +65,38 @@ type step struct {
 	IsError   bool   `json:"is_error"`
 	Subtype   string `json:"subtype"`
 	Code      int    `json:"code"`
+
+	// OPERATION_VITTLES ops.
+	Window      string                `json:"window"`
+	Utilization *float64              `json:"utilization"`
+	ResetsIn    int64                 `json:"resets_in"`
+	Status      string                `json:"status"`
+	Unified     map[string]unifiedWin `json:"unified"`
+	Attempt     int                   `json:"attempt"`
+	RetryDelay  int64                 `json:"retry_delay_ms"`
+	Error       string                `json:"error"`
+	ErrorStatus int                   `json:"error_status"`
+	Input       *int64                `json:"input"`
+	Output      *int64                `json:"output"`
+	CacheRead   *int64                `json:"cache_read"`
+	CacheCreate *int64                `json:"cache_create"`
+	Cost        *float64              `json:"cost"`
+	NumTurns    *int                  `json:"num_turns"`
+	DurationMS  *int64                `json:"duration_ms"`
 }
+
+type unifiedWin struct {
+	Utilization *float64 `json:"utilization"`
+	ResetsIn    int64    `json:"resets_in"`
+}
+
+// final holds the result-line fields the usage op can override.
+var final = struct {
+	input, output, cacheRead, cacheCreate int64
+	cost                                  float64
+	numTurns                              int
+	durationMS                            int64
+}{input: 2, output: 4, cost: 0.001, numTurns: 1, durationMS: 10}
 
 var (
 	dir     = os.Getenv("CONF_FAKE_DIR")
@@ -168,6 +206,50 @@ func main() {
 		case "exit":
 			code = s.Code
 			goto finish
+		case "rate_limit":
+			info := map[string]any{"status": orDefault(s.Status, "allowed"), "resetsAt": time.Now().Unix() + s.ResetsIn}
+			if s.Window != "" {
+				info["rateLimitType"] = s.Window
+			}
+			if s.Utilization != nil {
+				info["utilization"] = *s.Utilization
+			}
+			if len(s.Unified) > 0 {
+				uw := map[string]any{}
+				for name, w := range s.Unified {
+					e := map[string]any{"resetsAt": time.Now().Unix() + w.ResetsIn}
+					if w.Utilization != nil {
+						e["utilization"] = *w.Utilization
+					}
+					uw[name] = e
+				}
+				info["unifiedWindows"] = uw
+			}
+			emitJSON(map[string]any{"type": "rate_limit_event", "rate_limit_info": info, "uuid": "00000000-0000-4000-8000-000000000000", "session_id": session})
+		case "api_retry":
+			st := s.ErrorStatus
+			if st == 0 {
+				st = 429
+			}
+			emitJSON(map[string]any{"type": "system", "subtype": "api_retry", "attempt": s.Attempt, "max_retries": 10,
+				"retry_delay_ms": s.RetryDelay, "error_status": st, "error": orDefault(s.Error, "rate_limit"), "session_id": session})
+		case "usage":
+			set64 := func(dst *int64, v *int64) {
+				if v != nil {
+					*dst = *v
+				}
+			}
+			set64(&final.input, s.Input)
+			set64(&final.output, s.Output)
+			set64(&final.cacheRead, s.CacheRead)
+			set64(&final.cacheCreate, s.CacheCreate)
+			set64(&final.durationMS, s.DurationMS)
+			if s.Cost != nil {
+				final.cost = *s.Cost
+			}
+			if s.NumTurns != nil {
+				final.numTurns = *s.NumTurns
+			}
 		default:
 			fmt.Fprintln(os.Stderr, "fakeclaude: unknown op", s.Op)
 			os.Exit(97)
@@ -176,8 +258,9 @@ func main() {
 finish:
 	emitJSON(map[string]any{
 		"type": "result", "subtype": res["subtype"], "is_error": res["is_error"],
-		"num_turns": 1, "duration_ms": 10, "duration_api_ms": 5, "total_cost_usd": 0.001,
-		"usage":  map[string]any{"input_tokens": 2, "output_tokens": 4, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+		"num_turns": final.numTurns, "duration_ms": final.durationMS, "duration_api_ms": 5, "total_cost_usd": final.cost,
+		"usage": map[string]any{"input_tokens": final.input, "output_tokens": final.output,
+			"cache_read_input_tokens": final.cacheRead, "cache_creation_input_tokens": final.cacheCreate},
 		"result": res["text"], "session_id": session, "stop_reason": "end_turn",
 	})
 	ledger(map[string]any{"event": "end", "code": code})
