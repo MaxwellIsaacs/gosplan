@@ -602,7 +602,11 @@ func (a *admission) fitsFresh(c Candidate, model string, open, extra map[string]
 
 // walkAhead is the strict-priority walk of spec §11.2: candidates ahead of
 // s.For that fit are virtually reserved; the first one ahead that does not
-// fit (with any of its models) stops the walk and is returned.
+// fit stops the walk and is returned. A candidate ahead is checked with its
+// first model only, even under routing: letting it switch models as
+// headroom grows would change its virtual reserves and break monotonicity
+// (spec §19). It is stricter, never looser: a routed candidate ahead that
+// fits only with a later model blocks until its own decision admits it.
 func (a *admission) walkAhead(open map[string]float64) (map[string]float64, *Candidate) {
 	virtual := map[string]float64{}
 	for i := range a.order {
@@ -613,18 +617,12 @@ func (a *admission) walkAhead(open map[string]float64) (map[string]float64, *Can
 		if !a.canStart(c) {
 			continue
 		}
-		fitted := false
-		for _, m := range Models(c, a.cfg.RoutingEnabled, "") {
-			if res, ok := a.fitsFresh(c, m, open, virtual); ok {
-				for p, r := range res {
-					virtual[p] += r
-				}
-				fitted = true
-				break
-			}
-		}
-		if !fitted {
+		res, ok := a.fitsFresh(c, firstModel(c), open, virtual)
+		if !ok {
 			return virtual, &c
+		}
+		for p, r := range res {
+			virtual[p] += r
 		}
 	}
 	return virtual, nil
@@ -706,14 +704,14 @@ func (a *admission) checkPools(c Candidate, model string, e Estimate) poolCheck 
 			pc.fresh = &refusal{rule: RuleHeadroom, reason: fmt.Sprintf("headroom: pool %s: headroom %.4f (at horizon, %s) - reserved %.4f = %.4f < reserve %.4f (%s)",
 				pr.Pool, pr.Headroom, pr.HorizonBasis, pr.OpenReserved, left, pr.Reserve, pr.ReserveBasis)}
 		}
-		pc.fresh.admitAt = a.earliestReset(pc.results, c.Class)
+		pc.fresh.admitAt = a.earliestReset(pc.results)
 	}
 	return pc
 }
 
 // earliestReset is the earliest future resets_at among the fresh pools that
 // do not fit alone (headroom/class_hold admit_at, spec §10.2), or nil.
-func (a *admission) earliestReset(results []PoolResult, class string) *time.Time {
+func (a *admission) earliestReset(results []PoolResult) *time.Time {
 	var best *time.Time
 	for _, pr := range results {
 		if pr.Stale || pr.ResetsAt == nil || pr.Headroom-pr.OpenReserved-pr.Hold >= pr.Reserve {
