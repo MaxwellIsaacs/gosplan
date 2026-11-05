@@ -42,6 +42,7 @@ type Report struct {
 	Tasks             []Task   `json:"tasks"`
 	Windows           []Window `json:"windows"`
 	Notes             []string `json:"notes"`
+	Budget            *Budget  `json:"budget,omitempty"`
 }
 
 // Task is one task of the run.
@@ -162,6 +163,9 @@ func Build(ctx context.Context, s *state.Store, run string, now time.Time) (Repo
 			AgeSeconds: int64(now.Sub(w.ObservedAt).Seconds()),
 		})
 	}
+	if r.Budget, err = BuildBudget(ctx, s, run, now); err != nil {
+		return Report{}, err
+	}
 	return r, nil
 }
 
@@ -281,6 +285,9 @@ func Text(r Report, now time.Time) string {
 			rows = append(rows, []string{w.Window, used, resets, w.Source, age})
 		}
 		table(&b, rows)
+	}
+	if r.Budget != nil {
+		fmt.Fprintln(&b, budgetLine(r.Budget))
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(&b, "note: %s\n", n)
