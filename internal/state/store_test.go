@@ -139,17 +139,17 @@ func TestStoreRejectsNewerSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB().Exec("PRAGMA user_version = 2"); err != nil {
+	if _, err := s.DB().Exec("PRAGMA user_version = 99"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
 	if s, err := Open(path); err == nil {
 		s.Close()
-		t.Fatal("Open accepted user_version 2")
+		t.Fatal("Open accepted user_version 99")
 	}
 	if s, err := OpenReadOnly(path); err == nil {
 		s.Close()
-		t.Fatal("OpenReadOnly accepted user_version 2")
+		t.Fatal("OpenReadOnly accepted user_version 99")
 	}
 }
 
@@ -684,8 +684,8 @@ func TestStoreFreshAndMigratedSchemasMatch(t *testing.T) {
 	defer migrated.Close()
 
 	a, b := tableInfo(t, fresh), tableInfo(t, migrated)
-	if len(a) != 8 {
-		t.Fatalf("fresh DB has %d tables", len(a))
+	if len(a) < 8 { // v1 has 8; later schema versions add tables
+		t.Fatalf("fresh DB has only %d tables", len(a))
 	}
 	for tb, cols := range a {
 		if !reflect.DeepEqual(cols, b[tb]) {
