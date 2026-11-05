@@ -45,6 +45,8 @@ type Store struct {
 	path     string
 	readOnly bool
 	flushMu  sync.Mutex // serialises FlushEvents within this process
+
+	budgetFlushMu sync.Mutex // serialises FlushBudgetEvents within this process
 }
 
 // writerDSN is spec.md §5's writer DSN. _txlock=immediate makes every
