@@ -77,6 +77,7 @@ type Config struct {
 	OnVerdict   core.VerdictHook                                                       // optional, runs after the verdict is recorded
 	EventLog    string                                                                 // default <RunDir>/events.jsonl, flushed after each applied step
 	Now         func() time.Time                                                       // default time.Now
+	Budget      Budget                                                                 // optional budget gate (OPERATION_VITTLES §18); nil keeps master's behaviour
 }
 
 // BaseComputer recomputes a task base from the run base and the dependency
