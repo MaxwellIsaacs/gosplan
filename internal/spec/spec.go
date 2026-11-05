@@ -28,7 +28,15 @@ type Task struct {
 	DepsSource        string   // "tiers" | "sidecar"
 	Scope             []string // nil = unrestricted
 	AllowNewProtected bool
+	// Budget keys (OPERATION_VITTLES spec §10.3, §13.1, §14). Class names are
+	// checked against the budget config at run start, not here.
+	Class    string   // sidecar class; "" in the sidecar becomes DefaultClass
+	Prefer   []string // sidecar prefer: models in preference order; nil = none
+	MaxTurns int      // sidecar max_turns; 0 = the run's --max-turns
 }
+
+// DefaultClass is the budget class of a task whose sidecar names none.
+const DefaultClass = "normal"
 
 // Spec is a loaded and validated spec directory.
 type Spec struct {
@@ -93,6 +101,9 @@ type Sidecar struct {
 	AllowNewProtected bool
 	Deps              []string
 	HasDeps           bool     // key present, even if empty
+	Class             string   // budget class as written ("" when absent)
+	Prefer            []string // nil when missing or []
+	MaxTurns          int      // 0 when absent
 	Unknown           []string // unknown keys (warnings)
 }
 
@@ -109,11 +120,22 @@ func ReadSidecar(path string) (sc Sidecar, ok bool, err error) {
 		Scope             []string `toml:"scope"`
 		AllowNewProtected bool     `toml:"allow_new_protected"`
 		Deps              []string `toml:"deps"`
+		Class             string   `toml:"class"`
+		Prefer            []string `toml:"prefer"`
+		MaxTurns          int      `toml:"max_turns"`
 	}
 	md, err := toml.Decode(string(b), &raw)
 	if err != nil {
 		return Sidecar{}, true, fmt.Errorf("%s: %w", path, err)
 	}
+	if raw.MaxTurns < 0 {
+		return Sidecar{}, true, fmt.Errorf("%s: max_turns must be >= 0, got %d", path, raw.MaxTurns)
+	}
+	sc.Class = raw.Class
+	if len(raw.Prefer) > 0 {
+		sc.Prefer = raw.Prefer
+	}
+	sc.MaxTurns = raw.MaxTurns
 	sc.AllowNewProtected = raw.AllowNewProtected
 	if len(raw.Scope) > 0 {
 		sc.Scope = raw.Scope
@@ -177,9 +199,14 @@ func Load(dir string) (*Spec, error) {
 				}
 			}
 			sidecars[id] = sc
+			class := sc.Class
+			if class == "" {
+				class = DefaultClass
+			}
 			sp.Tasks = append(sp.Tasks, Task{
 				ID: id, Tier: k + 1, PromptPath: prompt,
 				Scope: sc.Scope, AllowNewProtected: sc.AllowNewProtected,
+				Class: class, Prefer: sc.Prefer, MaxTurns: sc.MaxTurns,
 			})
 		}
 	}
