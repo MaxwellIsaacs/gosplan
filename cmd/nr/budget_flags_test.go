@@ -35,6 +35,8 @@ func TestBudgetRunUsageErrors(t *testing.T) {
 	write(t, filepath.Dir(noUnit), "budget.toml", "[budget]\nmode = \"enforce\"\n")
 	observeFile := filepath.Join(t.TempDir(), "budget.toml")
 	write(t, filepath.Dir(observeFile), "budget.toml", "[budget]\nmode = \"observe\"\n")
+	offFile := filepath.Join(t.TempDir(), "budget.toml")
+	write(t, filepath.Dir(offFile), "budget.toml", "[budget]\nmode = \"off\"\n")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -49,6 +51,9 @@ func TestBudgetRunUsageErrors(t *testing.T) {
 		{[]string{"--budget-config", noUnit}, "unit_fraction"},
 		{[]string{"--budget-config", observeFile, "--budget", "enforce"}, "unit_fraction"},
 		{[]string{"--budget", "off", "--cap-usd-estimate", "1"}, "not off"},
+		{[]string{"--budget", "off", "--deadline", "23:59"}, "not off"},
+		{[]string{"--budget", "off", "--cap-window", "five_hour=0.5"}, "not off"},
+		{[]string{"--budget-config", offFile, "--cap-usd-estimate", "1"}, "not off"},
 	} {
 		res := f.brun(tc.args...)
 		if res.code != 2 || !strings.Contains(res.stderr, tc.want) {
