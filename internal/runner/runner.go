@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/attest"
+	"forgejo.local/max/nightrunner/internal/budgetrt"
 	"forgejo.local/max/nightrunner/internal/core"
 	"forgejo.local/max/nightrunner/internal/driver"
 	"forgejo.local/max/nightrunner/internal/mutation"
@@ -70,6 +71,23 @@ type Options struct {
 	UsageProbe                 bool          // run the $0 /usage probe when due
 	NRVersion                  string        // recorded in signed statements; default "dev"
 	Stdout, Stderr             io.Writer     // default io.Discard
+
+	// Budget gate (OPERATION_VITTLES). Budget is the --budget mode flag
+	// ("" = from the config file, else observe); BudgetConfig the config
+	// file (default <state>/budget.toml). Deadline, CapWindow and CapUSD are
+	// run flags, enforced in observe and enforce mode, rejected with off.
+	Budget       string
+	BudgetConfig string
+	Deadline     *time.Time
+	CapWindow    map[string]float64
+	CapUSD       *float64
+	// MaxVerifyErrors and StallQuietMax are reconciler/driver rules, on in
+	// every mode (0 = their policy defaults, 3 and 15m).
+	MaxVerifyErrors int
+	StallQuietMax   time.Duration
+
+	budget *budgetSetup // resolved once by Run
+	spec   *spec.Spec   // the spec in memory (sidecar budget keys)
 }
 
 // Outcome is how a run ended. Reason is the halt reason (see
@@ -92,6 +110,9 @@ var Defaults = Options{
 	Mutation:      MutationAdvisory,
 	Gremlins:      "gremlins",
 	NRVersion:     "dev",
+
+	MaxVerifyErrors: 3,                           // policy (spec §12.3)
+	StallQuietMax:   driver.DefaultStallQuietMax, // policy (spec §12.5)
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -121,6 +142,8 @@ func (o Options) withDefaults() (Options, error) {
 	str(&o.RetryModel, d.RetryModel)
 	num(&o.MaxTurns, d.MaxTurns)
 	dur(&o.VerifyTimeout, d.VerifyTimeout)
+	num(&o.MaxVerifyErrors, d.MaxVerifyErrors)
+	dur(&o.StallQuietMax, d.StallQuietMax)
 	str(&o.Mutation, d.Mutation)
 	str(&o.Gremlins, d.Gremlins)
 	str(&o.NRVersion, d.NRVersion)
@@ -323,6 +346,12 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	for _, w := range sp.Warnings {
 		fmt.Fprintf(opt.Stderr, "nr run: warning: %s\n", w)
 	}
+	// The budget config is read once, here, before anything is written
+	// (spec §6.2): an invalid one stops the run before any task runs.
+	if opt.budget, err = resolveBudget(opt, sp); err != nil {
+		return Outcome{}, err
+	}
+	opt.spec = sp
 	var base string
 	if opt.RunID == "" {
 		if base, err = (wt.Git{}).ResolveCommit(ctx, opt.Project, opt.BaseRef); err != nil {
@@ -340,6 +369,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	if run == "" {
 		run = newRunID(store.Now())
 		if err := store.ImportRun(ctx, run, opt.Project, base, sp); err != nil {
+			return Outcome{}, err
+		}
+		if err := store.ImportBudgetTasks(ctx, run, sp); err != nil {
 			return Outcome{}, err
 		}
 	} else {
@@ -381,14 +413,43 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	defer unlock()
 	fmt.Fprintf(opt.Stderr, "nr run: run %s, state %s\n", run, opt.StateDir)
 
+	gate, bnotes, err := newBudgetGate(opt, store, run, runDir)
+	if err != nil {
+		return Outcome{}, err
+	}
+	notes = append(notes, bnotes...)
+	bgate, _ := gate.(*budgetrt.Gate)
+	observed := func(obs []state.WindowObservation) {
+		if bgate == nil {
+			return
+		}
+		for _, o := range obs {
+			bgate.Observed(o)
+		}
+	}
+	// budget.jsonl is flushed once more after the reconciler returns, on
+	// every exit path: a halt through haltLocked must not lose the last
+	// breaker or halt events.
+	defer func() {
+		if bgate != nil {
+			bgate.Wait()
+			if err := bgate.Flush(context.WithoutCancel(ctx)); err != nil {
+				fmt.Fprintf(opt.Stderr, "nr run: warning: budget: flush: %v\n", err)
+			}
+		}
+	}()
+
 	if opt.UsageProbe {
 		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Now: store.Now}
 		due, err := p.Due(ctx, store)
 		if err != nil {
 			fmt.Fprintf(opt.Stderr, "nr run: warning: usage probe: %v\n", err)
 		} else if due {
-			if _, err := p.Probe(ctx, store); err != nil {
+			obs, err := p.Probe(ctx, store)
+			if err != nil {
 				fmt.Fprintf(opt.Stderr, "nr run: warning: usage probe: %v\n", err)
+			} else {
+				observed(obs)
 			}
 		}
 	}
@@ -403,11 +464,16 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		for obs := range win {
 			if err := store.RecordWindows(context.WithoutCancel(ctx), obs); err != nil {
 				fmt.Fprintf(opt.Stderr, "nr run: warning: record windows: %v\n", err)
+				continue
 			}
+			observed(obs)
 		}
 	}()
 	var mut sync.WaitGroup
 	cfg := buildConfig(opt, sp, store, run, runDir, key, &mut, win)
+	if gate != nil {
+		cfg.Budget = gate
+	}
 	rec, err := reconcile.New(cfg)
 	if err != nil {
 		close(win)
@@ -417,6 +483,12 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	mut.Wait()
 	close(win)
 	winDone.Wait()
+	if bgate != nil {
+		bgate.Wait()
+		if ferr := bgate.Flush(context.WithoutCancel(ctx)); ferr != nil {
+			fmt.Fprintf(opt.Stderr, "nr run: warning: budget: flush: %v\n", ferr)
+		}
+	}
 	if err != nil {
 		return Outcome{Run: run}, err
 	}
@@ -470,6 +542,7 @@ func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.
 func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup,
 	win chan<- []state.WindowObservation) reconcile.Config {
 	base := os.Environ()
+	turns := sidecarMaxTurns(sp)
 	return reconcile.Config{
 		Run:               run,
 		Project:           opt.Project,
@@ -481,6 +554,8 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 		MaxParallel:       opt.MaxParallel,
 		MaxAttempts:       opt.MaxAttempts,
 		StallTimeout:      opt.StallTimeout,
+		MaxVerifyErrors:   opt.MaxVerifyErrors,
+		StallQuietMax:     opt.StallQuietMax,
 		RetryDelay:        RetryDelay(opt.RetryBase),
 		Store:             store,
 		Launcher:          attemptLauncher{next: driver.Exec{}},
@@ -498,8 +573,12 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			return opt.RetryModel
 		},
 		BuildLaunch: func(t state.TaskRow, ref core.AttemptRef, prompt, sessionID, model string, p core.Prepared) core.LaunchRequest {
+			maxTurns := opt.MaxTurns
+			if n, ok := turns[t.ID]; ok {
+				maxTurns = n // sidecar max_turns (spec §13.1), from the spec in memory
+			}
 			return core.LaunchRequest{
-				Argv: workerArgv(opt.Claude, prompt, sessionID, model, opt.MaxTurns),
+				Argv: workerArgv(opt.Claude, prompt, sessionID, model, maxTurns),
 				Dir:  p.Dir,
 				Env:  workerEnv(base, run, t.ID, ref.Attempt),
 			}
