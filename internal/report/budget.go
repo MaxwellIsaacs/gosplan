@@ -425,12 +425,49 @@ func BuildBudget(ctx context.Context, s *state.Store, run string, now time.Time)
 			return nil, err
 		}
 		h := &BudgetHalt{Kind: br.Halt, Reason: br.HaltReason, Parked: []string{}}
-		for _, p := range parks {
-			h.Parked = append(h.Parked, p.Task)
+		seen := map[string]bool{}
+		add := func(id string) {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				h.Parked = append(h.Parked, id)
+			}
 		}
+		for _, p := range parks {
+			add(p.Task)
+		}
+		// The tasks the halt left pending (spec §13.4: parked, not
+		// abandoned) are in the newest budget_halt event, which the
+		// reconciler writes when it finishes the run; a pending task
+		// that was never refused has no budget_parks row.
+		halted, err := haltParked(db, run)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range halted {
+			add(id)
+		}
+		sort.Strings(h.Parked)
 		b.Halt = h
 	}
 	return b, nil
+}
+
+// haltParked is the parked list of the run's newest budget_halt event (nil
+// when there is none).
+func haltParked(db *sql.DB, run string) ([]string, error) {
+	var data string
+	err := db.QueryRow(`SELECT data_json FROM budget_events WHERE run_id = ? AND type = 'budget_halt' ORDER BY id DESC LIMIT 1`, run).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("report: budget halt event: %w", err)
+	}
+	var h budget.Halt
+	if err := json.Unmarshal([]byte(data), &h); err != nil {
+		return nil, fmt.Errorf("report: budget halt event: %w", err)
+	}
+	return h.Parked, nil
 }
 
 // budgetLine is the one `budget:` line of the status view.
