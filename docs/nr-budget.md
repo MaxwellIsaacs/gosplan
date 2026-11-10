@@ -38,7 +38,14 @@ not a measurement.
 | `enforce` | refusals park the task, breakers act, belts are passed |
 
 Run flags (`--deadline`, `--cap-window`, `--cap-usd-estimate`) are always
-enforced when given, in observe and enforce mode.
+enforced when given, in observe and enforce mode; `--budget off` rejects
+them (exit 2). Two rules are not budget code and stay on in every mode, with
+or without a gate: the `verifier_error` halt (`--max-verify-errors`, default
+3) and the api_retry quiet allowance (`--stall-quiet-max`, default 15m). See
+[nr-run.md](nr-run.md#budget).
+
+The config is read **once** at run start, hashed (`config_sha256`, recorded
+in `budget_runs` and in every decision) and never re-read mid-run.
 
 The ladder is the point of observe mode:
 
@@ -81,8 +88,65 @@ chose and which you inherited.
 - `nr budget explain TASK [--run ID]`: builds the snapshot the gate would use
   now and says why the task would or would not be admitted, per pool, plus
   the last recorded decision for it. `admit_at` is when it would fit if
-  nothing else changes.
+  nothing else changes. It decides with the run's **recorded** mode and
+  effective config (its `budget_runs` row), so a run started with
+  `--budget-config` elsewhere is explained as that run's gate sees it; an
+  explicit `--budget-config` overrides both. It has no in-process
+  observation floor, so a running gate may see a slightly higher level. It
+  never writes.
+- `nr status` prints one `budget:` line; `report.json` has a `budget` block
+  (mode, pools, this run's reservations, breakers, estimates, decision
+  counts by rule, `halt` with its `parked` tasks, notes). `halt.parked` is
+  every task the halt left `pending`, including tasks that were never
+  refused (for example a dependent of a task the deadline killed).
 - `nr budget calibrate [--since DUR] [--json]`: the checks below.
+
+### Reading a decision
+
+Each `budget_decision` line carries `mode`, `enforced` and the full
+`decision`. In `enforce` mode `decision.admit` is what happened. In
+`observe` mode `decision.rule` is what enforce mode would have done, but
+`decision.admit` is `true` for every rule except the run flags (`halt`,
+`deadline`, `cap`), and a note says `observe: rule <rule> not enforced
+(enforce mode would refuse)`: read the rule and the note, not `admit`, to
+see the would-be refusal. An attempt admitted under the bootstrap or stale
+rule (§7.4) currently carries `rule: admit`, with the rule named in its
+`reason` (`(bootstrap: one attempt at a time)`) and the stale pools in
+`stale_pools`.
+
+Reservations count in a pool's `open_reserved` while open, and after they
+settle, until a newer observation of the pool arrives. A reservation made
+before a pool was ever observed (every bootstrap admit) has no entry for it
+in its row; decisions count it as one cold unit (`cold.unit_fraction`,
+basis `unit`) in every pool that applies to its model and was first
+observed after it was made, because its use lands there.
+
+A refusal in enforce mode parks the task: a `budget_parks` row and a later
+`not_before`; the task stays `pending`. Any settle deletes the re-armable
+parks (`headroom`, `class_hold`, `fairness`, `bootstrap`, `stale`) of every
+run, and each run re-offers its parked tasks within about one run-key
+interval. A refusal identical to the task's previous one is not logged
+again; the next logged decision for the task carries `suppressed: n`.
+
+### Breakers
+
+Every open and close is a `budget_breaker` event with its inputs; in
+observe mode they are recorded with `enforced: false` and change nothing.
+
+- `RETRY_STORM` (run): `breaker.retry_storm.retries` retries started within
+  `breaker.retry_storm.window` (refunded `start_failed`/`lost` predecessors
+  do not make a retry) opens it for `breaker.retry_storm.cooldown`; while
+  open no attempt of the run is admitted (rule `breaker`).
+- `SAME_FAILURE` (task): the last `breaker.same_failure.attempts` attempts
+  of a task with the same failure signature (no commit, or the same failed
+  gates) send it to `blocked` instead of another retry. It never closes on
+  its own.
+- `RATE_LIMITED` (global): a `rejected`/`rate_limited` observation stops
+  new admissions until the reset (or a backoff between
+  `breaker.rate_limited.cooldown_base` and `cooldown_max`). Running workers
+  are not killed.
+- `VERIFIER_ERROR` is logged only; the halt is the reconciler's
+  (`--max-verify-errors`).
 
 ### Headroom at the horizon, not at the reset
 
