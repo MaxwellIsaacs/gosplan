@@ -740,6 +740,8 @@ func LoadSnapshot(q budgetQuerier, req SnapshotRequest) (budget.Snapshot, error)
 			s.Recent = append(s.Recent, r.Reservation())
 		}
 	}
+	budgetUnitForNewPools(s.Open, s.Obs, c)
+	budgetUnitForNewPools(s.Recent, s.Obs, c)
 	if s.Breakers, err = OpenBreakers(q); err != nil {
 		return s, err
 	}
@@ -747,6 +749,47 @@ func LoadSnapshot(q budgetQuerier, req SnapshotRequest) (budget.Snapshot, error)
 		return s, err
 	}
 	return s, nil
+}
+
+// budgetUnitForNewPools gives a reservation a unit reserve (spec §9.4:
+// cold.unit_fraction, basis unit) in every pool that applies to its model
+// and was first observed after the reservation was made. Such a pool did not
+// exist when the attempt was admitted (the bootstrap rule admits with no pool
+// at all), so the row has no entry for it, yet the attempt's use lands in it
+// (spec §10.1: an open reservation counts in R_p; one settled after the
+// pool's newest observation keeps counting). Only the snapshot view is
+// extended: the row (pools_json) is never rewritten, so the gate's own-row
+// cross-check still compares what it wrote. rs is modified in place.
+func budgetUnitForNewPools(rs []budget.Reservation, obs map[string][]budget.Obs, c budget.Config) {
+	if c.ColdUnitFraction <= 0 {
+		return
+	}
+	pools := make([]string, 0, len(obs))
+	for p, rows := range obs {
+		if len(rows) > 0 {
+			pools = append(pools, p)
+		}
+	}
+	sort.Strings(pools)
+	for i := range rs {
+		have := map[string]bool{}
+		for _, pr := range rs[i].Pools {
+			have[pr.Pool] = true
+		}
+		var add []budget.PoolReserve
+		for _, p := range pools {
+			if have[p] || !budget.Applies(p, rs[i].Model, c.ModelFamilies) || !obs[p][0].ObservedAt.After(rs[i].CreatedAt) {
+				continue
+			}
+			add = append(add, budget.PoolReserve{Pool: p, Reserve: c.ColdUnitFraction, Basis: "unit"})
+		}
+		if len(add) == 0 {
+			continue
+		}
+		ps := append(append([]budget.PoolReserve{}, rs[i].Pools...), add...)
+		sort.Slice(ps, func(a, b int) bool { return ps[a].Pool < ps[b].Pool })
+		rs[i].Pools = ps
+	}
 }
 
 // budgetLoadObs: window_observations rows within max(lookback, fit.lookback),
