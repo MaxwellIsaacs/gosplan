@@ -638,6 +638,11 @@ func (g *Gate) fitEvents(tx *sql.Tx, now time.Time, s budget.Snapshot, filter ma
 		if iv == nil {
 			iv = []budget.Interval{}
 		}
+		// Replay recomputes a fit with the newest config line before it, so
+		// the config is logged first (once per file).
+		if err := g.logInputs(tx, now, s, inputSet{rows: []inputRow{g.configInput(s)}}); err != nil {
+			return err
+		}
 		if _, _, err := g.event(tx, now, "", budgetlog.TypeFit, FitEvent{Pool: p, Intervals: iv, Fit: fit}); err != nil {
 			return err
 		}
@@ -673,8 +678,7 @@ type inputRow struct {
 func (g *Gate) inputIDs(s budget.Snapshot) inputSet {
 	var out inputSet
 	out.obs, out.spans, out.samples = []int64{}, []int64{}, []int64{}
-	shaID, _ := json.Marshal(s.ConfigSHA256)
-	out.rows = append(out.rows, inputRow{key: InputConfig + "/" + s.ConfigSHA256, kind: InputConfig, id: shaID, row: []byte(g.cfgJSON)})
+	out.rows = append(out.rows, g.configInput(s))
 	add := func(kind string, id int64, v any) {
 		b, _ := json.Marshal(v)
 		out.rows = append(out.rows, inputRow{key: kind + "/" + strconv.FormatInt(id, 10), kind: kind, id: json.RawMessage(strconv.FormatInt(id, 10)), row: b})
@@ -706,6 +710,13 @@ func (g *Gate) inputIDs(s budget.Snapshot) inputSet {
 		}
 	}
 	return out
+}
+
+// configInput is the budget_input row of the effective config (id = its
+// sha256). mu is held.
+func (g *Gate) configInput(s budget.Snapshot) inputRow {
+	shaID, _ := json.Marshal(s.ConfigSHA256)
+	return inputRow{key: InputConfig + "/" + s.ConfigSHA256, kind: InputConfig, id: shaID, row: []byte(g.cfgJSON)}
 }
 
 // logInputs writes a budget_input line for every row of ids not yet in this
