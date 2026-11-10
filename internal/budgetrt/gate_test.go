@@ -809,6 +809,40 @@ func TestBudgetGateRetryStormIgnoresRefunded(t *testing.T) {
 	}
 }
 
+// TestBudgetGateRetryStormRefusesStormMakingRetry: with retries = 2, the
+// admission of the second retry is the one that reaches the threshold, so
+// RETRY_STORM opens inside that Admit and the retry is refused with rule
+// breaker; it does not start ahead of the breaker opening behind it.
+func TestBudgetGateRetryStormRefusesStormMakingRetry(t *testing.T) {
+	cfg := "[budget.breaker.retry_storm]\nretries = 2\nwindow = \"1m\"\ncooldown = \"10s\"\n"
+	f := newBudgetFix(t, "1.a", budget.ModeEnforce, cfg, nil, nil)
+	for i := 1; i <= 2; i++ {
+		res, ref := f.dispatch(f.g, f.run, "1.a")
+		if !res.Admit {
+			t.Fatalf("attempt %d: want admitted (at most one retry so far), got %s: %s", i, res.Rule, res.Reason)
+		}
+		f.clk.Advance(100 * time.Millisecond)
+		f.finish(f.g, ref, state.AttemptEnd{Outcome: "exited"}, core.StatusPending)
+	}
+	res, _ := f.dispatch(f.g, f.run, "1.a")
+	if res.Admit || res.Rule != budget.RuleBreaker || !strings.Contains(res.Reason, budget.RetryStorm) {
+		t.Fatalf("attempt 3 (the second retry): want refused by RETRY_STORM, got admit=%v %s: %s", res.Admit, res.Rule, res.Reason)
+	}
+	opens := 0
+	for _, m := range bgOf(f.events(f.g), budgetlog.TypeBreaker) {
+		br, _ := m["breaker"].(map[string]any)
+		if br["kind"] == budget.RetryStorm && m["action"] == "open" {
+			opens++
+		}
+	}
+	if opens != 1 {
+		t.Fatalf("want one RETRY_STORM open event, got %d", opens)
+	}
+	if n := f.count(`SELECT count(*) FROM budget_reservations`); n != 2 {
+		t.Fatalf("the refused retry must reserve nothing: %d reservations", n)
+	}
+}
+
 // TestBudgetGateSameFailure: three attempts with the same signature
 // (no-commit) make Retry return the SAME_FAILURE block reason in enforce
 // mode, from the facts of the hook calls; observe mode logs it only.

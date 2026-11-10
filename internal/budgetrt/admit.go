@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,6 +67,26 @@ func (g *Gate) Admit(tx *sql.Tx, req reconcile.AdmitRequest) (reconcile.AdmitRes
 		}
 	}
 	d := budget.Decide(s)
+	if d.Admit {
+		// The attempt this admission starts is itself a retry candidate
+		// (spec §12.1): Reserve would record it with StartedAt = now, so
+		// count it now. If that opens RETRY_STORM, the storm-making retry is
+		// refused (rule breaker) instead of slipping in before the next Tick
+		// opens the breaker behind it.
+		pf := budget.AttemptFact{AttemptID: math.MaxInt64, Task: req.Task, N: req.Attempt, StartedAt: now}
+		opened, err := g.evalBreakers(tx, now, s.Status, "", func(ch budget.BreakerChange) bool {
+			return ch.Action == "open" && ch.Breaker.Kind == budget.RetryStorm
+		}, pf)
+		if err != nil {
+			return res, err
+		}
+		if opened {
+			if s.Breakers, err = state.OpenBreakers(tx); err != nil {
+				return res, err
+			}
+			d = budget.Decide(s)
+		}
+	}
 	enforced := g.enforce() || runFlagRule(d.Rule)
 	ids := g.inputIDs(s)
 	ld := g.m.last[req.Task]
@@ -501,7 +522,9 @@ func (g *Gate) Verdict(tx *sql.Tx, ref core.AttemptRef, result string, consecuti
 	return nil
 }
 
-func (g *Gate) breakerInput(now time.Time, task string, status []budget.Obs, current []budget.Breaker) budget.BreakerInput {
+// breakerInput builds one EvalBreakers input from memory; prospective facts
+// (an attempt being admitted, not yet reserved) are appended to the run's.
+func (g *Gate) breakerInput(now time.Time, task string, status []budget.Obs, current []budget.Breaker, prospective ...budget.AttemptFact) budget.BreakerInput {
 	if status == nil {
 		status = []budget.Obs{}
 	}
@@ -509,14 +532,15 @@ func (g *Gate) breakerInput(now time.Time, task string, status []budget.Obs, cur
 		current = []budget.Breaker{}
 	}
 	return budget.BreakerInput{Now: now, Mode: g.mode(), Config: g.o.Config, Run: g.o.Run, Task: task,
-		Attempts: g.factsSorted(), Status: status, Current: current}
+		Attempts: append(g.factsSorted(), prospective...), Status: status, Current: current}
 }
 
 // evalBreakers runs budget.EvalBreakers with the run's facts (memory), its
 // own breaker rows (memory) and the global RATE_LIMITED rows (DB), applies
 // each change keep accepts (nil = all) with a budget_breaker event, and
-// reports whether anything changed. mu is held.
-func (g *Gate) evalBreakers(tx *sql.Tx, now time.Time, status []budget.Obs, task string, keep func(budget.BreakerChange) bool) (bool, error) {
+// reports whether anything changed. prospective facts are counted too (see
+// Admit). mu is held.
+func (g *Gate) evalBreakers(tx *sql.Tx, now time.Time, status []budget.Obs, task string, keep func(budget.BreakerChange) bool, prospective ...budget.AttemptFact) (bool, error) {
 	rl, err := rateLimitedRows(tx)
 	if err != nil {
 		return false, err
@@ -530,7 +554,7 @@ func (g *Gate) evalBreakers(tx *sql.Tx, now time.Time, status []budget.Obs, task
 	for _, id := range ids {
 		cur = append(cur, g.m.breakers[id])
 	}
-	in := g.breakerInput(now, task, status, cur)
+	in := g.breakerInput(now, task, status, cur, prospective...)
 	changes := budget.EvalBreakers(in)
 	any := false
 	for _, ch := range changes {
