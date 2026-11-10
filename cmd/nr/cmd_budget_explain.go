@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"forgejo.local/max/nightrunner/internal/budget"
@@ -79,6 +80,19 @@ func cmdBudgetExplain(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	mode := cfg.Mode
+	var cfgNote string
+	br, brErr := state.GetBudgetRun(s.DB(), run)
+	if brErr == nil && *cfgFile == "" {
+		// Decide as the run's own gate does: with its recorded mode and
+		// effective config (budget_runs), not whatever <state>/budget.toml
+		// says now. An explicit --budget-config overrides both.
+		if rc, ok := runConfig(br); ok {
+			cfg, mode = rc, br.Mode
+		} else {
+			cfgNote = "Run " + run + "'s recorded config could not be read: the decision uses " + filepath.Join(dir, "budget.toml") + " (or defaults)."
+		}
+	}
 	now := budgetNow()
 	out := budgetExplain{Schema: budgetExplainSchema, Run: run, Task: task.ID, Status: task.Status,
 		Pools: []budget.PoolResult{}, Notes: append([]string{}, report.BudgetNotes...)}
@@ -98,11 +112,14 @@ func cmdBudgetExplain(args []string) int {
 			out.Notes = append(out.Notes, "No attempt has run yet and no --model was given: the decision uses model \"unknown\", so model-specific pools are skipped.")
 		}
 		snap, err := state.LoadSnapshot(s.DB(), state.SnapshotRequest{
-			Run: run, Task: task.ID, Attempt: task.AttemptsUsed + 1, Model: m, Mode: cfg.Mode, Config: cfg, Now: now})
+			Run: run, Task: task.ID, Attempt: task.AttemptsUsed + 1, Model: m, Mode: mode, Config: cfg, Now: now})
 		if err != nil {
 			return fail(err)
 		}
-		if _, err := state.GetBudgetRun(s.DB(), run); err != nil {
+		if cfgNote != "" {
+			out.Notes = append(out.Notes, cfgNote)
+		}
+		if brErr != nil {
 			out.Notes = append(out.Notes, "Run "+run+" has no budget_runs row (no gate ever ran for it): the decision treats it as not dispatchable.")
 		}
 		d := budget.Decide(snap)
@@ -218,4 +235,18 @@ func explainText(e budgetExplain) string {
 		p("parked: %s until %s\n", e.Rule, until)
 	}
 	return string(b)
+}
+
+// runConfig is the run's effective config as its gate recorded it in
+// budget_runs.config_json; ok is false when the row has none or it does not
+// decode.
+func runConfig(br state.BudgetRunRow) (budget.Config, bool) {
+	if br.ConfigJSON == "" {
+		return budget.Config{}, false
+	}
+	var c budget.Config
+	if err := json.Unmarshal([]byte(br.ConfigJSON), &c); err != nil {
+		return budget.Config{}, false
+	}
+	return c, true
 }
