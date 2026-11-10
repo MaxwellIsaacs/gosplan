@@ -237,3 +237,38 @@ func TestBudgetE2EDeadlineReportParked(t *testing.T) {
 		t.Fatalf("report budget.halt: want reason deadline, parked [1.a 2.a], got %+v", *h)
 	}
 }
+
+// TestBudgetE2EFitLoggedAfterConfig: with the /usage probe on, observations
+// exist before the first decision, so the first decision's budget_fit line
+// comes first in budget.jsonl. Replay recomputes a fit with the newest config
+// line before it, so the config budget_input must precede every budget_fit,
+// and `nr replay --check` must pass (observe mode, no config file).
+func TestBudgetE2EFitLoggedAfterConfig(t *testing.T) {
+	f := bgFix(t, "1.a", nil)
+	f.mustExit(f.run("--mutation", "off"), 0)
+	evs := bgEvents(t, f)
+	cfgAt, fitAt := -1, -1
+	for i, ev := range evs {
+		var d struct {
+			Kind string `json:"kind"`
+		}
+		_ = json.Unmarshal(ev.Data, &d)
+		if cfgAt < 0 && ev.Type == "budget_input" && d.Kind == "config" {
+			cfgAt = i
+		}
+		if fitAt < 0 && ev.Type == "budget_fit" {
+			fitAt = i
+		}
+	}
+	if fitAt < 0 {
+		t.Fatalf("no budget_fit line: the probe's observations should give the first decision a fit")
+	}
+	if cfgAt < 0 || cfgAt > fitAt {
+		t.Fatalf("budget_fit at line %d precedes the config budget_input (line %d)", fitAt+1, cfgAt+1)
+	}
+	rd := f.runDir()
+	rp := f.exec(nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"), "--check")
+	if rp.code != 0 || !strings.Contains(rp.stdout, "budget decisions recomputed") {
+		t.Fatalf("nr replay --check: exit %d\n%s%s", rp.code, rp.stdout, rp.stderr)
+	}
+}
