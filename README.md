@@ -2,7 +2,7 @@
   <img src="assets/gosplan-building.jpg" alt="The Gosplan building on Okhotny Ryad, Moscow, 1930s postcard" width="600">
 </p>
 
-# Gosplan
+<h1><img src="assets/logo.svg" alt="" width="40" align="top"> Gosplan</h1>
 
 Central planning for coding agents, written in Go.
 
@@ -111,6 +111,5 @@ human-reviewed commits.
 ## Image
 
 The header is a 1930s postcard of the building on Okhotny Ryad in Moscow
-that housed Gosplan (now the State Duma). Its copyright status has not been
-checked; replace it or confirm it is public domain before any public
-release.
+that housed Gosplan (now the State Duma), from an open archive. The logo in
+`assets/logo.svg` is drawn from it.
