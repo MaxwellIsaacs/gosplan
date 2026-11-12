@@ -223,8 +223,10 @@ func TestBudgetEventsComplete(t *testing.T) {
 					}
 				}
 			}
-			if len(d.ObsIDs) == 0 {
-				t.Fatalf("decision seq %d names no observation; the fixture has two pools", ev.Seq)
+			// 1.a is decided in a fresh state dir, before any pool was
+			// observed; 2.a is decided after 1.a reported both pools.
+			if d.Decision.For.Task == "2.a" && len(d.ObsIDs) == 0 {
+				t.Fatalf("decision seq %d for 2.a names no observation; 1.a reported two pools", ev.Seq)
 			}
 		case "budget_settle":
 			settles++
