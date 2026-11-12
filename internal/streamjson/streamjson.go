@@ -11,8 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"forgejo.local/max/nightrunner/internal/events"
 )
@@ -99,7 +100,10 @@ func ParseResult(l Line) (Result, error) {
 const blockedPrefix = "NR_BLOCKED:"
 
 // BlockedRequest returns the reason from the last line of r.Result that starts
-// with "NR_BLOCKED:" (after trimming spaces). ok is false if there is none.
+// with "NR_BLOCKED:" (after trimming spaces) and states a real blocker. A line
+// whose reason only says there is none ("NR_BLOCKED: none - task complete") is
+// not a block and is skipped, so an earlier real block still counts. ok is
+// false if there is none.
 func (r Result) BlockedRequest() (reason string, ok bool) {
 	lines := strings.Split(r.Result, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -107,9 +111,7 @@ func (r Result) BlockedRequest() (reason string, ok bool) {
 		if rest, found := strings.CutPrefix(t, blockedPrefix); found {
 			reason := strings.TrimSpace(rest)
 			if noBlocker(reason) {
-				// A worker that finished may still echo the sentinel
-				// ("NR_BLOCKED: none — task complete"). That is not a block.
-				return "", false
+				continue
 			}
 			return reason, true
 		}
@@ -117,13 +119,43 @@ func (r Result) BlockedRequest() (reason string, ok bool) {
 	return "", false
 }
 
-// negatedBlocker matches a reason that says there is no blocker: empty, or
-// "none", "n/a", "nothing", "no blocker(s)", "not blocked", followed by the end
-// or punctuation. "none of the tests can run" is a real block and does not match.
-var negatedBlocker = regexp.MustCompile(`(?i)^(none|n/a|nothing|no blockers?|not blocked)\s*([-—–:.,;!]|$)`)
+var negations = []string{"none", "n/a", "na", "nil", "nothing", "no", "no blocker", "no blockers", "no issues", "not blocked"}
 
+var completions = map[string]bool{
+	"": true, "complete": true, "completed": true, "done": true, "finished": true,
+	"all done": true, "task complete": true, "task completed": true, "task done": true,
+	"task finished": true, "work complete": true, "required": true,
+}
+
+func isAlnum(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// noBlocker reports whether a reason only says there is no blocker: empty, a
+// negation word alone, or a negation followed by separators and a short
+// completion phrase ("none - task complete", "(none)", "n/a, done"). Anything
+// else after the negation ("none; tests cannot run") is a real reason.
+// "task complete" alone also counts. Separators are any non-letter, non-digit.
 func noBlocker(reason string) bool {
-	return reason == "" || negatedBlocker.MatchString(reason)
+	core := strings.ToLower(strings.TrimFunc(reason, func(r rune) bool { return !isAlnum(r) && r != '/' }))
+	core = strings.Join(strings.Fields(core), " ")
+	if completions[core] {
+		return true
+	}
+	for _, n := range negations {
+		rest, found := strings.CutPrefix(core, n)
+		if !found {
+			continue
+		}
+		if rest != "" {
+			if first, _ := utf8.DecodeRuneInString(rest); isAlnum(first) {
+				continue // "nonexistent", "nothing"-prefix of a longer word
+			}
+		}
+		rest = strings.Join(strings.Fields(strings.TrimFunc(rest, func(r rune) bool { return !isAlnum(r) })), " ")
+		if completions[rest] {
+			return true
+		}
+	}
+	return false
 }
 
 // Window is one entry of the undocumented unifiedWindows map.

@@ -23,7 +23,8 @@ Rules:
 - Commit your work on the current branch before you finish.
 - If the task cannot be done honestly, end your final message with a line
   NR_BLOCKED: <reason>
-  and stop. Do not fake a result.
+  and stop. Do not fake a result. If you finished, do not write an
+  NR_BLOCKED line at all, not even "NR_BLOCKED: none".
 `
 
 // failureHeader introduces the previous attempt's failure summary. The

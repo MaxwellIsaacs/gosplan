@@ -466,6 +466,23 @@ func TestReconcileBlockedRequest(t *testing.T) {
 	}
 }
 
+func TestReconcileNegatedBlockedIsVerified(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.MaxAttempts = 1
+	h.l.script = func(string, int) step {
+		return step{lines: []string{resultLine("Finished.\nNR_BLOCKED: none \u2014 task complete.")}}
+	}
+	h.v.outcome = func(string, int) core.VerifyOutcome { return failOutcome("gate_x") }
+	h.run()
+	tr := h.task("1.a")
+	if tr.Status == core.StatusBlocked {
+		t.Fatalf("task = %s (%q), a negated NR_BLOCKED must not block", tr.Status, tr.BlockedReason)
+	}
+	if n := len(h.v.callsFor("1.a")); n != 1 {
+		t.Errorf("verifier called %d times, want 1", n)
+	}
+}
+
 func TestReconcileMergeConflictBlocks(t *testing.T) {
 	h := newHarness(t, task("1.a", 1))
 	h.w.prepareErr = map[string]error{"1.a": fmt.Errorf("merge head-x: %w", core.ErrMergeConflict)}

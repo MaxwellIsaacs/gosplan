@@ -161,7 +161,9 @@ in its prompt.
 
 **NR_BLOCKED.** If the worker's final result text has a line
 `NR_BLOCKED: <reason>`, the task goes to `blocked` without verification, and
-its descendants are abandoned.
+its descendants are abandoned. A line whose reason only says there is no
+blocker (empty, `none`, `n/a`, `none - task complete`) is ignored and the task
+is verified as usual.
 
 ## Retry, backoff and stall rules
 
