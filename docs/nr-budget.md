@@ -104,15 +104,17 @@ chose and which you inherited.
 ### Reading a decision
 
 Each `budget_decision` line carries `mode`, `enforced` and the full
-`decision`. In `enforce` mode `decision.admit` is what happened. In
-`observe` mode `decision.rule` is what enforce mode would have done, but
-`decision.admit` is `true` for every rule except the run flags (`halt`,
-`deadline`, `cap`), and a note says `observe: rule <rule> not enforced
-(enforce mode would refuse)`: read the rule and the note, not `admit`, to
-see the would-be refusal. An attempt admitted under the bootstrap or stale
-rule (§7.4) currently carries `rule: admit`, with the rule named in its
-`reason` (`(bootstrap: one attempt at a time)`) and the stale pools in
-`stale_pools`.
+`decision`. `decision.admit` and `decision.rule` are what the rules say, in
+both modes. In `enforce` mode that is also what happened. In `observe` mode
+a refusal by any rule except the run flags (`halt`, `deadline`, `cap`) is
+recorded with `admit: false` and `enforced: false`, a note says `observe:
+rule <rule> not enforced (enforce mode would refuse)`, and the attempt
+starts anyway. An attempt admitted under the bootstrap or stale rule (§7.4)
+carries `admit: true` with `rule: bootstrap` or `rule: stale` (the stale
+pools are in `stale_pools`); `rule: admit` means every applicable pool was
+fresh and fit. The report's `decisions` counts follow `decision.admit`, so
+in `observe` mode `refused` counts the refusals enforce mode would have
+made, not attempts that were held back.
 
 Reservations count in a pool's `open_reserved` while open, and after they
 settle, until a newer observation of the pool arrives. A reservation made

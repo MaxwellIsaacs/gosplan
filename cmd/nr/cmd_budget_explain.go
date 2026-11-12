@@ -33,6 +33,8 @@ type budgetExplain struct {
 	Estimate     *report.BudgetEstimate `json:"estimate"`
 	LastDecision any                    `json:"last_decision"`
 	Notes        []string               `json:"notes"`
+	// unenforced: an observe-mode refusal by a rule that mode does not apply.
+	unenforced bool
 }
 
 // RuleNotPending is the explain-only rule of a task that is not pending.
@@ -124,6 +126,8 @@ func cmdBudgetExplain(args []string) int {
 		}
 		d := budget.Decide(snap)
 		out.Admit, out.Rule, out.Reason = d.Admit, d.Rule, d.Reason
+		runFlag := d.Rule == budget.RuleHalt || d.Rule == budget.RuleDeadline || d.Rule == budget.RuleCap
+		out.unenforced = !d.Admit && mode != budget.ModeEnforce && !runFlag
 		out.AdmitAt, out.NotBefore = d.AdmitAt, d.NotBefore
 		if d.Pools != nil {
 			out.Pools = d.Pools
@@ -220,8 +224,10 @@ func explainText(e budgetExplain) string {
 	switch {
 	case e.Rule == ruleNotPending:
 		p("not pending: %s\n", e.Status)
+	case e.unenforced:
+		p("would start now (observe mode: rule %s is recorded, not enforced; enforce mode would park it)\n", e.Rule)
 	case e.Admit && e.Rule != budget.RuleAdmit:
-		p("would admit now (observe mode: rule %s is not enforced; enforce mode would park it)\n", e.Rule)
+		p("would admit now (under the %s rule)\n", e.Rule)
 	case e.Admit:
 		p("would admit now\n")
 	default:

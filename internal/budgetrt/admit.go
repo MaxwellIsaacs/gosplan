@@ -67,7 +67,7 @@ func (g *Gate) Admit(tx *sql.Tx, req reconcile.AdmitRequest) (reconcile.AdmitRes
 		}
 	}
 	d := budget.Decide(s)
-	if d.Admit {
+	if g.proceeds(d) {
 		// The attempt this admission starts is itself a retry candidate
 		// (spec §12.1): Reserve would record it with StartedAt = now, so
 		// count it now. If that opens RETRY_STORM, the storm-making retry is
@@ -87,23 +87,26 @@ func (g *Gate) Admit(tx *sql.Tx, req reconcile.AdmitRequest) (reconcile.AdmitRes
 			d = budget.Decide(s)
 		}
 	}
+	// In observe mode a refusal by any rule but the run flags is recorded
+	// (decision.admit = false, enforced = false) and not applied (spec §6.1).
 	enforced := g.enforce() || runFlagRule(d.Rule)
+	proceed := g.proceeds(d)
 	ids := g.inputIDs(s)
 	ld := g.m.last[req.Task]
 	key := ""
-	if !d.Admit {
+	if !proceed {
 		key = suppressKey(d, ids, s.Breakers)
 	}
 	dj, err := json.Marshal(d)
 	if err != nil {
 		return res, err
 	}
-	res = reconcile.AdmitResult{Admit: d.Admit, Model: d.Model, Rule: d.Rule, Reason: d.Reason, Decision: dj}
+	res = reconcile.AdmitResult{Admit: proceed, Model: d.Model, Rule: d.Rule, Reason: d.Reason, Decision: dj}
 	if res.Model == "" {
 		res.Model = req.Model
 	}
 
-	if !d.Admit && ld != nil && ld.key == key && ld.eid > 0 {
+	if !proceed && ld != nil && ld.key == key && ld.eid > 0 {
 		// An identical refusal (same rule, reason, input ids and breakers):
 		// not re-logged; the next logged decision carries suppressed: n.
 		prev := *ld
@@ -143,7 +146,7 @@ func (g *Gate) Admit(tx *sql.Tx, req reconcile.AdmitRequest) (reconcile.AdmitRes
 	g.track(tx, func() { delete(g.m.digests, eid) })
 	g.setLast(tx, req.Task, &lastDecision{key: key, rule: d.Rule, eid: eid})
 
-	if !d.Admit {
+	if !proceed {
 		if err := g.park(tx, req.Task, d, eid, now); err != nil {
 			return res, err
 		}
@@ -171,6 +174,12 @@ func (g *Gate) Admit(tx *sql.Tx, req reconcile.AdmitRequest) (reconcile.AdmitRes
 		}
 	})
 	return res, nil
+}
+
+// proceeds reports whether the attempt starts: the decision admits, or it
+// refuses by a rule this mode does not enforce.
+func (g *Gate) proceeds(d budget.Decision) bool {
+	return d.Admit || !(g.enforce() || runFlagRule(d.Rule))
 }
 
 func refusedNotBefore(d budget.Decision, now time.Time) time.Time {

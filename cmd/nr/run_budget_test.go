@@ -343,10 +343,10 @@ func TestBudgetE2EObserveByDefault(t *testing.T) {
 	ds := bgDecisions(t, bgEvents(t, f), "")
 	wouldRefuse := false
 	for _, d := range ds {
-		if d.Enforced || d.Mode != "observe" || !d.Decision.Admit {
-			t.Fatalf("observe decision: enforced=%v mode=%s admit=%v", d.Enforced, d.Mode, d.Decision.Admit)
+		if d.Enforced || d.Mode != "observe" {
+			t.Fatalf("observe decision: enforced=%v mode=%s", d.Enforced, d.Mode)
 		}
-		wouldRefuse = wouldRefuse || d.Decision.Rule == "bootstrap"
+		wouldRefuse = wouldRefuse || (!d.Decision.Admit && d.Decision.Rule == "bootstrap")
 	}
 	if len(ds) < 2 || !wouldRefuse {
 		t.Fatalf("want a decision per dispatch including the would-be bootstrap refusal, got %d", len(ds))

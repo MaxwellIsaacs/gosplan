@@ -206,8 +206,8 @@ func TestBudgetPropertyMonotoneStaleException(t *testing.T) {
 	st := tView("five_hour", 0.01)
 	st.Stale, st.StaleReason = true, "past_reset"
 	e := map[string]Estimate{"sonnet": {Model: "sonnet"}}
-	if d := Admit(s, views(st), e); !d.Admit || d.Rule != RuleAdmit {
-		t.Fatalf("stale pool, nothing open: rule %s, want admit", d.Rule)
+	if d := Admit(s, views(st), e); !d.Admit || d.Rule != RuleStale {
+		t.Fatalf("stale pool, nothing open: admit=%v rule %s, want an admit under rule stale", d.Admit, d.Rule)
 	}
 	fresh := raise(st, 0.03)
 	fresh.Stale, fresh.StaleReason = false, ""
@@ -341,8 +341,10 @@ func TestBudgetPropertyStaleNoFlood(t *testing.T) {
 				continue
 			}
 			admits++
-			if d.Rule != RuleAdmit {
-				t.Fatalf("case %d: admitted with rule %s", i, d.Rule)
+			// Every pool is stale, so an admit is under the stale rule, or
+			// under bootstrap when no pool applies to the model.
+			if d.Rule != RuleStale && d.Rule != RuleBootstrap {
+				t.Fatalf("case %d: admitted with rule %s, want stale or bootstrap", i, d.Rule)
 			}
 			if len(s.Open) >= s.Config.StaleMaxOpen {
 				t.Fatalf("case %d %v: admitted with %d open >= stale_max_open %d (%s)", i, c.Key, len(s.Open), s.Config.StaleMaxOpen, d.Reason)

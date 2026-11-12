@@ -14,9 +14,11 @@ import (
 // Admission (spec §10, §11.2, §13, §14). Everything here is pure: the
 // decision is a function of the Snapshot, the pool views and the estimates.
 // Rule order (spec §10.1): halt, deadline, cap, breaker, bootstrap/stale,
-// class_hold, headroom, fairness. In observe mode only the run flags (halt,
-// deadline, cap) are enforced (spec §6.1); every other rule is computed and
-// reported with Admit = true and a note.
+// class_hold, headroom, fairness. An attempt admitted under the bootstrap or
+// stale rule (spec §7.4) carries that rule, with Admit = true. In observe
+// mode only the run flags (halt, deadline, cap) are enforced (spec §6.1);
+// every other rule's outcome is recorded as it is (Admit = false on a
+// would-be refusal) with a note, and the gate proceeds without applying it.
 
 // Order sorts candidates by class rank (desc), the run's settled tokens in
 // the binding pool's current segment (asc), run start, tier, task id (spec
@@ -173,7 +175,7 @@ func Admit(s Snapshot, views map[string]PoolView, est map[string]Estimate) Decis
 	models := Models(a.cand, a.cfg.RoutingEnabled, "")
 	d, tried := route(models, func(m string) Decision { return a.decideModel(m) })
 	if len(models) > 1 {
-		if d.Rule == RuleAdmit {
+		if d.Admit {
 			d.Notes = append(d.Notes, fmt.Sprintf("routing: tried %s; admitted %s", strings.Join(tried, ", "), d.Model))
 		} else {
 			d.Notes = append(d.Notes, fmt.Sprintf("routing: tried %s; none admitted, reporting %s", strings.Join(tried, ", "), d.Model))
@@ -230,8 +232,9 @@ type refusal struct {
 }
 
 // decideModel runs steps 1–4 for one model and returns a Decision whose
-// Rule is what enforce mode would do; Admit, NotBefore and the observe-mode
-// adjustments are set by finish.
+// Rule and Admit are what enforce mode would do (an admit under the
+// bootstrap or stale rule keeps that rule); NotBefore, Reserve and the
+// observe-mode notes are set by finish.
 func (a *admission) decideModel(model string) Decision {
 	e := a.estimate(model)
 	d := Decision{For: a.s.For, Model: model, Estimate: e}
@@ -244,13 +247,17 @@ func (a *admission) decideModel(model string) Decision {
 	}
 	d.Notes = notes
 	if r == nil {
+		d.Admit = true
 		d.Rule = RuleAdmit
+		if pc.unknown != "" {
+			d.Rule = pc.unknown // spec §7.4: admitted under rule bootstrap / stale
+		}
 		d.Reason = pc.admitReason(model)
 		d.Reserve = pc.reserves
 		return d
 	}
 	d.Rule, d.Reason, d.AdmitAt, d.Breaker = r.rule, r.reason, r.admitAt, r.breaker
-	d.Reserve = pc.reserves // kept for observe-mode admits; finish clears it on refusal
+	d.Reserve = pc.reserves // kept when observe mode proceeds anyway; finish clears it on an applied refusal
 	return d
 }
 
@@ -418,9 +425,9 @@ type poolCheck struct {
 func (pc poolCheck) admitReason(model string) string {
 	switch pc.unknown {
 	case RuleBootstrap:
-		return fmt.Sprintf("admit: %s (bootstrap: one attempt at a time)", pc.why)
+		return fmt.Sprintf("bootstrap: %s; admitted as the one attempt at a time", pc.why)
 	case RuleStale:
-		return fmt.Sprintf("admit: under the stale rule (stale pools %s); fresh pools fit%s", strings.Join(pc.stale, ", "), pc.freshSummary())
+		return fmt.Sprintf("stale: admitted under the stale rule (stale pools %s); fresh pools fit%s", strings.Join(pc.stale, ", "), pc.freshSummary())
 	}
 	return fmt.Sprintf("admit: %s fits every applicable pool%s", model, pc.freshSummary())
 }
@@ -787,35 +794,31 @@ func runFlagRule(rule string) bool {
 	return rule == RuleHalt || rule == RuleDeadline || rule == RuleCap
 }
 
-// finish is steps 5–6 after routing: the observe-mode adjustment, the
-// fairness order, NotBefore, Reserve and BeltUSD.
+// finish is steps 5–6 after routing: the observe-mode notes, the fairness
+// order, NotBefore, Reserve and BeltUSD.
 func (a *admission) finish(d Decision) Decision {
 	d.Order = make([]Key, len(a.order))
 	for i, c := range a.order {
 		d.Order[i] = c.Key
 	}
 	switch {
-	case d.Rule == RuleAdmit:
-		d.Admit = true
+	case d.Admit:
 		if !a.enforce {
 			d.Notes = append(d.Notes, "observe: decision not enforced")
 		}
 	case !a.enforce && !runFlagRule(d.Rule):
-		// Observe mode (spec §6.1): computed and reported, not enforced.
-		d.Admit = true
+		// Observe mode (spec §6.1): the refusal is recorded, not applied.
+		// Reserve stays: the gate starts the attempt anyway.
 		d.Notes = append(d.Notes, fmt.Sprintf("observe: rule %s not enforced (enforce mode would refuse)", d.Rule))
 	default:
-		d.Admit = false
+		d.Reserve = nil
 		if !a.enforce {
 			d.Notes = append(d.Notes, fmt.Sprintf("observe: run flag rule %s enforced", d.Rule))
 		}
 	}
-	if d.Rule != RuleAdmit {
+	if !d.Admit {
 		nb := notBefore(a.s.Now, d.AdmitAt, a.cfg, a.s.For)
 		d.NotBefore = &nb
-	}
-	if !d.Admit {
-		d.Reserve = nil
 	}
 	if a.enforce && a.cfg.BeltUSDFactor != nil {
 		d.BeltUSD = Belt(d.Estimate, *a.cfg.BeltUSDFactor)

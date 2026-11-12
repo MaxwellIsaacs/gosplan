@@ -197,11 +197,11 @@ func budgetEnforceConfig(t *testing.T) string {
 func TestBudgetExplainObserveWouldAdmit(t *testing.T) {
 	dir := budgetSeed(t)
 	m := budgetJSON(t, "explain", "2.a", "--state-dir", dir, "--model", "opus", "--json")
-	if m["admit"] != true || m["rule"] != "headroom" {
+	if m["admit"] != false || m["rule"] != "headroom" {
 		t.Errorf("observe mode computes the headroom refusal but does not enforce it: %v %v", m["admit"], m["rule"])
 	}
 	_, text, _ := budgetRun(t, "explain", "2.a", "--state-dir", dir, "--model", "opus")
-	if !strings.Contains(text, "would admit now (observe mode: rule headroom is not enforced") {
+	if !strings.Contains(text, "would start now (observe mode: rule headroom is recorded, not enforced") {
 		t.Errorf("verdict:\n%s", text)
 	}
 }

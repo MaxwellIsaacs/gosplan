@@ -192,7 +192,7 @@ func TestBudgetAdmitRules(t *testing.T) {
 		{
 			name:  "bootstrap admits one when nothing is open",
 			build: one(nil),
-			admit: true, rule: RuleAdmit, reason: []string{"no pool has been observed", "bootstrap"},
+			admit: true, rule: RuleBootstrap, reason: []string{"no pool has been observed", "bootstrap"},
 		},
 		{
 			name:  "bootstrap refuses with an open reservation",
@@ -205,7 +205,7 @@ func TestBudgetAdmitRules(t *testing.T) {
 			build: one(func(s *Snapshot, r *RunState) {
 				s.Open = []Reservation{{ID: 1, Run: "r2", Enforced: false}}
 			}),
-			admit: true, rule: RuleAdmit,
+			admit: true, rule: RuleBootstrap,
 		},
 		{
 			name: "bootstrap goes to the lowest estimate first",
@@ -385,14 +385,14 @@ func TestBudgetObserveEnforcesOnlyRunFlags(t *testing.T) {
 	e := map[string]Estimate{"sonnet": {Model: "sonnet"}}
 
 	d := Admit(s, full, e)
-	if !d.Admit || d.Rule != RuleHeadroom {
-		t.Fatalf("observe + full pool: admit=%v rule=%q, want admit with the would-be rule headroom", d.Admit, d.Rule)
+	if d.Admit || d.Rule != RuleHeadroom || d.NotBefore == nil {
+		t.Fatalf("observe + full pool: admit=%v rule=%q not_before=%v, want the headroom refusal recorded (spec §6.1)", d.Admit, d.Rule, d.NotBefore)
 	}
 	if !strings.Contains(strings.Join(d.Notes, "\n"), "observe: rule headroom not enforced") {
 		t.Fatalf("notes %q lack the not-enforced note", d.Notes)
 	}
 	if len(d.Reserve) != 1 || d.Reserve[0].Pool != "five_hour" {
-		t.Fatalf("observe admit must carry its reservation: %v", d.Reserve)
+		t.Fatalf("an unenforced refusal must carry its reservation (the gate starts the attempt): %v", d.Reserve)
 	}
 	// Observe-mode decisions count observe-mode reservations only.
 	s.Open = []Reservation{tOpen(1, "five_hour", 0.05)} // enforced: ignored
@@ -400,14 +400,14 @@ func TestBudgetObserveEnforcesOnlyRunFlags(t *testing.T) {
 		t.Fatalf("observe counted an enforced reservation: rule %q %q", d.Rule, d.Reason)
 	}
 	s.Open[0].Enforced = false
-	if d := Admit(s, views(tView("five_hour", 0.09)), e); d.Rule != RuleHeadroom || !d.Admit {
+	if d := Admit(s, views(tView("five_hour", 0.09)), e); d.Rule != RuleHeadroom || d.Admit {
 		t.Fatalf("observe did not count its own reservation: admit=%v rule %q", d.Admit, d.Rule)
 	}
 	s.Open = nil
 
 	// Breakers are not enforced in observe mode either.
 	s.Breakers = []Breaker{{ID: 1, Kind: RateLimited, Scope: ScopeGlobal, State: "open"}}
-	if d := Admit(s, views(tView("five_hour", 0.5)), e); !d.Admit || d.Rule != RuleBreaker {
+	if d := Admit(s, views(tView("five_hour", 0.5)), e); d.Admit || d.Rule != RuleBreaker || len(d.Reserve) != 1 {
 		t.Fatalf("observe + breaker: admit=%v rule %q", d.Admit, d.Rule)
 	}
 	s.Breakers = nil

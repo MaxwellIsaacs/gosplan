@@ -30,8 +30,8 @@ func Models(c Candidate, routing bool, fallback string) []string {
 }
 
 // route tries decide for each model in order and returns the first decision
-// whose rule is RuleAdmit (in observe mode the caller has not yet turned
-// unenforced refusals into admits, so the rule is what enforce would do).
+// that admits (Admit is what enforce mode would do, in observe mode too; an
+// admit may carry rule admit, bootstrap or stale).
 // When no model is admitted it returns the first model's decision, so a full
 // refusal reports the first model's numbers (spec §14). tried lists the
 // models decided, in order.
@@ -40,7 +40,7 @@ func route(models []string, decide func(model string) Decision) (d Decision, tri
 	for i, m := range models {
 		di := decide(m)
 		tried = append(tried, m)
-		if di.Rule == RuleAdmit {
+		if di.Admit {
 			return di, tried
 		}
 		if i == 0 {
