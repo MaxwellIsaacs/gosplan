@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"forgejo.local/max/nightrunner/internal/events"
@@ -104,10 +105,25 @@ func (r Result) BlockedRequest() (reason string, ok bool) {
 	for i := len(lines) - 1; i >= 0; i-- {
 		t := strings.TrimSpace(lines[i])
 		if rest, found := strings.CutPrefix(t, blockedPrefix); found {
-			return strings.TrimSpace(rest), true
+			reason := strings.TrimSpace(rest)
+			if noBlocker(reason) {
+				// A worker that finished may still echo the sentinel
+				// ("NR_BLOCKED: none — task complete"). That is not a block.
+				return "", false
+			}
+			return reason, true
 		}
 	}
 	return "", false
+}
+
+// negatedBlocker matches a reason that says there is no blocker: empty, or
+// "none", "n/a", "nothing", "no blocker(s)", "not blocked", followed by the end
+// or punctuation. "none of the tests can run" is a real block and does not match.
+var negatedBlocker = regexp.MustCompile(`(?i)^(none|n/a|nothing|no blockers?|not blocked)\s*([-—–:.,;!]|$)`)
+
+func noBlocker(reason string) bool {
+	return reason == "" || negatedBlocker.MatchString(reason)
 }
 
 // Window is one entry of the undocumented unifiedWindows map.

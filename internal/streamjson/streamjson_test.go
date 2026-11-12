@@ -128,6 +128,14 @@ func TestBlockedRequest(t *testing.T) {
 		{"NR_BLOCKED: first\nNR_BLOCKED:   second  \n", "second", true},
 		{"  NR_BLOCKED: indented", "indented", true},
 		{"", "", false},
+		{"done\nNR_BLOCKED: none — task complete.", "", false},
+		{"done\nNR_BLOCKED: none — completed", "", false},
+		{"done\nNR_BLOCKED: None", "", false},
+		{"done\nNR_BLOCKED: n/a", "", false},
+		{"done\nNR_BLOCKED:", "", false},
+		{"done\nNR_BLOCKED: no blockers.", "", false},
+		{"NR_BLOCKED: none of the tests can run", "none of the tests can run", true},
+		{"NR_BLOCKED: nothing to build against, spec missing", "nothing to build against, spec missing", true},
 	}
 	for _, c := range cases {
 		got, ok := Result{Result: c.in}.BlockedRequest()
