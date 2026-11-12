@@ -124,6 +124,12 @@ Where things live:
   running with no worker or with an unrecorded exit, or verifying with no
   verify or with an unrecorded verdict, for two minutes) halts
   `no_progress`, naming the tasks.
+- A change to this process's own budget rows (spec §16 cross-checks 1–6:
+  its run's `budget_tasks`, its `budget_runs` row, its open reservations and
+  parks, its run- and task-scope breakers, its attempts' usage for
+  settlement, and the effective config) halts `state_tampered: budget: …`,
+  and a mid-run edit of `budget.jsonl` halts `state_inconsistent` at the
+  end-of-run self-check.
 
 ## Still open until D7
 
@@ -193,3 +199,28 @@ Where things live:
   user can read. A signed verdict means only that the key holder made the
   statement.
 - **Reading other tasks' worktrees and the spec.** Nothing stops it.
+- **Forged budget rows from other runs or from before this run.**
+  Observations and reservations this process did not write (other runs
+  sharing the state dir, or rows left from before this run) are trusted as
+  the DB says, so a forged row can over-commit or starve shared runs. A
+  forged low observation cannot lower a pool below this process's own newest
+  observation of it (the floor), but a forged high one can raise it; a
+  deleted or forged reservation of another run is not detected.
+- **Forged `attempts` history.** The estimates, the fitted ratio and the
+  belts are computed from `attempts` rows (`usage_json`,
+  `cost_usd_estimate`); a worker that edits them skews those numbers for
+  every later run.
+- **`budget.toml` in the state dir is worker-writable between runs.** A
+  worker can change the mode, `cold.unit_fraction` or the classes for the
+  next run. The file is read once per run and its hash is in every decision
+  (`config_sha256`), so a change shows up as a new hash, but nothing stops
+  it.
+- **Budget state restored on resume comes from the DB.** Breakers, parks
+  and reservations restored by `nr run --run ID`, and the attempt facts of
+  attempts made before this process started, are read from `nr.db` as it
+  is; the in-memory cross-checks only cover what this process wrote.
+- **A consistent rewrite of `budget.jsonl`** (inputs and decisions edited
+  together) passes `nr replay --check`: replay proves each decision follows
+  from its recorded inputs, not that the inputs were true. The in-process
+  self-check catches a mid-run edit only; an edit after the run ends is not
+  detected.

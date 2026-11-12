@@ -61,6 +61,9 @@ and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
 | `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
 | `integration_failed` | git failed while writing the integration branch. |
 | `infrastructure` | 10 infrastructure failures in a row (worker never started or lost) with no launch in between. No task is failed for them. |
+| `verifier_error` | `--max-verify-errors` (3) consecutive could-not-verify results across the run. On in every budget mode, with or without a gate (see Budget). |
+| `deadline` | the budget gate's stop halt at `--deadline`: live workers are killed, their attempts refunded, and the pending tasks stay `pending` (parked). The detail is `parked <ids>`. |
+| `cap:usd_estimate`, `cap:window:<pool>` | the budget gate's drain halt at a per-run cap: no new attempt starts, running ones finish and are verified, then the run ends with `parked <ids>`. |
 | `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
 
 `nr run` never writes `main`, `master` or the project's checked-out branch.
@@ -92,6 +95,13 @@ nr run --spec DIR --project DIR [flags]
   --mutation advisory|off  run gremlins after each pass (advisory)
   --gremlins BIN         gremlins binary (gremlins)
   --usage-probe=true|false  allow the /usage probe (true; on/off accepted)
+  --budget off|observe|enforce  budget gate mode (default: budget.mode of the config; observe without one)
+  --budget-config FILE   budget config TOML (default <state>/budget.toml)
+  --deadline TIME        no attempt starts after TIME; live workers stop at it (RFC 3339 or HH:MM)
+  --cap-window POOL=F    this run may use at most fraction F of POOL's window (repeatable)
+  --cap-usd-estimate X   drain once the run's client-side USD estimate reaches X
+  --max-verify-errors N  halt verifier_error after N consecutive could-not-verify results (3; every mode)
+  --stall-quiet-max D    most silence one api_retry line may add to --stall-timeout (15m; every mode)
   --dry-run              validate the spec, print tasks and ready order; touch nothing
 ```
 
@@ -115,6 +125,8 @@ database and creates no worktree.
 <state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify)
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
 <state>/runs/<run>/mutation/<task>.<n>.json
+<state>/runs/<run>/budget.jsonl                  budget events (budget_*; never in events.jsonl)
+<state>/budget.toml                              budget config (optional; read once per run)
 ```
 
 Every `nr verify` invocation gets its own `<seq>` (the lowest free one,
@@ -283,16 +295,78 @@ when the run ends. The report is `<state>/runs/<run>/mutation/<task>.<n>.json`.
 Window rows come from the workers' `rate_limit_event` / `api_retry` stream
 lines and the `/usage` probe text. `unifiedWindows`, `rateLimitType` and the
 `/usage` text layout are **undocumented**: rows from them carry
-`documented: false`. They are observed and stored only; nothing in `nr run`
-decides anything from them. `cost_usd_estimate` is the client-side list-price
+`documented: false`. Only the budget gate (below) decides anything from
+them, and only in `enforce` mode or for the run flags; in `observe` mode it
+logs what it would decide. `cost_usd_estimate` is the client-side list-price
 estimate claude reports, not billing or plan usage.
+
+## Budget
+
+`nr run` has a budget gate that can hold back an attempt when the plan's
+rate-limit windows look too full for it. The full operator guide, with the
+config keys, the surfaces and what the numbers do and do not mean, is
+[nr-budget.md](nr-budget.md). This section covers what `nr run` itself does.
+
+**Modes.** `--budget off|observe|enforce`. Without the flag the mode is
+`budget.mode` of the config file (`--budget-config FILE`, default
+`<state>/budget.toml`). A config file must set `budget.mode`, or the run
+exits 2 with `budget.mode must be set`. With no config file the mode is
+`observe`, and `nr run` prints
+`nr run: budget: no config at <path>; observe mode (decisions logged, not enforced)`
+(the same text is a report note).
+
+| mode | what `nr run` does |
+|---|---|
+| `observe` (default) | every admission decision, breaker evaluation and settlement is computed and logged with `"enforced": false`; dispatch proceeds as without a gate |
+| `enforce` | refusals park the task (it stays `pending` with a later `not_before`), breakers act, belts (`--max-budget-usd`, when `belt.usd_factor` is set) are passed to the worker. Requires an explicit `budget.cold.unit_fraction` |
+| `off` | no budget code runs; `--deadline`, `--cap-window` and `--cap-usd-estimate` are rejected (exit 2) |
+
+**Run flags** `--deadline`, `--cap-window` and `--cap-usd-estimate` are
+enforced whenever they are given, in `observe` and `enforce` mode alike:
+they are the operator's explicit request for this run. A deadline stops the
+run (halt `deadline`); a cap drains it (halt `cap:…`). Either way the
+pending tasks stay `pending` (parked, not abandoned), the report's
+`budget.halt.parked` lists them, and `nr run --run ID` can resume them later.
+
+**Two flags are always on**, in every mode and with no gate at all, because
+they are not budget code:
+
+- `--max-verify-errors N` (default 3, **policy**): N consecutive
+  could-not-verify results across the run halt it `verifier_error`
+  (the per-task limit of two still blocks the task first).
+- `--stall-quiet-max D` (default 15m, **policy**): a worker's
+  `system/api_retry` line extends its stall deadline by
+  `min(retry_delay_ms, D)`, so claude's own rate-limit wait is not killed as
+  a stall, and one line cannot buy an unbounded wait.
+
+**Where the events are.** Budget events go to
+`<state>/runs/<run>/budget.jsonl` (types `budget_input`, `budget_decision`,
+`budget_settle`, `budget_breaker`, `budget_fit`, `budget_probe`,
+`budget_halt`), with the same envelope as `events.jsonl` but never in it.
+They are written to `nr.db` (`budget_events`) inside the transaction that
+made the decision and flushed to the file on every tick and at the end of the
+run. `nr replay --check` recomputes every recorded decision from its recorded
+inputs when `budget.jsonl` sits next to `--log`; that shows each decision
+follows from its inputs, not that the inputs were true.
+
+**What it does not claim.** Admission reduces rate-limit stalls; it does not
+prevent them. Token and USD figures are estimates. Window utilisation from
+`unifiedWindows`, `rateLimitType` and `/usage` text is undocumented.
+`--max-budget-usd` does not cap plan usage. Every budget default is policy.
+
+Inspect it with `nr budget`, `nr budget explain TASK` and
+`nr budget calibrate` ([nr-budget.md](nr-budget.md)); `nr status` prints one
+`budget:` line and `report.json` has a `budget` block.
 
 ## Inspecting a run
 
 ```
 nr status --state-dir <state> [--run ID] [--json]     # tasks, attempts, verdicts, mutation, windows
 cat <state>/runs/<run>/report.json
-nr replay --log <state>/runs/<run>/events.jsonl --state <state>/runs/<run>/state.json --check
+nr replay --log <state>/runs/<run>/events.jsonl --state <state>/runs/<run>/state.json --check   # + budget.jsonl when present
+nr budget --state-dir <state> [--json]                  # pools, headroom at the horizon, reservations, breakers
+nr budget explain TASK --state-dir <state> [--run ID]   # why a task is or is not admitted now
+nr budget calibrate --state-dir <state> [--json]        # estimate and projection checks
 nr verify-attestation --envelope ... --pubkey ... --tree ...
 git -C <project> log nr/<run>/integration
 ```
