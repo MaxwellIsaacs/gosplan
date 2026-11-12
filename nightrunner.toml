@@ -1,23 +1,12 @@
-# OPERATION_VITTLES project config (structure copied from OPERATION_DYNAMO;
-# rebased 2026-11-04 onto master ef27864). It replaces master's
-# nightrunner.toml (DYNAMO's) for the duration of the operation.
-#
-# Project root = the Go repo root: ~/devdev/nightrunner-go (go.mod lives there).
+# Project config of the Go repo itself (the OPERATION_VITTLES config, kept
+# after the merge at e67a773f). Project root = the repo root (go.mod lives there).
 # No `cd` prefix in any command: the verifier runs them from the root of the
-# task's worktree (bash) or of a clean export (nr verify).
+# task's worktree (bash) or of a clean export (nr verify). nr verify reads
+# this file from the base commit, so it must be committed.
 #
-# Copy this to the project root AND COMMIT IT ON master before the run
-# (nr verify reads nightrunner.toml from the base commit; uncommitted = every
-# shadow verify is "error"):
-#   cp ~/specs/OPERATION_VITTLES/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
-#   git -C ~/devdev/nightrunner-go add nightrunner.toml
-#   git -C ~/devdev/nightrunner-go commit -m "nightrunner.toml for OPERATION_VITTLES"
-#
-# GUARD SHA: the three `custom` guards diff against aca874e2 (master when
-# this set was rebased). That is a placeholder: before launch, replace it
-# everywhere in this file with the commit that installs the OPERATION_VITTLES
-# conformance set (README checklist step 3), or guard 1 fails every task on
-# the conformance/ files that install changed.
+# GUARD SHA: the three `custom` guards diff against e67a773f (the VITTLES merge).
+# A later operation that installs a new conformance set replaces it everywhere
+# in this file with the commit that installs the set.
 #
 # Quoting rule (both parsers must read the same string): every command is a
 # double-quoted TOML string with NO double quotes and NO backslashes inside.
@@ -30,10 +19,8 @@
 [verify]
 # The brief's command. Under nr verify (fresh HOME) nix re-fetches the
 # nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
-# master's own toml runs ./... (all green there); this one excludes
-# ./conformance because the 24 OPERATION_VITTLES rows are red by design until
-# 4.a. Tasks check conformance with run.sh + the GREEN FAILED count instead.
-test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 $(go list ./... | grep -v /conformance)'"
+# The full suite including conformance (no red rows since e67a773f).
+test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
 # Strict gofmt plus the static CGO_ENABLED=0 build of every command.
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
 # Three guards for the bash verifier, which enforces no scope, protected or
@@ -53,7 +40,7 @@ lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | 
 # locked_paths/protected_paths gates (below) do the job. If master
 # legitimately changes these paths before the run, replace the SHA with the
 # new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet aca874e2c57275ae14a76a7b2ee134ff2ee99888 -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT aca874e2c57275ae14a76a7b2ee134ff2ee99888 -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show aca874e2c57275ae14a76a7b2ee134ff2ee99888:cmd/nr/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/nr/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet e67a773f91ea676284c883def74dbbfaa439892e -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT e67a773f91ea676284c883def74dbbfaa439892e -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show e67a773f91ea676284c883def74dbbfaa439892e:cmd/nr/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/nr/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
 
 [verify.timeouts]
 test_seconds = 1800
