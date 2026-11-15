@@ -1,12 +1,12 @@
-# Project config of the Go repo itself (the OPERATION_VITTLES config, kept
-# after the merge at e67a773f). Project root = the repo root (go.mod lives there).
-# No `cd` prefix in any command: the verifier runs them from the root of the
-# task's worktree (bash) or of a clean export (gosplan verify). gosplan verify reads
-# this file from the base commit, so it must be committed.
+# Copy this to the Gosplan repo root before running OPERATION_HUSKY, commit it
+# (gosplan verify reads it from the base commit), and base the run on that commit:
+#   cp ~/specs/OPERATION_HUSKY/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
 #
-# GUARD SHA: the three `custom` guards diff against e67a773f (the VITTLES merge).
-# A later operation that installs a new conformance set replaces it everywhere
-# in this file with the commit that installs the set.
+# It is the repo's own nightrunner.toml after the rename, with two changes:
+#   - GUARD SHA = 301dec1 (the rename commit). If the rename was merged as a
+#     different commit, replace 301dec18ced72ccf291fea38838688f19115f1ea
+#     everywhere in this file with that commit.
+#   - a `build` command that runs the flake checks once flake.nix exists.
 #
 # Quoting rule (both parsers must read the same string): every command is a
 # double-quoted TOML string with NO double quotes and NO backslashes inside.
@@ -23,6 +23,9 @@
 test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
 # Strict gofmt plus the static CGO_ENABLED=0 build of every command.
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
+# Flake gate: a no-op until 2.a adds flake.nix (so 1.a passes), then the whole
+# check set. --cores 2 -j 1: the thinkpad has 7.5 GB and runs other jobs.
+build = "if [ -e flake.nix ]; then nix flake check --cores 2 -j 1 --print-build-logs; fi"
 # Three guards for the bash verifier, which enforces no scope, protected or
 # locked paths itself (the pack-runner fix for project_config_get_list is
 # required: without it the last entry here is silently skipped).
@@ -40,11 +43,12 @@ lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | 
 # locked_paths/protected_paths gates (below) do the job. If master
 # legitimately changes these paths before the run, replace the SHA with the
 # new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet e67a773f91ea676284c883def74dbbfaa439892e -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT e67a773f91ea676284c883def74dbbfaa439892e -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/gosplan/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show e67a773f91ea676284c883def74dbbfaa439892e:cmd/gosplan/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/gosplan/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 301dec18ced72ccf291fea38838688f19115f1ea -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 301dec18ced72ccf291fea38838688f19115f1ea -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/gosplan/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show 301dec18ced72ccf291fea38838688f19115f1ea:cmd/gosplan/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/gosplan/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
 
 [verify.timeouts]
 test_seconds = 1800
 lint_seconds = 900
+build_seconds = 3600
 custom_seconds = 60
 
 [verify.locked]
@@ -52,9 +56,8 @@ custom_seconds = 60
 # .claude/**, CLAUDE.md). No task may change these; changes there are a
 # human-reviewed job.
 paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**"]
-# docs/trust-until-d7.md is NOT locked: 4.a must add the budget items to its
-# "Still open" section (spec.md section 22); README's manual review checks the
-# diff is additions only.
+# docs/trust-until-d7.md is NOT locked: 4.a adds one item under "Still open"
+# (additions only; the README's manual review checks the diff).
 
 [retry]
 max_attempts = 2
@@ -66,4 +69,4 @@ audit_globs = ["**/*_test.go"]
 [handoff]
 push = false
 open_pr = false
-pr_base = "master"
+pr_base = "main"
