@@ -1,27 +1,70 @@
-# nightrunner (`nr`)
+<p align="center">
+  <img src="assets/gosplan-building.jpg" alt="The Gosplan building on Okhotny Ryad, Moscow, 1930s postcard" width="600">
+</p>
 
-`nr` is the Go core of nightrunner, the overnight orchestrator that runs one
-`claude` worker per task of a spec and accepts a task only when the verifier
-passes it. It ships the M1 verifier and event log and the orchestrator
-commands (OPERATION_DYNAMO): `nr run`, `nr status` and the attestation
-commands. Operator guide: [docs/nr-run.md](docs/nr-run.md).
+<h1><img src="assets/logo.svg" alt="" width="40" align="top"> Gosplan</h1>
 
-`nr run` has only ever run against fake `claude` workers (the conformance
-suite's and the tests' shell fakes), never real work. The bash orchestrator
-is still the launcher for real runs.
+Central planning for coding agents, written in Go.
+
+Gosplan takes a spec that has been broken into tasks, runs one `claude`
+worker per task, and accepts a task only when its own verifier passes it.
+It schedules the work against the one resource that is actually scarce: the
+plan's usage window.
+
+The original Gosplan failed because the factories padded their figures and
+nobody could check. This one checks.
+
+> **Renaming in progress.** The project was called nightrunner. The binary
+> is still `nr` and the Go module path is still
+> `forgejo.local/max/nightrunner`. Both change in one commit after the
+> budget work merges.
+
+## What it does
+
+- **Plans.** Reads a spec directory (`spec.md`, `prompts/`,
+  `prompts/sequence.txt`) and schedules tasks by declared dependency, not
+  by tier barrier.
+- **Supervises.** One worker per task in its own git worktree, with a lease
+  and heartbeat. State lives in SQLite plus an append-only `events.jsonl`
+  that can be replayed.
+- **Inspects.** Every task is verified in a clean export of its commits:
+  file scope, protected and locked paths, then the project's own test, lint
+  and build commands. The worker's word counts for nothing.
+- **Rations.** Observes the five-hour and weekly usage windows, reserves
+  headroom before launching a task, and parks the run until the window
+  resets. Observe-only by default.
+- **Never merges to your main branch.** Passed tasks land on an integration
+  branch. A human merges.
+
+## Status
+
+| Part | State |
+|---|---|
+| Verifier (`nr verify`, `nr replay`, attestations) | On `master` |
+| Orchestrator (`nr run`, `nr status`) | On `master` |
+| Budget governor (`nr budget`, `--budget`) | Built on `vittles/final`, not merged; 5 conformance rows open |
+| Nix flake and module | Not started |
+| Worker sandbox | Not started; workers share the orchestrator's uid, see [docs/trust-until-d7.md](docs/trust-until-d7.md) |
+
+First large real run (2026-11-10, a 21-task web app spec): 13 tasks passed
+and integrated, 12 of them on the first attempt, then one task failed three
+attempts and the run halted. The bash harness this replaces has run specs
+like it for about a year.
 
 ## Commands
 
 | command | what it does |
 |---|---|
-| `nr verify` | verify a task's `base..head` in a clean export: scope, protected and locked paths, the project's `[verify]` commands. Exit 0 pass, 1 fail, 2 could not verify |
-| `nr replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
 | `nr run` | schedule a spec's tasks by dependency, supervise the workers, verify each task |
 | `nr status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
+| `nr verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
+| `nr replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
+| `nr budget show`, `explain`, `calibrate` | inspect budget decisions and fit estimates from past runs |
 | `nr keygen`, `nr attest`, `nr verify-attestation` | ed25519 DSSE envelopes over verdicts and their offline check |
 | `nr version` | print the version |
 
-`nr` with no or an unknown command prints usage and exits 2.
+Operator guides: [docs/nr-run.md](docs/nr-run.md),
+[docs/nr-budget.md](docs/nr-budget.md).
 
 ## Build and test
 
@@ -30,14 +73,43 @@ nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./.
 CGO_ENABLED=0 go build -o nr ./cmd/nr
 ```
 
-The SQLite store (`internal/state`) uses `modernc.org/sqlite`, so the
-binary builds with `CGO_ENABLED=0`.
+The SQLite store uses `modernc.org/sqlite`, so the binary builds with
+`CGO_ENABLED=0`.
 
 ## Trust boundary
 
-Workers run as the same uid as `nr run` until D7; see
-[docs/trust-until-d7.md](docs/trust-until-d7.md) for what is defended,
+Workers run as the same uid as `nr run` until the sandbox is built.
+[docs/trust-until-d7.md](docs/trust-until-d7.md) lists what is defended,
 what is detected and what is still open.
 
 `internal/verify`, `internal/gitx` and `testdata/golden` change only by
 human-reviewed commits.
+
+## Roadmap
+
+1. Merge the budget governor.
+2. Nix: one flake, one pinned `claude`, the project's dev shell as the
+   worker and verifier environment.
+3. Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
+   reach.
+4. Bisecting integration, fresh-context retries, a stall watchdog, an
+   offline evidence bundle.
+5. Open-source release, with `verify` usable on its own.
+
+## Glossary
+
+| Term | Here |
+|---|---|
+| Five-Year Plan | the spec |
+| OTK (factory quality control) | the verifier |
+| Gossnab (state supply) | the budget governor |
+| Brigade | tasks that run in parallel |
+| Norm | a task's token estimate |
+| Pripiski (padded output figures) | what the verifier is for |
+| Perestroika | restructuring a codebase to fit the plan |
+
+## Image
+
+The header is a 1930s postcard of the building on Okhotny Ryad in Moscow
+that housed Gosplan (now the State Duma), from an open archive. The logo in
+`assets/logo.svg` is drawn from it.
