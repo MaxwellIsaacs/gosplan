@@ -20,7 +20,8 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
-const version = "0.1.0-m1"
+// version is stamped at build time: -ldflags "-X main.version=...".
+var version = "0.2.0-dev"
 
 const (
 	exitPass  = 0
@@ -61,7 +62,32 @@ func dispatch(args []string) int {
 }
 
 func cmdVersion(args []string) int {
-	fmt.Println(version)
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	fs.Usage = usage
+	asJSON := fs.Bool("json", false, "print one line of JSON")
+	if err := fs.Parse(args); err != nil {
+		return exitError
+	}
+	if fs.NArg() > 0 {
+		usage()
+		return exitError
+	}
+	if !*asJSON {
+		fmt.Println(version)
+		return exitPass
+	}
+	claude, source := resolveClaude("", false, os.Getenv)
+	b, err := json.Marshal(struct {
+		Schema       string `json:"schema"`
+		Version      string `json:"version"`
+		Claude       string `json:"claude"`
+		ClaudeSource string `json:"claude_source"`
+	}{"gosplan.version/v1", version, claude, source})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan version:", err)
+		return exitError
+	}
+	fmt.Println(string(b))
 	return exitPass
 }
 
@@ -78,7 +104,7 @@ func usage() {
   gosplan keygen [--out FILE]
   gosplan attest --verdict FILE --key FILE --out FILE --run ID --attempt N
   gosplan verify-attestation --envelope FILE --pubkey FILE [--tree SHA] [--json]
-  gosplan version`)
+  gosplan version [--json]`)
 }
 
 // multiFlag collects repeated --scope flags.

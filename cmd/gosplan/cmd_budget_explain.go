@@ -85,7 +85,7 @@ func cmdBudgetExplain(args []string) int {
 	mode := cfg.Mode
 	var cfgNote string
 	br, brErr := state.GetBudgetRun(s.DB(), run)
-	if brErr == nil && *cfgFile == "" {
+	if envFile, _ := resolveBudgetConfig(*cfgFile, os.Getenv); brErr == nil && envFile == "" {
 		// Decide as the run's own gate does: with its recorded mode and
 		// effective config (budget_runs), not whatever <state>/budget.toml
 		// says now. An explicit --budget-config overrides both.

@@ -156,13 +156,14 @@ func loadCalibrateInput(s *state.Store, dir, cfgPath string, now time.Time, sinc
 // calibrateConfig is --budget-config, else the newest run's effective
 // config, else the defaults (policy).
 func calibrateConfig(s *state.Store, path string) (budget.Config, error) {
+	path, fromEnv := resolveBudgetConfig(path, os.Getenv)
 	if path != "" {
 		b, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
-			return budget.Config{}, err
+			return budget.Config{}, envBudgetErr(err, fromEnv)
 		}
 		cfg, _, err := budget.ParseConfig(b)
-		return cfg, err
+		return cfg, envBudgetErr(err, fromEnv)
 	}
 	var js string
 	err := s.DB().QueryRow(`SELECT config_json FROM budget_runs ORDER BY julianday(heartbeat_at) DESC LIMIT 1`).Scan(&js)
