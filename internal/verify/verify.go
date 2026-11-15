@@ -24,8 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -109,12 +109,12 @@ func Run(ctx context.Context, opt Options) (Verdict, error) {
 	if workParent == "" {
 		workParent = os.TempDir()
 	}
-	ownedParent, err := os.MkdirTemp(workParent, "nr-owned-*")
+	ownedParent, err := os.MkdirTemp(workParent, "gosplan-owned-*")
 	if err != nil {
 		return v, fmt.Errorf("verify: owned dir: %w", err)
 	}
 	defer os.RemoveAll(ownedParent)
-	home, err := os.MkdirTemp(workParent, "nr-xfer-home-*")
+	home, err := os.MkdirTemp(workParent, "gosplan-xfer-home-*")
 	if err != nil {
 		return v, fmt.Errorf("verify: transfer home: %w", err)
 	}
@@ -357,12 +357,12 @@ func runCleanCheckout(ctx context.Context, opt Options, owned gitx.Owned, headSH
 	if ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("verify: interrupted before checkout: %w", ctx.Err())
 	}
-	tree, err := os.MkdirTemp(workParent, "nr-export-*")
+	tree, err := os.MkdirTemp(workParent, "gosplan-export-*")
 	if err != nil {
 		return nil, nil, fmt.Errorf("verify: export dir: %w", err)
 	}
 	defer os.RemoveAll(tree)
-	home, err := os.MkdirTemp(workParent, "nr-home-*")
+	home, err := os.MkdirTemp(workParent, "gosplan-home-*")
 	if err != nil {
 		return nil, nil, fmt.Errorf("verify: home dir: %w", err)
 	}

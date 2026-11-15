@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 var bsNow = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)

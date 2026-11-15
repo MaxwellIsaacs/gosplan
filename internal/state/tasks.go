@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 // TaskRow is one row of the tasks table, with its deps.
@@ -35,10 +35,10 @@ type RunRow struct {
 	IntegrationBranch, IntegrationSHA     string
 }
 
-// tasksNRVersion is the nr_version recorded in run_started events.
-const tasksNRVersion = "dev"
+// tasksGosplanVersion is the gosplan_version recorded in run_started events.
+const tasksGosplanVersion = "dev"
 
-// RunStartedRecord is the run_started payload nr run writes: the locked
+// RunStartedRecord is the run_started payload gosplan run writes: the locked
 // events.RunStartedData plus the run's base and the spec's content hash,
 // so a resume can cross-check runs.base_sha and specs.content_sha256
 // against the event log (two same-uid-writable places to forge
@@ -95,7 +95,7 @@ func (s *Store) ImportRun(ctx context.Context, runID, project, baseSHA string, s
 			return fmt.Errorf("state: import %s: run: %w", runID, err)
 		}
 		if err := AppendEvent(tx, now, runID, "", events.RunStarted, RunStartedRecord{
-			RunStartedData: events.RunStartedData{Spec: sp.Dir, Project: project, NRVersion: tasksNRVersion},
+			RunStartedData: events.RunStartedData{Spec: sp.Dir, Project: project, GosplanVersion: tasksGosplanVersion},
 			BaseSHA:        baseSHA, SpecSHA256: sp.ContentSHA256,
 		}); err != nil {
 			return err

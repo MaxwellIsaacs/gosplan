@@ -4,10 +4,10 @@ package events
 // ~/specs/nightrunner-go/m1/00-event-schema.md; JSON tags are the wire format.
 
 type RunStartedData struct {
-	Spec         string `json:"spec"`
-	Project      string `json:"project"`
-	ConfigSHA256 string `json:"config_sha256"`
-	NRVersion    string `json:"nr_version"`
+	Spec           string `json:"spec"`
+	Project        string `json:"project"`
+	ConfigSHA256   string `json:"config_sha256"`
+	GosplanVersion string `json:"gosplan_version"`
 }
 
 type TaskStateData struct {

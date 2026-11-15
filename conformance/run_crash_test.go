@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// bg is an `nr run` running in the background.
+// bg is an `gosplan run` running in the background.
 type bg struct {
 	cmd  *exec.Cmd
 	done chan struct{}
@@ -34,7 +34,7 @@ func (b *bg) exited() bool {
 	}
 }
 
-// waitRec waits (up to 90s) for a ledger record, failing at once if nr exits first.
+// waitRec waits (up to 90s) for a ledger record, failing at once if gosplan exits first.
 func (f *runFix) waitRec(b *bg, event, task, attempt string) ledgerRec {
 	f.t.Helper()
 	deadline := time.Now().Add(90 * time.Second)
@@ -43,7 +43,7 @@ func (f *runFix) waitRec(b *bg, event, task, attempt string) ledgerRec {
 			return r
 		}
 		if b.exited() {
-			f.t.Fatalf("nr run exited (code %d) before worker %s attempt %s recorded %q", b.cmd.ProcessState.ExitCode(), task, attempt, event)
+			f.t.Fatalf("gosplan run exited (code %d) before worker %s attempt %s recorded %q", b.cmd.ProcessState.ExitCode(), task, attempt, event)
 		}
 		if time.Now().After(deadline) {
 			f.t.Fatalf("worker %s attempt %s never recorded %q within 90s", task, attempt, event)
@@ -59,7 +59,7 @@ func (b *bg) crash(t *testing.T) {
 	select {
 	case <-b.done:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("nr run did not die after SIGKILL")
+		t.Fatalf("gosplan run did not die after SIGKILL")
 	}
 }
 
@@ -77,7 +77,7 @@ func TestRunLeaseReclaimAfterCrash(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-child.PGID, syscall.SIGKILL) })
 	run := f.onlyRun()
-	mustExit(t, "nr run --run "+run+" (resume)", f.runNR("--run", run, "--stall-timeout", "10m"), 0)
+	mustExit(t, "gosplan run --run "+run+" (resume)", f.runNR("--run", run, "--stall-timeout", "10m"), 0)
 	if !eventually(10*time.Second, func() bool { return !pidAlive(child.PID) && !pidAlive(child.ChildPID) }) {
 		t.Fatalf("orphaned worker group survived the restart (pid %d child %d)", child.PID, child.ChildPID)
 	}
@@ -99,7 +99,7 @@ func TestRunStallKillsGroupAndRetries(t *testing.T) {
 	if ok {
 		t.Cleanup(func() { _ = syscall.Kill(-child.PGID, syscall.SIGKILL) })
 	}
-	mustExit(t, "nr run --stall-timeout 2s", res, 0)
+	mustExit(t, "gosplan run --stall-timeout 2s", res, 0)
 	if !ok {
 		t.Fatalf("1.a attempt 1 never ran")
 	}
@@ -121,7 +121,7 @@ func TestRunRetryBackoff(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.scenario(map[string][]map[string]any{"1.a.1": {{"op": "hang"}}, "1.a.2": {{"op": "hang"}}})
 	res := f.runNR("--stall-timeout", "2s", "--retry-base", "2s", "--max-attempts", "3")
-	mustExit(t, "nr run (two stalls, then pass)", res, 0)
+	mustExit(t, "gosplan run (two stalls, then pass)", res, 0)
 	st := f.starts("1.a")
 	if len(st) != 3 {
 		t.Fatalf("want 3 attempts, got %d", len(st))
@@ -140,7 +140,7 @@ func TestRunRetryBackoff(t *testing.T) {
 func TestRunMaxAttemptsThenFailed(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.scenario(map[string][]map[string]any{"1.a": {{"op": "exit", "code": 3}}})
-	mustExit(t, "nr run (worker always exits 3)", f.runNR("--max-attempts", "2"), 1)
+	mustExit(t, "gosplan run (worker always exits 3)", f.runNR("--max-attempts", "2"), 1)
 	if n := len(f.starts("1.a")); n != 2 {
 		t.Fatalf("want exactly 2 launches with --max-attempts 2, got %d", n)
 	}
@@ -150,7 +150,7 @@ func TestRunMaxAttemptsThenFailed(t *testing.T) {
 	}
 }
 
-// TestRunResumeSkipsPassed: a crash during 2.a, then `nr run --run ID`,
+// TestRunResumeSkipsPassed: a crash during 2.a, then `gosplan run --run ID`,
 // finishes the run without re-running the already passed 1.a.
 // Clause: OPERATION_DYNAMO/spec.md#DY-RESUME
 func TestRunResumeSkipsPassed(t *testing.T) {
@@ -161,7 +161,7 @@ func TestRunResumeSkipsPassed(t *testing.T) {
 	b.crash(t)
 	t.Cleanup(func() { _ = syscall.Kill(-child.PGID, syscall.SIGKILL) })
 	run := f.onlyRun()
-	mustExit(t, "nr run --run "+run+" (resume)", f.runNR("--run", run, "--stall-timeout", "10m"), 0)
+	mustExit(t, "gosplan run --run "+run+" (resume)", f.runNR("--run", run, "--stall-timeout", "10m"), 0)
 	if n := len(f.starts("1.a")); n != 1 {
 		t.Fatalf("passed task 1.a re-ran on resume: %d launches", n)
 	}

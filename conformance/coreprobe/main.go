@@ -16,7 +16,7 @@ import (
 	"os"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
 )
 
 // Every name, field and type of §14, written as typed assignments: any drift

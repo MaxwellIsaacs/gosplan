@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetrt"
-	"forgejo.local/max/nightrunner/internal/driver"
-	"forgejo.local/max/nightrunner/internal/reconcile"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/window"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetrt"
+	"github.com/MaxwellIsaacs/gosplan/internal/driver"
+	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/window"
 )
 
 // Budget notes for the report (spec §3: what the numbers are not).
@@ -24,7 +24,7 @@ var budgetClaimNotes = []string{
 	"Admission reduces rate-limit stalls; it does not prevent them.",
 	"Class fractions and budget defaults are policy, not measurement.",
 	"Headroom is headroom at the horizon (the reset only when a decision's horizon_basis is reset).",
-	"nr replay --check proves a budget decision follows from its recorded inputs, not that the inputs were true.",
+	"gosplan replay --check proves a budget decision follows from its recorded inputs, not that the inputs were true.",
 }
 
 // budgetSetup is the budget config resolved once at run start (spec §6.1,
@@ -84,7 +84,7 @@ func resolveBudget(opt Options, sp *spec.Spec) (*budgetSetup, error) {
 	bs.cfg.Mode = bs.mode
 	if !exists && opt.Budget == "" {
 		msg := fmt.Sprintf("budget: no config at %s; observe mode (decisions logged, not enforced)", path)
-		fmt.Fprintf(opt.Stderr, "nr run: %s\n", msg)
+		fmt.Fprintf(opt.Stderr, "gosplan run: %s\n", msg)
 		bs.notes = append(bs.notes, msg)
 	} else {
 		bs.notes = append(bs.notes, fmt.Sprintf("budget: mode %s (config %s)", bs.mode, configLabel(exists, path)))
@@ -104,7 +104,7 @@ func resolveBudget(opt Options, sp *spec.Spec) (*budgetSetup, error) {
 			unknown = append(unknown, fmt.Sprintf("%s (class %q)", t.ID, class))
 		}
 		if len(t.Prefer) > 0 && !bs.cfg.RoutingEnabled {
-			fmt.Fprintf(opt.Stderr, "nr run: warning: task %s: prefer ignored: budget.routing.enabled is false\n", t.ID)
+			fmt.Fprintf(opt.Stderr, "gosplan run: warning: task %s: prefer ignored: budget.routing.enabled is false\n", t.ID)
 		}
 	}
 	if len(unknown) > 0 {

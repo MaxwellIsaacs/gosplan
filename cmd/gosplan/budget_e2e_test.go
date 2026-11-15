@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // TestBudgetE2EAssembly is the OPERATION_VITTLES end-to-end check (task 4.a):
@@ -19,27 +19,27 @@ import (
 // with an enforce-mode budget.toml (cold.unit_fraction 0.05 is this
 // test's own policy value: enforce has no default for it). 1.a reports
 // five_hour at 0.97 resetting in a few seconds, so the 2.x tasks are refused
-// for headroom and parked. While a task is parked, `nr budget explain` says
+// for headroom and parked. While a task is parked, `gosplan budget explain` says
 // so; after the reset every task is admitted and the run completes; then
-// `nr replay --check` recomputes every budget decision and
-// `nr budget calibrate --json` parses.
+// `gosplan replay --check` recomputes every budget decision and
+// `gosplan budget calibrate --json` parses.
 func TestBudgetE2EAssembly(t *testing.T) {
 	const resetIn = 10 // seconds
 	f := runNewFix(t, "e2e-spec")
 	f.scenario("1.a", []map[string]any{
 		{"op": "rate_limit", "window": "five_hour", "utilization": 0.97, "resets_in": resetIn},
 		{"op": "commit", "file": "fake-1.a.txt", "content": "ok\n"}})
-	// The budget.toml lives outside the state dir, so `nr budget explain`
+	// The budget.toml lives outside the state dir, so `gosplan budget explain`
 	// (given no --budget-config) must decide with the run's recorded mode
 	// and config, not with <state>/budget.toml (absent: observe defaults).
 	cfg := bgCfg(t, "stale_after = \"10m\"\n", "")
 
-	// nr run in the background.
-	cmd := exec.Command(f.bins.nr, f.args("--usage-probe=false", "--mutation", "off", "--budget-config", cfg)...)
+	// gosplan run in the background.
+	cmd := exec.Command(f.bins.gosplan, f.args("--usage-probe=false", "--mutation", "off", "--budget-config", cfg)...)
 	cmd.Dir = f.project
 	cmd.Env = append(os.Environ(), "CONF_FAKE_DIR="+f.scn)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	logf, err := os.Create(filepath.Join(t.TempDir(), "nr-run.log"))
+	logf, err := os.Create(filepath.Join(t.TempDir(), "gosplan-run.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestBudgetE2EAssembly(t *testing.T) {
 	for parked == "" && time.Now().Before(deadline) {
 		select {
 		case err := <-done:
-			t.Fatalf("nr run ended (%v) before any task parked:\n%s", err, runLog())
+			t.Fatalf("gosplan run ended (%v) before any task parked:\n%s", err, runLog())
 		case <-time.After(100 * time.Millisecond):
 		}
 		parked = bgParkedTask(f.state, "headroom")
@@ -74,16 +74,16 @@ func TestBudgetE2EAssembly(t *testing.T) {
 		t.Fatalf("no task parked for headroom within 60s:\n%s", runLog())
 	}
 
-	// nr budget explain during the park.
+	// gosplan budget explain during the park.
 	ex := f.exec(nil, "budget", "explain", parked, "--state-dir", f.state, "--json")
 	if ex.code != 0 {
-		t.Fatalf("nr budget explain %s: exit %d\n%s%s", parked, ex.code, ex.stdout, ex.stderr)
+		t.Fatalf("gosplan budget explain %s: exit %d\n%s%s", parked, ex.code, ex.stdout, ex.stderr)
 	}
 	var e map[string]any
 	if err := json.Unmarshal([]byte(ex.stdout), &e); err != nil {
 		t.Fatalf("explain --json: %v\n%s", err, ex.stdout)
 	}
-	if e["schema"] != "nightrunner.budget-explain/v1" || e["admit"] != false || e["rule"] != "headroom" || e["admit_at"] == nil || e["last_decision"] == nil {
+	if e["schema"] != "gosplan.budget-explain/v1" || e["admit"] != false || e["rule"] != "headroom" || e["admit_at"] == nil || e["last_decision"] == nil {
 		t.Fatalf("explain %s during the park: want admit false, rule headroom, admit_at and last_decision; got %v", parked, e)
 	}
 	if txt := f.exec(nil, "budget", "explain", parked, "--state-dir", f.state); txt.code != 0 || !strings.Contains(txt.stdout, "parked: headroom until") {
@@ -93,10 +93,10 @@ func TestBudgetE2EAssembly(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("nr run: %v\n%s", err, runLog())
+			t.Fatalf("gosplan run: %v\n%s", err, runLog())
 		}
 	case <-time.After(3 * time.Minute):
-		t.Fatalf("nr run did not finish:\n%s", runLog())
+		t.Fatalf("gosplan run did not finish:\n%s", runLog())
 	}
 	r := f.report()
 	if r.Status != "complete" {
@@ -143,18 +143,18 @@ func TestBudgetE2EAssembly(t *testing.T) {
 		t.Fatalf("budget_parks after a complete run: want 0 rows, got %s", n)
 	}
 
-	// nr replay --check recomputes every budget decision.
+	// gosplan replay --check recomputes every budget decision.
 	rd := f.runDir()
 	rp := f.exec(nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"), "--check")
 	if rp.code != 0 || !strings.Contains(rp.stdout, "budget decisions recomputed") {
-		t.Fatalf("nr replay --check: want exit 0 and 'budget decisions recomputed', got exit %d\n%s%s", rp.code, rp.stdout, rp.stderr)
+		t.Fatalf("gosplan replay --check: want exit 0 and 'budget decisions recomputed', got exit %d\n%s%s", rp.code, rp.stdout, rp.stderr)
 	}
 
-	// nr budget calibrate --json parses.
+	// gosplan budget calibrate --json parses.
 	cal := f.exec(nil, "budget", "calibrate", "--state-dir", f.state, "--json")
 	var c map[string]any
-	if cal.code != 0 || json.Unmarshal([]byte(cal.stdout), &c) != nil || c["schema"] != "nightrunner.budget-calibrate/v1" {
-		t.Fatalf("nr budget calibrate --json: want exit 0 and schema nightrunner.budget-calibrate/v1, got exit %d\n%s%s", cal.code, cal.stdout, cal.stderr)
+	if cal.code != 0 || json.Unmarshal([]byte(cal.stdout), &c) != nil || c["schema"] != "gosplan.budget-calibrate/v1" {
+		t.Fatalf("gosplan budget calibrate --json: want exit 0 and schema gosplan.budget-calibrate/v1, got exit %d\n%s%s", cal.code, cal.stdout, cal.stderr)
 	}
 	for _, k := range []string{"estimates", "refusals", "projection_error", "notes"} {
 		if _, ok := c[k]; !ok {
@@ -167,9 +167,9 @@ func TestBudgetE2EAssembly(t *testing.T) {
 }
 
 // bgParkedTask returns a task with a budget_parks row of rule in the state
-// dir's nr.db ("" when none yet or the DB cannot be opened read-only).
+// dir's gosplan.db ("" when none yet or the DB cannot be opened read-only).
 func bgParkedTask(stateDir, rule string) string {
-	p := filepath.Join(stateDir, "nr.db")
+	p := filepath.Join(stateDir, "gosplan.db")
 	if _, err := os.Stat(p); err != nil {
 		return ""
 	}
@@ -242,7 +242,7 @@ func TestBudgetE2EDeadlineReportParked(t *testing.T) {
 // exist before the first decision, so the first decision's budget_fit line
 // comes first in budget.jsonl. Replay recomputes a fit with the newest config
 // line before it, so the config budget_input must precede every budget_fit,
-// and `nr replay --check` must pass (observe mode, no config file).
+// and `gosplan replay --check` must pass (observe mode, no config file).
 func TestBudgetE2EFitLoggedAfterConfig(t *testing.T) {
 	f := bgFix(t, "1.a", nil)
 	f.mustExit(f.run("--mutation", "off"), 0)
@@ -269,6 +269,6 @@ func TestBudgetE2EFitLoggedAfterConfig(t *testing.T) {
 	rd := f.runDir()
 	rp := f.exec(nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"), "--check")
 	if rp.code != 0 || !strings.Contains(rp.stdout, "budget decisions recomputed") {
-		t.Fatalf("nr replay --check: exit %d\n%s%s", rp.code, rp.stdout, rp.stderr)
+		t.Fatalf("gosplan replay --check: exit %d\n%s%s", rp.code, rp.stdout, rp.stderr)
 	}
 }

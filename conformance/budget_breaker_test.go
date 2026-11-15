@@ -22,7 +22,7 @@ func TestBudgetRateLimitedHoldsNewStarts(t *testing.T) {
 	f.scenario(map[string][]map[string]any{"1.a": {
 		{"op": "rate_limit", "window": "five_hour", "status": "rejected", "resets_in": 20},
 		{"op": "sleep", "seconds": 2, "heartbeat": true}, {"op": "commit"}}})
-	mustExit(t, "nr run --budget-config (rejected window)", f.runNR("--budget-config", bgConfig(t, "", "")), 0)
+	mustExit(t, "gosplan run --budget-config (rejected window)", f.runNR("--budget-config", bgConfig(t, "", "")), 0)
 	if st := f.starts("1.a"); len(st) != 1 {
 		t.Fatalf("the worker that saw the limit must not be killed or retried: 1.a started %d times", len(st))
 	}
@@ -78,7 +78,7 @@ func TestBudgetAPIRetryIsHeartbeat(t *testing.T) {
 	f.scenario(map[string][]map[string]any{"1.a.1": {
 		{"op": "api_retry", "attempt": 1, "retry_delay_ms": 5000},
 		{"op": "sleep", "seconds": 5}, {"op": "commit"}}})
-	mustExit(t, "nr run --stall-timeout 3s (api_retry wait 5s)", f.runNR(), 0)
+	mustExit(t, "gosplan run --stall-timeout 3s (api_retry wait 5s)", f.runNR(), 0)
 	if st := f.starts("1.a"); len(st) != 1 {
 		t.Fatalf("1.a: an api_retry wait was killed as a stall: want 1 attempt, got %d", len(st))
 	}
@@ -92,7 +92,7 @@ func TestBudgetAPIRetryIsHeartbeat(t *testing.T) {
 func TestBudgetSameFailureBlocks(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.scenario(map[string][]map[string]any{"1.a": {{"op": "result", "text": "I did nothing"}}})
-	mustExit(t, "nr run --budget-config --max-attempts 5 (no commits)", f.runNR("--budget-config", bgConfig(t, "", ""), "--max-attempts", "5"), 1)
+	mustExit(t, "gosplan run --budget-config --max-attempts 5 (no commits)", f.runNR("--budget-config", bgConfig(t, "", ""), "--max-attempts", "5"), 1)
 	if n := len(f.starts("1.a")); n != 3 {
 		t.Fatalf("SAME_FAILURE: want exactly 3 attempts, got %d", n)
 	}
@@ -111,7 +111,7 @@ func TestBudgetRetryStormCooldown(t *testing.T) {
 	fail := []map[string]any{{"op": "exit", "code": 3}}
 	f.scenario(map[string][]map[string]any{"1.a.1": fail, "1.a.2": fail, "1.b.1": fail, "1.b.2": fail})
 	cfg := bgConfig(t, "", "[budget.breaker.retry_storm]\nretries = 2\nwindow = \"1m\"\ncooldown = \"6s\"\n")
-	mustExit(t, "nr run --budget-config --max-attempts 4 (retry storm)", f.runNR("--budget-config", cfg, "--max-attempts", "4"), 0)
+	mustExit(t, "gosplan run --budget-config --max-attempts 4 (retry storm)", f.runNR("--budget-config", cfg, "--max-attempts", "4"), 0)
 	var openAt int64
 	for _, b := range bgOfType(bgLog(t, f, f.onlyRun()), "budget_breaker") {
 		br, _ := b["breaker"].(map[string]any)
@@ -143,11 +143,11 @@ func TestBudgetRetryStormCooldown(t *testing.T) {
 // Clause: OPERATION_VITTLES/spec.md#BG-VERIFIERERR
 func TestBudgetVerifierErrorHalts(t *testing.T) {
 	f := newRunFix(t, "(1.a || 1.b) -> 2.a", nil)
-	broken := filepath.Join(t.TempDir(), "nr-broken")
+	broken := filepath.Join(t.TempDir(), "gosplan-broken")
 	if err := os.WriteFile(broken, []byte("#!/bin/sh\necho 'verifier unavailable' >&2\nexit 2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mustExit(t, "nr run --max-verify-errors 2 (verifier always exits 2)", f.runNR("--max-verify-errors", "2", "--nr-bin", broken), 1)
+	mustExit(t, "gosplan run --max-verify-errors 2 (verifier always exits 2)", f.runNR("--max-verify-errors", "2", "--gosplan-bin", broken), 1)
 	if len(f.starts("2.a")) != 0 {
 		t.Fatalf("2.a started after the verifier broke")
 	}

@@ -26,9 +26,9 @@ func TestBudgetObserveByDefault(t *testing.T) {
 	work := []map[string]any{{"op": "sleep", "seconds": 3, "heartbeat": true}, {"op": "commit"}}
 	f.scenario(map[string][]map[string]any{"1.a": work, "1.b": work})
 	res := f.runNR()
-	mustExit(t, "nr run (no budget config)", res, 0)
+	mustExit(t, "gosplan run (no budget config)", res, 0)
 	if !strings.Contains(res.stderr, "observe mode") {
-		t.Fatalf("nr run: no observe-mode notice on stderr:\n%s", clip(res.stderr))
+		t.Fatalf("gosplan run: no observe-mode notice on stderr:\n%s", clip(res.stderr))
 	}
 	if n := bgMaxOverlap(bgSpans(f)); n < 2 {
 		t.Fatalf("observe mode must not enforce: two independent tasks never ran at once (max %d)", n)
@@ -62,7 +62,7 @@ func TestBudgetBootstrapOneAtATime(t *testing.T) {
 	work := []map[string]any{{"op": "sleep", "seconds": 2, "heartbeat": true}, {"op": "commit"}}
 	f.scenario(map[string][]map[string]any{"1.a": work, "1.b": work, "1.c": work})
 	cfg := bgConfig(t, "", "")
-	mustExit(t, "nr run --budget-config (enforce, no observations)", f.runNR("--budget-config", cfg), 0)
+	mustExit(t, "gosplan run --budget-config (enforce, no observations)", f.runNR("--budget-config", cfg), 0)
 	if n := bgMaxOverlap(bgSpans(f)); n != 1 {
 		t.Fatalf("bootstrap rule: want exactly 1 worker at a time, saw %d", n)
 	}
@@ -94,7 +94,7 @@ func TestBudgetBootstrapOneAtATime(t *testing.T) {
 // Clause: OPERATION_VITTLES/spec.md#BG-POOLS
 func TestBudgetParksUntilReset(t *testing.T) {
 	f, cfg := bgParkFix(t, 20)
-	mustExit(t, "nr run --budget-config (five_hour at 99%)", f.runNR("--budget-config", cfg), 0)
+	mustExit(t, "gosplan run --budget-config (five_hour at 99%)", f.runNR("--budget-config", cfg), 0)
 	ds := bgDecisions(t, bgLog(t, f, f.onlyRun()), "2.a")
 	if len(ds) < 2 {
 		t.Fatalf("2.a: want a refusal and a later admit, got %d decisions", len(ds))
@@ -155,7 +155,7 @@ func TestBudgetSettlesActualTokens(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.scenario(map[string][]map[string]any{"1.a": {
 		{"op": "usage", "input": 1000, "output": 2000, "cache_read": 3000, "cache_create": 4000}, {"op": "commit"}}})
-	mustExit(t, "nr run --budget-config", f.runNR("--budget-config", bgConfig(t, "", "")), 0)
+	mustExit(t, "gosplan run --budget-config", f.runNR("--budget-config", bgConfig(t, "", "")), 0)
 	got := sql(t, f.db(), "SELECT state||'|'||ifnull(actual_tokens,'-')||'|'||ifnull(actual_basis,'-') FROM budget_reservations;")
 	if got != "settled|10000|usage" {
 		t.Fatalf("budget_reservations: want settled|10000|usage, got %q", got)
@@ -176,7 +176,7 @@ func TestBudgetSettlesActualTokens(t *testing.T) {
 // Clause: OPERATION_VITTLES/spec.md#BG-EVENTS
 func TestBudgetEventsComplete(t *testing.T) {
 	f, cfg := bgParkFix(t, 20)
-	mustExit(t, "nr run --budget-config", f.runNR("--budget-config", cfg), 0)
+	mustExit(t, "gosplan run --budget-config", f.runNR("--budget-config", cfg), 0)
 	run := f.onlyRun()
 	evs := bgLog(t, f, run)
 	inputs := map[string]bool{} // kind/id
@@ -258,7 +258,7 @@ func TestBudgetClassHold(t *testing.T) {
 			{"op": "rate_limit", "window": "five_hour", "utilization": 0.70, "resets_in": 3600}, {"op": "commit"}},
 	})
 	cfg := bgConfig(t, "", "[budget.cold]\nunit_fraction = 0.05\n[budget.class.critical]\nreserve_fraction = 0.6\n[budget.class.normal]\nreserve_fraction = 0.0\n")
-	mustExit(t, "nr run --budget-config (classes)", f.runNR("--budget-config", cfg), 0)
+	mustExit(t, "gosplan run --budget-config (classes)", f.runNR("--budget-config", cfg), 0)
 	spans := bgSpans(f)
 	a, okA := bgFirstStart(spans, "2.a")
 	b, okB := bgFirstStart(spans, "2.b")
@@ -274,7 +274,7 @@ func TestBudgetClassHold(t *testing.T) {
 	}
 }
 
-// TestBudgetSharedAcrossRuns: two nr run processes on one state dir share
+// TestBudgetSharedAcrossRuns: two gosplan run processes on one state dir share
 // pools and reservations: the second run sees the first run's open
 // reservations and parks instead of claiming the same headroom. After run A
 // ends, its reservations settled after the newest observation still count
@@ -296,11 +296,11 @@ func TestBudgetSharedAcrossRuns(t *testing.T) {
 
 	g := newRunFix(t, "1.c", nil)
 	args := []string{nrBin, "run", "--spec", g.spec, "--project", g.project, "--state-dir", f.state,
-		"--claude", fakeClaude, "--nr-bin", nrBin, "--max-parallel", "3", "--max-attempts", "2",
+		"--claude", fakeClaude, "--gosplan-bin", nrBin, "--max-parallel", "3", "--max-attempts", "2",
 		"--stall-timeout", "3s", "--retry-base", "1s", "--mutation", "off", "--usage-probe=false",
 		"--attest-key", filepath.Join(f.state, "no-such-key"), "--budget-config", cfg}
 	resB := run(t, 3*time.Minute, g.project, g.env(), args...)
-	mustExit(t, "nr run B (shared state dir)", resB, 0)
+	mustExit(t, "gosplan run B (shared state dir)", resB, 0)
 	if !eventually(60*time.Second, func() bool { return bgExited(doneA) }) {
 		bgStop(cmdA)
 		t.Fatalf("run A did not finish")
@@ -354,7 +354,7 @@ func TestBudgetRoutingOptIn(t *testing.T) {
 			tables += "[budget.routing]\nenabled = true\n"
 		}
 		res := f.runNR("--budget-config", bgConfig(t, "", tables), "--model", "opus")
-		mustExit(t, "nr run --budget-config (routing "+map[bool]string{true: "on", false: "off"}[on]+")", res, 0)
+		mustExit(t, "gosplan run --budget-config (routing "+map[bool]string{true: "on", false: "off"}[on]+")", res, 0)
 		st := f.starts("2.a")
 		if len(st) == 0 {
 			t.Fatalf("2.a never started")
@@ -383,7 +383,7 @@ func TestBudgetStaleTriggersProbe(t *testing.T) {
 		{"op": "rate_limit", "window": "five_hour", "utilization": 0.10, "resets_in": 3600},
 		{"op": "sleep", "seconds": 4, "heartbeat": true}, {"op": "commit"}}})
 	cfg := bgConfig(t, "stale_after = \"2s\"\nprobe_min_interval = \"1s\"\n", "")
-	mustExit(t, "nr run --budget-config --usage-probe=true", f.runNR("--budget-config", cfg, "--usage-probe=true"), 0)
+	mustExit(t, "gosplan run --budget-config --usage-probe=true", f.runNR("--budget-config", cfg, "--usage-probe=true"), 0)
 	start, ok := bgFirstStart(bgSpans(f), "1.a")
 	if !ok {
 		t.Fatalf("1.a never started")

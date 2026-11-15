@@ -1,4 +1,4 @@
-// Package attest turns an `nr verify` verdict into a signed statement and
+// Package attest turns an `gosplan verify` verdict into a signed statement and
 // checks such statements offline.
 //
 // The statement is an in-toto v1 Statement whose subjects are the verified git
@@ -40,29 +40,29 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"forgejo.local/max/nightrunner/internal/verify"
+	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
 const (
 	PayloadType   = "application/vnd.in-toto+json"
 	PredicateType = "https://slsa.dev/verification_summary/v1"
-	VerifierID    = "https://nightrunner.local/nr-verify"
-	PolicyURI     = "https://nightrunner.local/policy/m1-verify-contract/rev4"
-	ExtensionKey  = "https://nightrunner.local/attest/verdict/v1"
+	VerifierID    = "https://gosplan.local/gosplan-verify"
+	PolicyURI     = "https://gosplan.local/policy/m1-verify-contract/rev4"
+	ExtensionKey  = "https://gosplan.local/attest/verdict/v1"
 )
 
 // Meaning is the one-line statement of what a valid signature shows.
 const Meaning = "valid signature: the holder of this key made this statement about this tree. It does not show that the tests ran, or ran honestly."
 
-const levelPrefix = "NIGHTRUNNER_GATE_"
+const levelPrefix = "GOSPLAN_GATE_"
 
 // Input is everything a statement is built from.
 type Input struct {
-	Run       string
-	Attempt   int
-	Verdict   verify.Verdict
-	NRVersion string
-	Time      time.Time
+	Run            string
+	Attempt        int
+	Verdict        verify.Verdict
+	GosplanVersion string
+	Time           time.Time
 }
 
 // --- keys ---
@@ -178,8 +178,8 @@ func readPEM(path, typ string) ([]byte, error) {
 	return blk.Bytes, nil
 }
 
-// DefaultKeyPath is $XDG_CONFIG_HOME/nightrunner/attest/ed25519.key, else
-// ~/.config/nightrunner/attest/ed25519.key.
+// DefaultKeyPath is $XDG_CONFIG_HOME/gosplan/attest/ed25519.key, else
+// ~/.config/gosplan/attest/ed25519.key.
 func DefaultKeyPath() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	if base == "" {
@@ -189,7 +189,7 @@ func DefaultKeyPath() (string, error) {
 		}
 		base = filepath.Join(home, ".config")
 	}
-	return filepath.Join(base, "nightrunner", "attest", "ed25519.key"), nil
+	return filepath.Join(base, "gosplan", "attest", "ed25519.key"), nil
 }
 
 // InsideGitWorkTree reports whether path (or its nearest existing parent) is
@@ -291,7 +291,7 @@ func Statement(in Input) (*ita.Statement, error) {
 			Id: VerifierID,
 		},
 		TimeVerified:       timestamppb.New(t.UTC()),
-		ResourceUri:        fmt.Sprintf("nightrunner:task/%s/%s@%s", in.Run, v.Task, v.HeadSHA),
+		ResourceUri:        fmt.Sprintf("gosplan:task/%s/%s@%s", in.Run, v.Task, v.HeadSHA),
 		Policy:             &vsa.VerificationSummary_Policy{Uri: PolicyURI},
 		VerificationResult: result,
 		VerifiedLevels:     levels,
@@ -308,7 +308,7 @@ func Statement(in Input) (*ita.Statement, error) {
 	// struct form so the predicate still carries it.
 	if vf := ps.Fields["verifier"].GetStructValue(); vf != nil {
 		vf.Fields["version"] = structpb.NewStructValue(&structpb.Struct{
-			Fields: map[string]*structpb.Value{"nr": structpb.NewStringValue(in.NRVersion)},
+			Fields: map[string]*structpb.Value{"gosplan": structpb.NewStringValue(in.GosplanVersion)},
 		})
 	}
 	failed := []any{}
@@ -376,7 +376,7 @@ func WriteEnvelope(path string, env *dsse.Envelope) error {
 	return writeEnvelope(path, env)
 }
 
-// SignVerdictJSON parses verdictJSON (`nr verify --json` output), signs it
+// SignVerdictJSON parses verdictJSON (`gosplan verify --json` output), signs it
 // as in.Verdict and writes the envelope to path. in.Verdict is ignored.
 func SignVerdictJSON(ctx context.Context, key ed25519.PrivateKey, verdictJSON []byte, in Input, path string) error {
 	if err := json.Unmarshal(verdictJSON, &in.Verdict); err != nil {

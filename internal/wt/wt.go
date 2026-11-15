@@ -1,8 +1,8 @@
-// Package wt is the real core.Workspace: task worktrees on nr/<run>/<task>
+// Package wt is the real core.Workspace: task worktrees on gosplan/<run>/<task>
 // branches, branch-tip resolution, and the end-of-run integration branch.
 //
 // It never checks out, moves or writes main, master or the project's
-// checked-out branch: the only refs it creates or moves live under nr/.
+// checked-out branch: the only refs it creates or moves live under gosplan/.
 // Merges (task bases and the integration branch) are done with plumbing by
 // SHA, with fixed identity and dates, so they are reproducible.
 // Every git call goes through gitx.Repo so hooks, fsmonitor, attributes,
@@ -22,30 +22,30 @@ import (
 	"strconv"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 )
 
 // Git is the real core.Workspace.
 type Git struct {
 	// Identity for merge commits.
-	Name, Email string // default "nightrunner", "nightrunner@localhost"
+	Name, Email string // default "gosplan", "gosplan@localhost"
 }
 
 var _ core.Workspace = Git{}
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// BranchName returns "nr/<run>/<task>".
-func BranchName(run, task string) string { return "nr/" + run + "/" + task }
+// BranchName returns "gosplan/<run>/<task>".
+func BranchName(run, task string) string { return "gosplan/" + run + "/" + task }
 
 func (g Git) identity() []string {
 	name, email := g.Name, g.Email
 	if name == "" {
-		name = "nightrunner"
+		name = "gosplan"
 	}
 	if email == "" {
-		email = "nightrunner@localhost"
+		email = "gosplan@localhost"
 	}
 	return []string{"-c", "user.name=" + name, "-c", "user.email=" + email, "-c", "commit.gpgsign=false"}
 }
@@ -103,7 +103,7 @@ func validBranch(ctx context.Context, g Git, project, branch string) error {
 	return nil
 }
 
-// Prepare creates the task worktree on nr/<run>/<task> at the base
+// Prepare creates the task worktree on gosplan/<run>/<task> at the base
 // ComputeBase gives for BaseSHA and DepHeads. No merge runs inside the
 // worktree, so the base is a pure function of those SHAs.
 //
@@ -168,7 +168,7 @@ func (e *MergeConflict) ConflictPaths() []string { return e.Paths }
 // repo, by SHA: no worktree, no ref is read or moved. A head already
 // contained is skipped, a descendant is fast-forwarded to, and anything else
 // becomes a two-parent commit whose author, committer and date are fixed
-// (nightrunner, the later parent's committer date). The same inputs therefore
+// (gosplan, the later parent's committer date). The same inputs therefore
 // give the same SHA every time, so the orchestrator can recompute a task base
 // instead of reading one back. On conflict the error is a *MergeConflict.
 func (g Git) ComputeBase(ctx context.Context, project, base string, heads []string) (string, error) {
@@ -222,7 +222,7 @@ func (g Git) mergeOne(ctx context.Context, project, cur, h string) (string, erro
 		return "", err
 	}
 	env := []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}
-	sha, err := g.gitEnv(ctx, project, env, "commit-tree", tree, "-p", cur, "-p", h, "-m", "nightrunner: merge "+h)
+	sha, err := g.gitEnv(ctx, project, env, "commit-tree", tree, "-p", cur, "-p", h, "-m", "gosplan: merge "+h)
 	if err != nil {
 		return "", err
 	}
@@ -348,13 +348,13 @@ func (g Git) checkedOut(ctx context.Context, project, branch string) (bool, erro
 	return false, nil
 }
 
-// Integrate sets branch (which must be under nr/ and not checked out) to
+// Integrate sets branch (which must be under gosplan/ and not checked out) to
 // ComputeBase(baseSHA, heads) and returns the new tip. Heads are merged by
 // SHA; no ref other than branch is read or written. On conflict the branch
 // is set to the last good merge and the error is a *MergeConflict.
 func (g Git) Integrate(ctx context.Context, project, branch, baseSHA string, heads []string) (string, error) {
-	if !strings.HasPrefix(branch, "nr/") {
-		return "", fmt.Errorf("wt: refusing to integrate into %q: branch must be under nr/", branch)
+	if !strings.HasPrefix(branch, "gosplan/") {
+		return "", fmt.Errorf("wt: refusing to integrate into %q: branch must be under gosplan/", branch)
 	}
 	if err := validBranch(ctx, g, project, branch); err != nil {
 		return "", err

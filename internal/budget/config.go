@@ -24,7 +24,7 @@ type Class struct {
 
 // Config is the effective budget config (spec §6.2): every key of
 // budget.toml with defaults filled. EVERY DEFAULT HERE IS POLICY, chosen by
-// the operator or by this spec, not measured: `nr budget` lists the keys
+// the operator or by this spec, not measured: `gosplan budget` lists the keys
 // left at default as "policy defaults in effect".
 //
 // JSON names are the TOML key path below [budget] with '.' replaced by '_'

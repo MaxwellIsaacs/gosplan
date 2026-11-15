@@ -3,8 +3,8 @@
 // in conformance/ to make it pass: the red tests are the target.
 //
 // budget_harness_test.go: helpers for the OPERATION_VITTLES budget tests.
-// Black box like the rest of the suite: the tests drive `nr run`, `nr budget`,
-// `nr replay` and `nr status`, read nr.db with the sqlite3 CLI, read
+// Black box like the rest of the suite: the tests drive `gosplan run`, `gosplan budget`,
+// `gosplan replay` and `gosplan status`, read gosplan.db with the sqlite3 CLI, read
 // <state>/runs/<run>/budget.jsonl (OPERATION_VITTLES/spec.md §16) and the
 // fake's ledger. The fake emits rate_limit_event / api_retry lines and result
 // usage from the scenario (spec.md §20). Nothing spends plan usage.
@@ -46,7 +46,7 @@ func bgSidecar(t *testing.T, specDir, id, extra string) {
 	writeFile(t, specDir, "prompts/"+id+".task.toml", readFile(t, p)+extra)
 }
 
-// bgPool is one pool entry of a decision (budget.PoolResult) or of `nr budget`.
+// bgPool is one pool entry of a decision (budget.PoolResult) or of `gosplan budget`.
 type bgPool struct {
 	Pool         string   `json:"pool"`
 	Level        *float64 `json:"level"`
@@ -246,7 +246,7 @@ func bgParkFix(t *testing.T, reset int) (*runFix, string) {
 	return f, bgConfig(t, "stale_after = \"10m\"\n", "[budget.cold]\nunit_fraction = 0.05\n")
 }
 
-// bgStartWatched starts `nr run` like startNR and also reports its exit.
+// bgStartWatched starts `gosplan run` like startNR and also reports its exit.
 func bgStartWatched(f *runFix, extra ...string) (*exec.Cmd, <-chan struct{}) {
 	cmd := f.startNR(extra...)
 	done := make(chan struct{})
@@ -268,10 +268,10 @@ func bgExited(done <-chan struct{}) bool {
 
 func bgStop(cmd *exec.Cmd) { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 
-// bgJSON runs nr with args and decodes stdout as a JSON object.
+// bgJSON runs gosplan with args and decodes stdout as a JSON object.
 func bgJSON(t *testing.T, f *runFix, what string, args ...string) map[string]any {
 	t.Helper()
-	res := nr(t, f.project, f.env(), args...)
+	res := gosplan(t, f.project, f.env(), args...)
 	if res.code != 0 {
 		t.Fatalf("%s: want exit 0, got %s", what, res)
 	}

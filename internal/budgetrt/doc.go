@@ -15,6 +15,6 @@
 // estimate and does not cap plan usage; every budget default is policy, not
 // measurement; headroom is headroom at the horizon (the reset only when the
 // decision's horizon_basis says so); admission reduces rate-limit stalls, it
-// does not prevent them; and `nr replay --check` proves that a recorded
+// does not prevent them; and `gosplan replay --check` proves that a recorded
 // decision follows from its recorded inputs, not that the inputs were true.
 package budgetrt

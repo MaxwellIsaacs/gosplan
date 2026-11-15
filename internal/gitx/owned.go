@@ -81,7 +81,7 @@ func (o Owned) FetchFrom(ctx context.Context, srcDir, base, head, home string) e
 		"-c", "core.hooksPath=/dev/null",
 		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc",
 		"--no-recurse-submodules", src,
-		base+":refs/nr/base", head+":refs/nr/head")
+		base+":refs/gosplan/base", head+":refs/gosplan/head")
 	cmd.Env = transferEnv(home)
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
@@ -93,7 +93,7 @@ func (o Owned) FetchFrom(ctx context.Context, srcDir, base, head, home string) e
 	// base has to be readable. Otherwise the copy is incomplete.
 	// Check the refs the fetch was asked to create, not just the objects: a
 	// rejected ref update leaves its objects behind.
-	for ref, sha := range map[string]string{"refs/nr/base": base, "refs/nr/head": head} {
+	for ref, sha := range map[string]string{"refs/gosplan/base": base, "refs/gosplan/head": head} {
 		got, err := o.run("rev-parse", "--verify", ref+"^{commit}")
 		if err != nil || got != sha {
 			return fmt.Errorf("gitx: %s not created at %s after transfer", ref, sha)

@@ -15,22 +15,22 @@ import (
 )
 
 // slowCheck makes the project's test gate take secs seconds, so a test can
-// kill nr run while a task is verifying.
+// kill gosplan run while a task is verifying.
 func (f *advFix) slowCheck(secs int) {
 	f.t.Helper()
 	write(f.t, f.project, "check.sh", "sleep "+strconv.Itoa(secs)+"; echo done >> "+f.logf+".checks; ls fake-*.txt >/dev/null 2>&1 && ! grep -q BAD fake-*.txt\n")
 	git(f.t, f.project, "commit", "-q", "-am", "slow check")
 }
 
-// start launches nr run (extra flags appended) without waiting for it.
+// start launches gosplan run (extra flags appended) without waiting for it.
 func (f *advFix) start(extra []string, env ...string) *exec.Cmd {
 	f.t.Helper()
 	args := append([]string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
-		"--claude", f.fake, "--nr-bin", f.nr, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "30s",
+		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "30s",
 		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false"}, extra...)
-	cmd := exec.Command(f.nr, args...)
+	cmd := exec.Command(f.gosplan, args...)
 	cmd.Dir = f.project
-	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "nr.db"),
+	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "gosplan.db"),
 		"SQLITE3=" + f.sqlite3}, env...)...)
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
@@ -43,7 +43,7 @@ func (f *advFix) start(extra []string, env ...string) *exec.Cmd {
 // returns its trimmed output.
 func (f *advFix) sql(q string) string {
 	f.t.Helper()
-	out, err := exec.Command(f.sqlite3, "-cmd", ".timeout 5000", filepath.Join(f.state, "nr.db"), q).CombinedOutput()
+	out, err := exec.Command(f.sqlite3, "-cmd", ".timeout 5000", filepath.Join(f.state, "gosplan.db"), q).CombinedOutput()
 	if err != nil {
 		f.t.Fatalf("sqlite3 %q: %v\n%s", q, err, out)
 	}
@@ -55,8 +55,8 @@ func (f *advFix) waitSQL(q, want string) {
 	f.t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(filepath.Join(f.state, "nr.db")); err == nil {
-			out, err := exec.Command(f.sqlite3, "-cmd", ".timeout 2000", filepath.Join(f.state, "nr.db"), q).Output()
+		if _, err := os.Stat(filepath.Join(f.state, "gosplan.db")); err == nil {
+			out, err := exec.Command(f.sqlite3, "-cmd", ".timeout 2000", filepath.Join(f.state, "gosplan.db"), q).Output()
 			if err == nil && strings.TrimSpace(string(out)) == want {
 				return
 			}
@@ -66,7 +66,7 @@ func (f *advFix) waitSQL(q, want string) {
 	f.t.Fatalf("%q never returned %q\nadv.log:\n%s", q, want, f.log())
 }
 
-// crash SIGKILLs nr run (only the orchestrator: its workers and verifies
+// crash SIGKILLs gosplan run (only the orchestrator: its workers and verifies
 // run in their own process groups and survive, as after a real crash).
 func (f *advFix) crash(cmd *exec.Cmd) {
 	f.t.Helper()
@@ -77,7 +77,7 @@ func (f *advFix) crash(cmd *exec.Cmd) {
 // runID is the only run in the state dir.
 func (f *advFix) runID() string { return f.sql("SELECT id FROM runs") }
 
-// killVerifies SIGKILLs every `nr verify` left running on this fixture's
+// killVerifies SIGKILLs every `gosplan verify` left running on this fixture's
 // project (cleanup for crash tests).
 func (f *advFix) killVerifies() {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
@@ -94,7 +94,7 @@ func (f *advFix) killVerifies() {
 }
 
 // scoperesume (re-review finding 1): the worker edits README outside its
-// scope; nr run is killed during verify; scope_json is set to null while it
+// scope; gosplan run is killed during verify; scope_json is set to null while it
 // is down. Before: the resume re-verified unrestricted and integrated the
 // README edit, complete, exit 0. Now the resume halts state_tampered naming
 // the scope and nothing is integrated.
@@ -115,7 +115,7 @@ func TestRunE2EResumeForgedScope(t *testing.T) {
 }
 
 // Crash loop (re-review finding 4): the worker's attempt is lost every time
-// nr run dies (here: kill -9 while it runs; a worker could do it itself).
+// gosplan run dies (here: kill -9 while it runs; a worker could do it itself).
 // Lost attempts are refunded, so before, every resume relaunched it at full
 // quota, forever. Now, once the task has MaxAttempts (2) lost/start_failed
 // attempts, the next dispatch blocks it `infrastructure` and the run halts.
@@ -169,11 +169,11 @@ func procAlive(pid int) bool {
 	return i < 0 || !strings.HasPrefix(strings.TrimSpace(string(b[i+1:])), "Z")
 }
 
-// crashleader (re-review finding 5a): nr run is killed while the worker
+// crashleader (re-review finding 5a): gosplan run is killed while the worker
 // runs; the worker's leader then exits, leaving a same-group child that
-// dropped NR_ATTEMPT_NONCE. Before: the resume skipped the group kill
+// dropped GOSPLAN_ATTEMPT_NONCE. Before: the resume skipped the group kill
 // (the leader no longer passed Owns) and the child survived. Now the group
-// is killed because a member still carries the run (NR_RUN).
+// is killed because a member still carries the run (GOSPLAN_RUN).
 func TestRunE2EResumeKillsGroupOfDeadLeader(t *testing.T) {
 	f := newAdvFix(t, "1.a", "1.a")
 	cmd := f.start(nil, "ADV_MODE=dropnonce")
@@ -204,7 +204,7 @@ func TestRunE2EResumeKillsGroupOfDeadLeader(t *testing.T) {
 	}
 }
 
-// verifyPIDs are the live `nr verify` processes on this fixture's project.
+// verifyPIDs are the live `gosplan verify` processes on this fixture's project.
 func (f *advFix) verifyPIDs() []int {
 	var out []int
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
@@ -220,8 +220,8 @@ func (f *advFix) verifyPIDs() []int {
 	return out
 }
 
-// crashverify (re-review finding 5b): nr run is killed during verify; its
-// `nr verify` survives. Before: the straggler kept running through the
+// crashverify (re-review finding 5b): gosplan run is killed during verify; its
+// `gosplan verify` survives. Before: the straggler kept running through the
 // resume and wrote the same verify/<task>.<n>.* files as the resumed
 // verify (one could-not-verify, a 30s retry; two in a row block the
 // task). Now the resume kills it by its verify nonce before verifying, and
@@ -234,14 +234,14 @@ func TestRunE2EResumeKillsStragglerVerify(t *testing.T) {
 	f.waitSQL("SELECT status FROM tasks WHERE id='1.a'", "verifying")
 	for deadline := time.Now().Add(10 * time.Second); len(f.verifyPIDs()) == 0; {
 		if time.Now().After(deadline) {
-			t.Fatal("no nr verify running")
+			t.Fatal("no gosplan verify running")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	f.crash(cmd)
 	stragglers := f.verifyPIDs()
 	if len(stragglers) == 0 {
-		t.Fatal("the crashed run's nr verify is already gone")
+		t.Fatal("the crashed run's gosplan verify is already gone")
 	}
 	run := f.runID()
 	res := f.runArgs([]string{"--run", run}, "ADV_MODE=happy")
@@ -250,7 +250,7 @@ func TestRunE2EResumeKillsStragglerVerify(t *testing.T) {
 	}
 	for _, p := range stragglers {
 		if procAlive(p) {
-			t.Errorf("straggler nr verify %d survived the resume", p)
+			t.Errorf("straggler gosplan verify %d survived the resume", p)
 		}
 	}
 	// Only the resumed verify's gate finished: the straggler's was killed.
@@ -269,7 +269,7 @@ func TestRunE2EResumeKillsStragglerVerify(t *testing.T) {
 	}
 }
 
-// Old-run resume (re-review finding 6): `nr run --run ID` on a run that
+// Old-run resume (re-review finding 6): `gosplan run --run ID` on a run that
 // already completed, with a log in the old format (no integration_sha=).
 // Before: the resume rewrote it halted state_tampered. Now it reports the
 // recorded status (exit 0 for complete, 1 for halted) and writes nothing.

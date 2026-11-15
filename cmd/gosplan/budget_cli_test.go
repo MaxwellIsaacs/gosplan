@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // budgetCLICapture runs f with os.Stdout and os.Stderr redirected and
@@ -36,12 +36,12 @@ func budgetCLICapture(t *testing.T, f func() int) (code int, stdout, stderr stri
 	return code, <-outc, <-errc
 }
 
-// budgetV1StateDir makes a state dir whose nr.db is a DYNAMO-era file
+// budgetV1StateDir makes a state dir whose gosplan.db is a DYNAMO-era file
 // (user_version 1, no budget tables) and returns the dir.
 func budgetV1StateDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "nr.db")+"?_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "gosplan.db")+"?_pragma=journal_mode(WAL)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ CREATE TABLE runs (id TEXT PRIMARY KEY, spec_id INTEGER NOT NULL, project TEXT N
 	return dir
 }
 
-// TestBudgetCLIExplainNoStateDir: `nr budget explain` with no state
+// TestBudgetCLIExplainNoStateDir: `gosplan budget explain` with no state
 // database, or with no TASK, exits 2.
 func TestBudgetCLIExplainNoStateDir(t *testing.T) {
 	empty := t.TempDir()
@@ -78,7 +78,7 @@ func TestBudgetCLIExplainNoStateDir(t *testing.T) {
 	}
 	code, _, _ = budgetCLICapture(t, func() int { return dispatch([]string{"budget", "bogus"}) })
 	if code != exitError {
-		t.Errorf("nr budget bogus: code %d, want 2", code)
+		t.Errorf("gosplan budget bogus: code %d, want 2", code)
 	}
 }
 
@@ -98,25 +98,25 @@ func TestBudgetCLIV1StateDir(t *testing.T) {
 			t.Errorf("%v: code %d stdout %q stderr %q", args, code, stdout, stderr)
 		}
 	}
-	s, err := state.OpenReadOnly(filepath.Join(dir, "nr.db"))
+	s, err := state.OpenReadOnly(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	if v := s.SchemaVersion(); v != 1 {
-		t.Fatalf("nr budget migrated the file: schema version %d", v)
+		t.Fatalf("gosplan budget migrated the file: schema version %d", v)
 	}
 }
 
-// TestBudgetCLIReplayHelp: `nr replay --help` lists --budget-log, and the
-// top-level usage names the nr budget commands.
+// TestBudgetCLIReplayHelp: `gosplan replay --help` lists --budget-log, and the
+// top-level usage names the gosplan budget commands.
 func TestBudgetCLIReplayHelp(t *testing.T) {
 	_, _, stderr := budgetCLICapture(t, func() int { return dispatch([]string{"replay", "--help"}) })
 	if !strings.Contains(stderr, "-budget-log") {
-		t.Fatalf("nr replay --help does not list --budget-log:\n%s", stderr)
+		t.Fatalf("gosplan replay --help does not list --budget-log:\n%s", stderr)
 	}
 	_, _, stderr = budgetCLICapture(t, func() int { return dispatch(nil) })
-	for _, want := range []string{"nr budget [", "nr budget explain TASK", "nr budget calibrate", "--budget-log FILE"} {
+	for _, want := range []string{"gosplan budget [", "gosplan budget explain TASK", "gosplan budget calibrate", "--budget-log FILE"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("usage lacks %q:\n%s", want, stderr)
 		}

@@ -15,7 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 // Line is one decoded stream line. Raw holds the whole line.
@@ -97,11 +97,11 @@ func ParseResult(l Line) (Result, error) {
 	}, nil
 }
 
-const blockedPrefix = "NR_BLOCKED:"
+const blockedPrefix = "GOSPLAN_BLOCKED:"
 
 // BlockedRequest returns the reason from the last line of r.Result that starts
-// with "NR_BLOCKED:" (after trimming spaces) and states a real blocker. A line
-// whose reason only says there is none ("NR_BLOCKED: none - task complete") is
+// with "GOSPLAN_BLOCKED:" (after trimming spaces) and states a real blocker. A line
+// whose reason only says there is none ("GOSPLAN_BLOCKED: none - task complete") is
 // not a block and is skipped, so an earlier real block still counts. ok is
 // false if there is none.
 func (r Result) BlockedRequest() (reason string, ok bool) {

@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
 )
 
 // Replay recomputes every budget decision, breaker change and fit in evs

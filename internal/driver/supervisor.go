@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/streamjson"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/streamjson"
 )
 
 // heartbeatInterval is the minimum spacing of heartbeat writes per lease.
@@ -67,7 +67,7 @@ type Supervisor struct {
 // and returns h.Wait() with Stalled set when it killed for inactivity.
 //
 // Heartbeats are written by their own goroutine: a write waiting on a
-// locked nr.db (busy_timeout) never stalls reading the worker's stdout. A
+// locked gosplan.db (busy_timeout) never stalls reading the worker's stdout. A
 // beat due while the previous one is still being written is dropped.
 func (s *Supervisor) Run(ctx context.Context, ref core.AttemptRef, h core.Handle) core.Exit {
 	timeout := s.StallTimeout

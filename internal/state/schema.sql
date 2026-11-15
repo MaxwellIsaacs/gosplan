@@ -37,7 +37,7 @@ CREATE TABLE tasks (
   worktree            TEXT,
   head_sha            TEXT,                          -- last resolved head
   attempts_used       INTEGER NOT NULL DEFAULT 0,
-  verify_errors       INTEGER NOT NULL DEFAULT 0,    -- consecutive nr verify exit-2 results
+  verify_errors       INTEGER NOT NULL DEFAULT 0,    -- consecutive gosplan verify exit-2 results
   last_failure        TEXT,                          -- summary fed to the next attempt's prompt
   blocked_reason      TEXT,
   PRIMARY KEY (run_id, id)
@@ -70,10 +70,10 @@ CREATE TABLE attempts (
   cost_usd_estimate  REAL,                           -- client-side list-price estimate, not billing
   usage_json         TEXT,
   stream_path        TEXT,                           -- raw stream-json capture
-  blocked_request    TEXT,                           -- reason from an NR_BLOCKED line
+  blocked_request    TEXT,                           -- reason from an GOSPLAN_BLOCKED line
   head_sha           TEXT,
   verdict_result     TEXT CHECK (verdict_result IN ('pass','fail','error')),
-  verdict_json       TEXT,                           -- stdout of nr verify --json
+  verdict_json       TEXT,                           -- stdout of gosplan verify --json
   failed_gates_json  TEXT,
   attestation_path   TEXT,
   mutation_json      TEXT,                           -- advisory, never decides
@@ -92,7 +92,7 @@ CREATE TABLE leases (
   heartbeat_at TEXT NOT NULL,
   -- Added after v1 shipped; last, in the order migrateLeases adds them, so a
   -- fresh and a migrated DB have the same column order.
-  nonce        TEXT,                                 -- NR_ATTEMPT_NONCE given to the worker, set in the dispatch tx
+  nonce        TEXT,                                 -- GOSPLAN_ATTEMPT_NONCE given to the worker, set in the dispatch tx
   start_time   INTEGER,                              -- /proc/<pid>/stat field 22 of the leader
   PRIMARY KEY (run_id, task_id)
 );

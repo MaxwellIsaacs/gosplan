@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 var budgetTestNow = time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
@@ -22,7 +22,7 @@ var budgetTestNow = time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 func budgetSeed(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	s, err := state.Open(filepath.Join(dir, "nr.db"))
+	s, err := state.Open(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func poolByName(t *testing.T, m map[string]any, name string) map[string]any {
 func TestBudgetShowJSON(t *testing.T) {
 	dir := budgetSeed(t)
 	m := budgetJSON(t, "--state-dir", dir, "--json")
-	if m["schema"] != "nightrunner.budget/v1" || m["mode"] != "observe" {
+	if m["schema"] != "gosplan.budget/v1" || m["mode"] != "observe" {
 		t.Fatalf("schema/mode: %v %v", m["schema"], m["mode"])
 	}
 	for _, k := range []string{"config_sha256", "policy_defaults", "now", "pools", "reservations", "breakers", "estimates", "fits", "notes"} {
@@ -210,7 +210,7 @@ func TestBudgetExplainParked(t *testing.T) {
 	dir := budgetSeed(t)
 	cfg := budgetEnforceConfig(t)
 	m := budgetJSON(t, "explain", "2.a", "--state-dir", dir, "--model", "opus", "--budget-config", cfg, "--json")
-	if m["schema"] != "nightrunner.budget-explain/v1" || m["admit"] != false || m["task"] != "2.a" || m["status"] != "pending" {
+	if m["schema"] != "gosplan.budget-explain/v1" || m["admit"] != false || m["task"] != "2.a" || m["status"] != "pending" {
 		t.Fatalf("explain: %v", m)
 	}
 	if m["rule"] != "headroom" {
@@ -239,7 +239,7 @@ func TestBudgetExplainParked(t *testing.T) {
 		t.Errorf("verdict line %q", last)
 	}
 	// explain never writes an event.
-	s, err := state.OpenReadOnly(filepath.Join(dir, "nr.db"))
+	s, err := state.OpenReadOnly(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

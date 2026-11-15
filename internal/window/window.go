@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/streamjson"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/streamjson"
 )
 
 const rawLimit = 8 << 10

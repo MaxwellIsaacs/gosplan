@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // statusSeed creates a state dir holding two runs (old, then new) and returns it.
 func statusSeed(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	s, err := state.Open(filepath.Join(dir, "nr.db"))
+	s, err := state.Open(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func statusSeed(t *testing.T) string {
 	return dir
 }
 
-// statusRun runs `nr status` with args and captures stdout.
+// statusRun runs `gosplan status` with args and captures stdout.
 func statusRun(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	old := os.Stdout
@@ -93,14 +93,14 @@ func TestStatusMissingDB(t *testing.T) {
 	if code != 2 || out != "" || !strings.Contains(string(msg), "no state database") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 2, nothing, 'no state database'", code, out, msg)
 	}
-	if _, err := os.Stat(filepath.Join(d, "nr.db")); !os.IsNotExist(err) {
-		t.Errorf("nr status created nr.db: %v", err)
+	if _, err := os.Stat(filepath.Join(d, "gosplan.db")); !os.IsNotExist(err) {
+		t.Errorf("gosplan status created gosplan.db: %v", err)
 	}
 }
 
 func TestStatusDoesNotWrite(t *testing.T) {
 	d := statusSeed(t)
-	db := filepath.Join(d, "nr.db")
+	db := filepath.Join(d, "gosplan.db")
 	// Backdate so an mtime update would be visible.
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)
 	if err := os.Chtimes(db, old, old); err != nil {
@@ -129,7 +129,7 @@ func TestStatusWriteReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r struct{ Schema string }
-	if err := json.Unmarshal(b, &r); err != nil || r.Schema != "nightrunner.run-report/v1" {
+	if err := json.Unmarshal(b, &r); err != nil || r.Schema != "gosplan.run-report/v1" {
 		t.Errorf("report.json: %v %s", err, b)
 	}
 }

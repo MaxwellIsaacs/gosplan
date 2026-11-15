@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
 )
 
 // quietHandle is an in-memory core.Handle: it prints its lines, stays

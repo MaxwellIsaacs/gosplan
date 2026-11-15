@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/driver"
-	"forgejo.local/max/nightrunner/internal/reconcile"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/driver"
+	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // Halt reasons the gate stores (the reconciler appends ": parked <ids>").
@@ -73,7 +73,7 @@ func (g *Gate) Tick(ctx context.Context, now time.Time) (budget.Halt, error) {
 		return g.Halt(), err
 	}
 	if ferr := g.Flush(context.WithoutCancel(ctx)); ferr != nil {
-		fmt.Fprintf(g.o.Stderr, "nr run: warning: budget: flush %s: %v\n", g.logPath, ferr)
+		fmt.Fprintf(g.o.Stderr, "gosplan run: warning: budget: flush %s: %v\n", g.logPath, ferr)
 	}
 	if probe {
 		g.startProbe(ctx)
@@ -228,7 +228,7 @@ func (g *Gate) startProbe(ctx context.Context) {
 			_, _, err := g.event(tx, now, "", budgetlog.TypeProbe, ev)
 			return err
 		}); err != nil {
-			fmt.Fprintf(g.o.Stderr, "nr run: warning: budget: probe event: %v\n", err)
+			fmt.Fprintf(g.o.Stderr, "gosplan run: warning: budget: probe event: %v\n", err)
 		}
 	}()
 }

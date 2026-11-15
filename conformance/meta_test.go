@@ -116,11 +116,11 @@ func TestMetaClausesAndRedTable(t *testing.T) {
 	clauses := loadClauses(t)
 	red := loadRED(t)
 	tests, problems := suiteTests(t)
-	// NR_CONF_META_PARTIAL=1 is for building the suite in parallel tasks
+	// GOSPLAN_CONF_META_PARTIAL=1 is for building the suite in parallel tasks
 	// (OPERATION_CONFORMANCE tier 2): it drops only the two whole-suite
 	// checks (every RED.md row has a test, every clause has a test).
 	// conformance/run.sh never sets it.
-	partial := os.Getenv("NR_CONF_META_PARTIAL") == "1"
+	partial := os.Getenv("GOSPLAN_CONF_META_PARTIAL") == "1"
 	covered := map[string]bool{}
 	for name, cl := range tests {
 		_, isRed := red[name]

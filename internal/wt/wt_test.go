@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -68,7 +68,7 @@ func TestWtPrepareMergesDeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Branch != "nr/r1/t1" || p.Dir != filepath.Join(root, "r1", "t1") {
+	if p.Branch != "gosplan/r1/t1" || p.Dir != filepath.Join(root, "r1", "t1") {
 		t.Fatalf("prepared = %+v", p)
 	}
 	for _, f := range []string{"d1.txt", "d2.txt", "a.txt"} {
@@ -124,7 +124,7 @@ func TestWtPrepareConflict(t *testing.T) {
 	if _, serr := os.Stat(filepath.Join(root, "r1", "t1")); !os.IsNotExist(serr) {
 		t.Errorf("worktree dir left behind: %v", serr)
 	}
-	if out := git(t, repo, "branch", "--list", "nr/r1/t1"); out != "" {
+	if out := git(t, repo, "branch", "--list", "gosplan/r1/t1"); out != "" {
 		t.Errorf("branch left behind: %q", out)
 	}
 	if out := git(t, repo, "worktree", "list", "--porcelain"); strings.Contains(out, "r1/t1") {
@@ -171,11 +171,11 @@ func TestWtIntegrateOrderAndNoMaster(t *testing.T) {
 	h2 := branchWith(t, repo, base, "h2", "h2.txt", "2\n")
 	h3 := branchWith(t, repo, base, "h3", "h3.txt", "3\n")
 	ctx := context.Background()
-	tip, err := Git{}.Integrate(ctx, repo, "nr/r1/integration", base, []string{h1, h2, h3})
+	tip, err := Git{}.Integrate(ctx, repo, "gosplan/r1/integration", base, []string{h1, h2, h3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := git(t, repo, "rev-parse", "nr/r1/integration"); got != tip {
+	if got := git(t, repo, "rev-parse", "gosplan/r1/integration"); got != tip {
 		t.Errorf("branch at %s, returned tip %s", got, tip)
 	}
 	for _, h := range []string{h1, h2, h3} {
@@ -192,7 +192,7 @@ func TestWtIntegrateOrderAndNoMaster(t *testing.T) {
 		t.Errorf("checked-out branch is %s", got)
 	}
 	// Integrating again with fewer heads resets the branch to base first.
-	tip2, err := Git{}.Integrate(ctx, repo, "nr/r1/integration", base, []string{h1})
+	tip2, err := Git{}.Integrate(ctx, repo, "gosplan/r1/integration", base, []string{h1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,11 +211,11 @@ func TestWtIntegrateConflictKeepsLastGood(t *testing.T) {
 	repo, base := newRepo(t)
 	h1 := branchWith(t, repo, base, "h1", "a.txt", "one\nA\nthree\n")
 	h2 := branchWith(t, repo, base, "h2", "a.txt", "one\nB\nthree\n")
-	tip, err := Git{}.Integrate(context.Background(), repo, "nr/r1/integration", base, []string{h1, h2})
+	tip, err := Git{}.Integrate(context.Background(), repo, "gosplan/r1/integration", base, []string{h1, h2})
 	if !errors.Is(err, core.ErrMergeConflict) || !strings.Contains(err.Error(), h2) {
 		t.Fatalf("err = %v, tip %q", err, tip)
 	}
-	if got := git(t, repo, "rev-parse", "nr/r1/integration"); got != h1 {
+	if got := git(t, repo, "rev-parse", "gosplan/r1/integration"); got != h1 {
 		t.Errorf("branch at %s, want last good merge %s", got, h1)
 	}
 	if out := git(t, repo, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {
@@ -223,7 +223,7 @@ func TestWtIntegrateConflictKeepsLastGood(t *testing.T) {
 	}
 }
 
-func TestWtIntegrateRefusesNonNrBranch(t *testing.T) {
+func TestWtIntegrateRefusesNonGosplanBranch(t *testing.T) {
 	repo, base := newRepo(t)
 	h1 := branchWith(t, repo, base, "h1", "h1.txt", "1\n")
 	for _, b := range []string{"master", "main", "feature/x"} {
@@ -238,8 +238,8 @@ func TestWtIntegrateRefusesNonNrBranch(t *testing.T) {
 
 func TestWtIntegrateRefusesCheckedOutBranch(t *testing.T) {
 	repo, base := newRepo(t)
-	git(t, repo, "checkout", "-q", "-b", "nr/r1/live")
-	if _, err := (Git{}).Integrate(context.Background(), repo, "nr/r1/live", base, nil); err == nil {
+	git(t, repo, "checkout", "-q", "-b", "gosplan/r1/live")
+	if _, err := (Git{}).Integrate(context.Background(), repo, "gosplan/r1/live", base, nil); err == nil {
 		t.Error("want error for a checked-out branch")
 	}
 }

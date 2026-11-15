@@ -6,12 +6,12 @@ import (
 	"os"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // Preamble is the harness text DefaultPrompt puts before every task prompt
 // (spec.md §8 and §16 rules).
-const Preamble = `You are a worker in an automated nightrunner run. There is no human at the
+const Preamble = `You are a worker in an automated gosplan run. There is no human at the
 terminal. An independent verifier checks your branch after you exit; its
 verdict is the only one that counts.
 
@@ -22,9 +22,9 @@ Rules:
   earlier task (*_test.go, tests/**, testdata/**). You may add new ones.
 - Commit your work on the current branch before you finish.
 - If the task cannot be done honestly, end your final message with a line
-  NR_BLOCKED: <reason>
+  GOSPLAN_BLOCKED: <reason>
   and stop. Do not fake a result. If you finished, do not write an
-  NR_BLOCKED line at all, not even "NR_BLOCKED: none".
+  GOSPLAN_BLOCKED line at all, not even "GOSPLAN_BLOCKED: none".
 `
 
 // failureHeader introduces the previous attempt's failure summary. The

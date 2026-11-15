@@ -2,11 +2,11 @@
 // by hand. Later operations must not edit, weaken, skip or delete any test
 // in conformance/ to make it pass: the red tests are the target.
 //
-// runfix_test.go: fixtures for the `nr run` / `nr status` tests (DYNAMO).
+// runfix_test.go: fixtures for the `gosplan run` / `gosplan status` tests (DYNAMO).
 // A spec dir and a project repo are generated per test; the worker is the
 // suite's fakeclaude, driven by a scenario file; the tests read only the
-// documented outputs (exit code, report.json / `nr status --json`, the state
-// dir layout of spec.md §15, nr.db via sqlite3, events.jsonl) and the fake's
+// documented outputs (exit code, report.json / `gosplan status --json`, the state
+// dir layout of spec.md §15, gosplan.db via sqlite3, events.jsonl) and the fake's
 // own ledger.
 package conformance
 
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-// makeSpec writes a nightrunner spec dir: spec.md, prompts/sequence.txt and
+// makeSpec writes a gosplan spec dir: spec.md, prompts/sequence.txt and
 // for every task id in seq a prompt and a sidecar with a one-line scope,
 // allow_new_protected = true, and `deps` when deps has the id.
 func makeSpec(t *testing.T, seq string, deps map[string][]string) string {
@@ -87,11 +87,11 @@ func (f *runFix) env() []string {
 	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir()}
 }
 
-// args is the standard `nr run` invocation (5.a flags) plus extra; a later
+// args is the standard `gosplan run` invocation (5.a flags) plus extra; a later
 // flag of the same name wins, as with Go's flag package.
 func (f *runFix) args(extra ...string) []string {
 	a := []string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
-		"--claude", fakeClaude, "--nr-bin", nrBin,
+		"--claude", fakeClaude, "--gosplan-bin", nrBin,
 		"--max-parallel", "3", "--max-attempts", "2",
 		"--stall-timeout", "3s", "--retry-base", "1s",
 		"--mutation", "off", "--usage-probe=false",
@@ -99,26 +99,26 @@ func (f *runFix) args(extra ...string) []string {
 	return append(a, extra...)
 }
 
-// runNR runs `nr run` to completion (bounded at 5 minutes).
+// runNR runs `gosplan run` to completion (bounded at 5 minutes).
 func (f *runFix) runNR(extra ...string) result {
 	f.t.Helper()
 	return run(f.t, 5*time.Minute, f.project, f.env(), append([]string{nrBin}, f.args(extra...)...)...)
 }
 
-// startNR starts `nr run` in its own process group and returns it running.
+// startNR starts `gosplan run` in its own process group and returns it running.
 func (f *runFix) startNR(extra ...string) *exec.Cmd {
 	f.t.Helper()
 	cmd := exec.Command(nrBin, f.args(extra...)...)
 	cmd.Dir = f.project
 	cmd.Env = append(os.Environ(), f.env()...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	logf, err := os.Create(filepath.Join(f.t.TempDir(), "nr-run.log"))
+	logf, err := os.Create(filepath.Join(f.t.TempDir(), "gosplan-run.log"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
-		f.t.Fatalf("start nr run: %v", err)
+		f.t.Fatalf("start gosplan run: %v", err)
 	}
 	f.t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -211,9 +211,9 @@ func (f *runFix) onlyRun() string {
 	return ids[0]
 }
 
-func (f *runFix) db() string { return filepath.Join(f.state, "nr.db") }
+func (f *runFix) db() string { return filepath.Join(f.state, "gosplan.db") }
 
-// report is the documented run report (spec.md §13, nightrunner.run-report/v1).
+// report is the documented run report (spec.md §13, gosplan.run-report/v1).
 type report struct {
 	Schema            string    `json:"schema"`
 	Run               string    `json:"run"`
@@ -269,17 +269,17 @@ type rWindow struct {
 	AgeSeconds  *float64 `json:"age_seconds"`
 }
 
-// status runs `nr status --state-dir S --json` and decodes the report.
+// status runs `gosplan status --state-dir S --json` and decodes the report.
 func (f *runFix) status(extra ...string) (report, map[string]any) {
 	f.t.Helper()
-	res := nr(f.t, f.project, f.env(), append([]string{"status", "--state-dir", f.state, "--json"}, extra...)...)
+	res := gosplan(f.t, f.project, f.env(), append([]string{"status", "--state-dir", f.state, "--json"}, extra...)...)
 	if res.code != 0 {
-		f.t.Fatalf("nr status --json: want exit 0, got %s", res)
+		f.t.Fatalf("gosplan status --json: want exit 0, got %s", res)
 	}
 	var r report
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(res.stdout), &r); err != nil {
-		f.t.Fatalf("nr status --json is not a report: %v\n%s", err, res)
+		f.t.Fatalf("gosplan status --json is not a report: %v\n%s", err, res)
 	}
 	_ = json.Unmarshal([]byte(res.stdout), &raw)
 	return r, raw
@@ -296,7 +296,7 @@ func (r report) task(t *testing.T, id string) rTask {
 	return rTask{}
 }
 
-// mustComplete asserts `nr run` exited 0 (run complete), the documented
+// mustComplete asserts `gosplan run` exited 0 (run complete), the documented
 // success code (5.a: exit 0 complete, 1 halted, 2 error or aborted).
 func mustExit(t *testing.T, what string, res result, want int) {
 	t.Helper()

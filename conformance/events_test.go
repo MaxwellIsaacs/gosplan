@@ -3,7 +3,7 @@
 // in conformance/ to make it pass: the red tests are the target.
 //
 // events_test.go: GREEN NOW. The M1 event log, driven only through
-// `nr verify --log` and `nr replay`.
+// `gosplan verify --log` and `gosplan replay`.
 package conformance
 
 import (
@@ -31,7 +31,7 @@ func honestRepo(t *testing.T) *repo {
 func verifyLog(t *testing.T, r *repo, log string, extra ...string) result {
 	t.Helper()
 	args := append([]string{"verify", "--project", r.dir, "--task", "1.a", "--base", r.base, "--head", r.head(), "--log", log}, extra...)
-	return nr(t, r.dir, []string{"TMPDIR=" + t.TempDir()}, args...)
+	return gosplan(t, r.dir, []string{"TMPDIR=" + t.TempDir()}, args...)
 }
 
 var gateOrder = []string{"object_integrity", "committed_work", "locked_paths", "protected_paths", "scope", "commands_present", "clean_checkout", "cmd:test"}
@@ -46,7 +46,7 @@ func TestEventEnvelopeAndWriterOrder(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "events.jsonl")
 	res := verifyLog(t, r, log, "--run", "20261028-010203-abcd", "--attempt", "1", "--task-base", r.base)
 	if res.code != 0 {
-		t.Fatalf("nr verify --log: want exit 0, got %s", res)
+		t.Fatalf("gosplan verify --log: want exit 0, got %s", res)
 	}
 	// Strict envelope: every line has exactly the documented keys.
 	for i, line := range strings.Split(strings.TrimSpace(readFile(t, log)), "\n") {
@@ -183,8 +183,8 @@ func TestEventConcurrentWritersKeepSeq(t *testing.T) {
 			t.Fatalf("position %d has seq %d", i+1, ev.Seq)
 		}
 	}
-	if res := nr(t, "", nil, "replay", "--log", log); res.code != 0 {
-		t.Fatalf("nr replay must accept the concurrently written log: %s", res)
+	if res := gosplan(t, "", nil, "replay", "--log", log); res.code != 0 {
+		t.Fatalf("gosplan replay must accept the concurrently written log: %s", res)
 	}
 }
 
@@ -211,7 +211,7 @@ func TestEventWriterWaitsForFlock(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
-		t.Fatalf("nr verify finished (%v) while another process held the log's flock", err)
+		t.Fatalf("gosplan verify finished (%v) while another process held the log's flock", err)
 	case <-time.After(3 * time.Second):
 	}
 	if fi, _ := os.Stat(log); fi.Size() != 0 {
@@ -221,11 +221,11 @@ func TestEventWriterWaitsForFlock(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("nr verify after unlock: %v", err)
+			t.Fatalf("gosplan verify after unlock: %v", err)
 		}
 	case <-time.After(2 * time.Minute):
 		_ = cmd.Process.Kill()
-		t.Fatal("nr verify did not finish after the lock was released")
+		t.Fatal("gosplan verify did not finish after the lock was released")
 	}
 	if evs := readEvents(t, log); len(evs) != len(gateOrder)+1 || evs[0].Seq != 1 {
 		t.Fatalf("after unlock: want %d events from seq 1, got %d", len(gateOrder)+1, len(evs))
@@ -336,7 +336,7 @@ func TestEventNoLogFlagNoFile(t *testing.T) {
 	}
 	for _, flag := range [][]string{{"--run", "r1"}, {"--attempt", "1"}, {"--task-base", r.base}} {
 		args := append([]string{"verify", "--project", r.dir, "--task", "1.a", "--base", r.base, "--head", r.head()}, flag...)
-		if res := nr(t, wd, nil, args...); res.code != 2 {
+		if res := gosplan(t, wd, nil, args...); res.code != 2 {
 			t.Fatalf("%v without --log: want exit 2, got %s", flag, res)
 		}
 	}
@@ -366,7 +366,7 @@ func ts(task, from, to string) map[string]any {
 	return map[string]any{"task": task, "type": "task_state", "data": map[string]any{"from": from, "to": to}}
 }
 
-// nr replay --check: 0 on match, 1 and the first differing task on mismatch.
+// gosplan replay --check: 0 on match, 1 and the first differing task on mismatch.
 //
 // Clause: 00-event-schema.md#EV-REPLAY
 func TestReplayCheck(t *testing.T) {
@@ -374,10 +374,10 @@ func TestReplayCheck(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "ok.json", `{"1.a":"passed","2.a":"pending"}`)
 	writeFile(t, dir, "bad.json", `{"1.a":"passed","2.a":"running"}`)
-	if res := nr(t, "", nil, "replay", "--log", log, "--state", filepath.Join(dir, "ok.json"), "--check"); res.code != 0 {
+	if res := gosplan(t, "", nil, "replay", "--log", log, "--state", filepath.Join(dir, "ok.json"), "--check"); res.code != 0 {
 		t.Fatalf("matching state: want exit 0, got %s", res)
 	}
-	res := nr(t, "", nil, "replay", "--log", log, "--state", filepath.Join(dir, "bad.json"), "--check")
+	res := gosplan(t, "", nil, "replay", "--log", log, "--state", filepath.Join(dir, "bad.json"), "--check")
 	if res.code != 1 || !strings.Contains(res.stdout, "2.a") {
 		t.Fatalf("mismatch: want exit 1 naming task 2.a, got %s", res)
 	}
@@ -399,13 +399,13 @@ func TestReplayRejectsInvalidLogs(t *testing.T) {
 	for name, evs := range cases {
 		t.Run(strings.ReplaceAll(name, " ", "_"), func(t *testing.T) {
 			log := writeLog(t, evs)
-			if res := nr(t, "", nil, "replay", "--log", log); res.code == 0 {
-				t.Fatalf("%s: nr replay must reject the log, got %s", name, res)
+			if res := gosplan(t, "", nil, "replay", "--log", log); res.code == 0 {
+				t.Fatalf("%s: gosplan replay must reject the log, got %s", name, res)
 			}
 		})
 	}
 	ok := writeLog(t, []map[string]any{ts("1.a", "", "pending"), {"task": "1.a", "type": "verdict", "data": map[string]any{"tree_sha": "x", "result": "fail", "failed_gates": []string{"scope"}}}})
-	if res := nr(t, "", nil, "replay", "--log", ok); res.code != 0 {
+	if res := gosplan(t, "", nil, "replay", "--log", ok); res.code != 0 {
 		t.Fatalf("a valid log must be accepted: %s", res)
 	}
 }

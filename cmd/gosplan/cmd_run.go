@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/runner"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/runner"
 )
 
 // onOff is a boolean flag that also accepts on/off (--usage-probe=off).
@@ -38,13 +38,13 @@ func (b *onOff) Set(v string) error {
 	return nil
 }
 
-// cmdRun implements `nr run`: exit 0 complete, 1 halted, 2 error or aborted.
+// cmdRun implements `gosplan run`: exit 0 complete, 1 halted, 2 error or aborted.
 func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var o runner.Options
 	fs.StringVar(&o.SpecDir, "spec", "", "spec directory (prompts/sequence.txt, prompts/<id>.md)")
 	fs.StringVar(&o.Project, "project", "", "project git repo")
-	fs.StringVar(&o.StateDir, "state-dir", "", "state directory (default $XDG_STATE_HOME/nightrunner/<project>-<hash>)")
+	fs.StringVar(&o.StateDir, "state-dir", "", "state directory (default $XDG_STATE_HOME/gosplan/<project>-<hash>)")
 	d := runner.Defaults
 	fs.StringVar(&o.BaseRef, "base", d.BaseRef, "base ref of a new run, resolved once to a full SHA")
 	fs.StringVar(&o.RunID, "run", "", "resume this run id")
@@ -56,8 +56,8 @@ func cmdRun(args []string) int {
 	fs.StringVar(&o.Model, "model", d.Model, "model for attempt 1")
 	fs.StringVar(&o.RetryModel, "retry-model", d.RetryModel, "model for later attempts")
 	fs.IntVar(&o.MaxTurns, "max-turns", d.MaxTurns, "claude --max-turns")
-	fs.StringVar(&o.NRBin, "nr-bin", "", "nr binary used for `nr verify` (default: this binary)")
-	fs.DurationVar(&o.VerifyTimeout, "verify-timeout", d.VerifyTimeout, "stop one `nr verify` after this long (could not verify)")
+	fs.StringVar(&o.GosplanBin, "gosplan-bin", "", "gosplan binary used for `gosplan verify` (default: this binary)")
+	fs.DurationVar(&o.VerifyTimeout, "verify-timeout", d.VerifyTimeout, "stop one `gosplan verify` after this long (could not verify)")
 	fs.StringVar(&o.AttestKey, "attest-key", "", "ed25519 private key to sign verdicts (default: unsigned)")
 	fs.BoolVar(&o.RequireAttest, "require-attest", false, "fail before any task runs when no key is usable")
 	fs.StringVar(&o.Mutation, "mutation", d.Mutation, "advisory|off: gremlins after each pass (never decides)")
@@ -70,34 +70,34 @@ func cmdRun(args []string) int {
 		return exitError
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "nr run: unexpected arguments %v\n", fs.Args())
+		fmt.Fprintf(os.Stderr, "gosplan run: unexpected arguments %v\n", fs.Args())
 		return exitError
 	}
 	if *dry {
 		if o.SpecDir == "" {
-			fmt.Fprintln(os.Stderr, "nr run: --spec is required")
+			fmt.Fprintln(os.Stderr, "gosplan run: --spec is required")
 			return exitError
 		}
 		if err := runner.DryRun(o.SpecDir, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "nr run:", err)
+			fmt.Fprintln(os.Stderr, "gosplan run:", err)
 			return exitError
 		}
 		return exitPass
 	}
 	o.UsageProbe = bool(probe)
-	o.NRVersion = version
+	o.GosplanVersion = version
 	o.Stdout, o.Stderr = os.Stdout, os.Stderr
 
 	// The first SIGINT/SIGTERM aborts the run (bounded: workers killed, at
 	// most driver.ExitGrace + reconcile.AbortWait of waiting, then the DB
 	// writes). After it, signals get their default action again, so a
-	// second one ends nr run at once.
+	// second one ends gosplan run at once.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, stop)
 	out, err := runner.Run(ctx, o)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr run:", err)
+		fmt.Fprintln(os.Stderr, "gosplan run:", err)
 		if out.Status != core.RunHalted {
 			return exitError
 		}
@@ -109,7 +109,7 @@ func cmdRun(args []string) int {
 		// The reason can be long (it names every task); the report has it all.
 		status += " (" + out.Reason + ")"
 	}
-	fmt.Fprintf(os.Stderr, "nr run: run %s %s; report %s\n", out.Run, status, out.ReportPath)
+	fmt.Fprintf(os.Stderr, "gosplan run: run %s %s; report %s\n", out.Run, status, out.ReportPath)
 	switch out.Status {
 	case core.RunComplete:
 		return exitPass
@@ -123,7 +123,7 @@ func cmdRun(args []string) int {
 const budgetHelp = "--max-budget-usd is a client-side list-price estimate; it does not cap plan usage. " +
 	"Token and USD numbers are estimates and every budget default is policy, not measurement."
 
-// budgetFlags registers the OPERATION_VITTLES flags of nr run on fs.
+// budgetFlags registers the OPERATION_VITTLES flags of gosplan run on fs.
 func budgetFlags(fs *flag.FlagSet, o *runner.Options) {
 	d := runner.Defaults
 	fs.Func("budget", "budget gate mode off|observe|enforce (default: budget.mode of the config file; observe when there is none). "+budgetHelp,

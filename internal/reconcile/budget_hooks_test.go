@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // settleRec is one Settle call, with what the call's own tx showed.

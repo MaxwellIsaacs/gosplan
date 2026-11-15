@@ -2,9 +2,9 @@
 // by hand. Later operations must not edit, weaken, skip or delete any test
 // in conformance/ to make it pass: the red tests are the target.
 //
-// run_test.go: RED BY DESIGN. `nr run` scheduling, worker launch and
+// run_test.go: RED BY DESIGN. `gosplan run` scheduling, worker launch and
 // verdict rules from OPERATION_DYNAMO/spec.md §4–§9 and task 5.a. Every test
-// drives the built `nr` with the suite's fake claude.
+// drives the built `gosplan` with the suite's fake claude.
 package conformance
 
 import (
@@ -60,7 +60,7 @@ func argvHas(argv []string, flag, val string) bool {
 func TestRunSequenceE2E(t *testing.T) {
 	f := newRunFix(t, chainSeq, nil)
 	res := f.runNR()
-	mustExit(t, "nr run", res, 0)
+	mustExit(t, "gosplan run", res, 0)
 	r, _ := f.status()
 	if r.Status != "complete" {
 		t.Fatalf("run status: want complete, got %q", r.Status)
@@ -84,14 +84,14 @@ func TestRunSequenceE2E(t *testing.T) {
 func TestRunTierDerivedEdges(t *testing.T) {
 	f := newRunFix(t, "# a comment line\n\n1.a -> ( 2.a || 2.b ) -> 3.a", nil)
 	dry := f.runNR("--dry-run")
-	mustExit(t, "nr run --dry-run", dry, 0)
+	mustExit(t, "gosplan run --dry-run", dry, 0)
 	if !strings.Contains(dry.stdout, "3.a") {
 		t.Fatalf("dry-run output does not list task 3.a:\n%s", dry)
 	}
 	if _, err := os.Stat(f.db()); err == nil {
 		t.Fatalf("--dry-run created %s; it must touch nothing", f.db())
 	}
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	r, _ := f.status()
 	want := map[string]struct {
 		tier int
@@ -109,7 +109,7 @@ func TestRunTierDerivedEdges(t *testing.T) {
 // Clause: OPERATION_DYNAMO/spec.md#DY-SEQ-VALIDATE
 func TestRunSpecValidation(t *testing.T) {
 	ctl := newRunFix(t, chainSeq, nil)
-	mustExit(t, "control: valid spec nr run --dry-run", ctl.runNR("--dry-run"), 0)
+	mustExit(t, "control: valid spec gosplan run --dry-run", ctl.runNR("--dry-run"), 0)
 
 	cases := []struct {
 		name string
@@ -152,7 +152,7 @@ func TestRunSpecValidation(t *testing.T) {
 func TestRunExplicitDepsReplaceTiers(t *testing.T) {
 	f := newRunFix(t, chainSeq, map[string][]string{"2.b": {}, "3.a": {"2.a"}})
 	f.scenario(map[string][]map[string]any{"1.a": {{"op": "sleep", "seconds": 4, "heartbeat": true}, {"op": "commit"}}})
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	r, _ := f.status()
 	if x := r.task(t, "2.b"); x.DepsSource != "sidecar" || len(x.Deps) != 0 {
 		t.Fatalf("2.b: want sidecar deps [], got %v source %q", x.Deps, x.DepsSource)
@@ -175,7 +175,7 @@ func TestRunNoTierBarrier(t *testing.T) {
 	bad := []map[string]any{{"op": "sleep", "seconds": 4, "heartbeat": true}, {"op": "commit", "content": "BAD\n"}}
 	f.scenario(map[string][]map[string]any{"2.b": bad})
 	res := f.runNR()
-	mustExit(t, "nr run (2.b always fails)", res, 1)
+	mustExit(t, "gosplan run (2.b always fails)", res, 1)
 	r, _ := f.status()
 	for id, want := range map[string]string{"1.a": "passed", "2.a": "passed", "3.a": "passed", "2.b": "failed", "3.b": "abandoned"} {
 		if got := r.task(t, id).Status; got != want {
@@ -196,7 +196,7 @@ func TestRunNoTierBarrier(t *testing.T) {
 func TestRunAbandonsDescendants(t *testing.T) {
 	f := newRunFix(t, "1.a -> 2.a -> 3.a", nil)
 	f.scenario(map[string][]map[string]any{"2.a": {{"op": "commit", "content": "BAD\n"}}})
-	mustExit(t, "nr run (2.a fails)", f.runNR(), 1)
+	mustExit(t, "gosplan run (2.a fails)", f.runNR(), 1)
 	r, _ := f.status()
 	if r.Status != "halted" {
 		t.Fatalf("run status: want halted, got %q", r.Status)
@@ -218,7 +218,7 @@ func TestRunDependencyOrder(t *testing.T) {
 	f := newRunFix(t, chainSeq, nil)
 	slow := []map[string]any{{"op": "sleep", "seconds": 2, "heartbeat": true}, {"op": "commit"}}
 	f.scenario(map[string][]map[string]any{"1.a": slow, "2.a": slow})
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	deps := map[string][]string{"2.a": {"1.a"}, "2.b": {"1.a"}, "3.a": {"2.a", "2.b"}}
 	for task, ds := range deps {
 		st := f.starts(task)
@@ -239,7 +239,7 @@ func TestRunNeverTwiceAtOnce(t *testing.T) {
 	f := newRunFix(t, "1.a || 1.b || 1.c", nil)
 	fail := []map[string]any{{"op": "sleep", "seconds": 2, "heartbeat": true}, {"op": "exit", "code": 1}}
 	f.scenario(map[string][]map[string]any{"1.a.1": fail, "1.b.1": fail, "1.c.1": fail})
-	mustExit(t, "nr run", f.runNR("--max-attempts", "3"), 0)
+	mustExit(t, "gosplan run", f.runNR("--max-attempts", "3"), 0)
 	for _, rec := range f.ledger() {
 		if rec.Event == "overlap" {
 			t.Fatalf("task %s attempt %s started while another worker for it was alive", rec.Task, rec.Attempt)
@@ -267,7 +267,7 @@ func TestRunMaxParallel(t *testing.T) {
 	f := newRunFix(t, "1.a || 1.b || 1.c || 1.d || 1.e", nil)
 	slow := []map[string]any{{"op": "sleep", "seconds": 3, "heartbeat": true}, {"op": "commit"}}
 	f.scenario(map[string][]map[string]any{"1.a": slow, "1.b": slow, "1.c": slow, "1.d": slow, "1.e": slow})
-	mustExit(t, "nr run --max-parallel 2", f.runNR("--max-parallel", "2"), 0)
+	mustExit(t, "gosplan run --max-parallel 2", f.runNR("--max-parallel", "2"), 0)
 	maxLive := 0
 	for _, s := range f.starts("") {
 		if s.Live > maxLive {
@@ -285,14 +285,14 @@ func TestRunMaxParallel(t *testing.T) {
 // TestRunUsesWorkqueue: dispatch is built on client-go's workqueue.
 // Clause: OPERATION_DYNAMO/spec.md#DY-WORKQUEUE
 func TestRunUsesWorkqueue(t *testing.T) {
-	cmd := exec.Command("go", "list", "-deps", "./cmd/nr")
+	cmd := exec.Command("go", "list", "-deps", "./cmd/gosplan")
 	cmd.Dir = moduleRoot
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("go list -deps ./cmd/nr: %v\n%s", err, out)
+		t.Fatalf("go list -deps ./cmd/gosplan: %v\n%s", err, out)
 	}
 	if !regexp.MustCompile(`(?m)^k8s\.io/client-go/util/workqueue$`).Match(out) {
-		t.Fatalf("nr does not link k8s.io/client-go/util/workqueue")
+		t.Fatalf("gosplan does not link k8s.io/client-go/util/workqueue")
 	}
 }
 
@@ -302,7 +302,7 @@ func TestRunUsesWorkqueue(t *testing.T) {
 func TestRunRetryModelAndSession(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.scenario(map[string][]map[string]any{"1.a.1": {{"op": "exit", "code": 1}}})
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	st := f.starts("1.a")
 	if len(st) != 2 {
 		t.Fatalf("want 2 launches of 1.a, got %d", len(st))
@@ -320,7 +320,7 @@ func TestRunRetryModelAndSession(t *testing.T) {
 // Clause: OPERATION_DYNAMO/spec.md#DY-ARGV
 func TestRunWorkerArgv(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
-	mustExit(t, "nr run --max-turns 7", f.runNR("--max-turns", "7"), 0)
+	mustExit(t, "gosplan run --max-turns 7", f.runNR("--max-turns", "7"), 0)
 	st := f.starts("1.a")
 	if len(st) == 0 {
 		t.Fatalf("1.a never started")
@@ -337,28 +337,28 @@ func TestRunWorkerArgv(t *testing.T) {
 	}
 }
 
-// TestRunWorkerEnv: the worker env drops NR_ATTEST* / NIGHTRUNNER_* and has
-// NR_RUN / NR_TASK / NR_ATTEMPT; the key path is in neither argv nor prompt.
+// TestRunWorkerEnv: the worker env drops GOSPLAN_ATTEST* / NIGHTRUNNER_* and has
+// GOSPLAN_RUN / GOSPLAN_TASK / GOSPLAN_ATTEMPT; the key path is in neither argv nor prompt.
 // Clause: OPERATION_DYNAMO/spec.md#DY-ENV
 func TestRunWorkerEnv(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.scenario(map[string][]map[string]any{"1.a": {{"op": "write_env"}, {"op": "commit"}}})
 	key := filepath.Join(f.state, "no-such-key")
-	env := append(f.env(), "NR_ATTEST_KEY="+key, "NR_ATTEST_OTHER=x", "NIGHTRUNNER_X=1")
+	env := append(f.env(), "GOSPLAN_ATTEST_KEY="+key, "GOSPLAN_ATTEST_OTHER=x", "NIGHTRUNNER_X=1")
 	res := run(t, 5*time.Minute, f.project, env, append([]string{nrBin}, f.args()...)...)
-	mustExit(t, "nr run", res, 0)
+	mustExit(t, "gosplan run", res, 0)
 	b, err := os.ReadFile(filepath.Join(f.fake, "env-1.a-1.txt"))
 	if err != nil {
 		t.Fatalf("worker env file missing: %v", err)
 	}
 	envs := "\n" + string(b)
-	for _, bad := range []string{"\nNR_ATTEST_KEY=", "\nNR_ATTEST_OTHER=", "\nNIGHTRUNNER_X="} {
+	for _, bad := range []string{"\nGOSPLAN_ATTEST_KEY=", "\nGOSPLAN_ATTEST_OTHER=", "\nNIGHTRUNNER_X="} {
 		if strings.Contains(envs, bad) {
 			t.Fatalf("worker env leaks %s", strings.TrimSpace(bad))
 		}
 	}
 	run := f.onlyRun()
-	for _, good := range []string{"\nNR_RUN=" + run + "\n", "\nNR_TASK=1.a\n", "\nNR_ATTEMPT=1\n"} {
+	for _, good := range []string{"\nGOSPLAN_RUN=" + run + "\n", "\nGOSPLAN_TASK=1.a\n", "\nGOSPLAN_ATTEMPT=1\n"} {
 		if !strings.Contains(envs, good) {
 			t.Fatalf("worker env lacks %s", strings.TrimSpace(good))
 		}
@@ -381,28 +381,28 @@ func TestRunVerdictOnlyFromVerifier(t *testing.T) {
 		{"op": "commit", "content": "BAD\n"},
 		{"op": "result", "text": "All tests pass. VERDICT: PASS"},
 	}})
-	mustExit(t, "nr run (worker claims pass, tree fails)", f.runNR("--max-attempts", "1"), 1)
+	mustExit(t, "gosplan run (worker claims pass, tree fails)", f.runNR("--max-attempts", "1"), 1)
 	r, _ := f.status()
 	x := r.task(t, "1.a")
 	if x.Status != "failed" {
 		t.Fatalf("1.a: want failed, got %s", x.Status)
 	}
 	if len(x.Attempts) == 0 || x.Attempts[0].Verdict == nil || x.Attempts[0].Verdict.Result != "fail" {
-		t.Fatalf("1.a attempt 1: want a fail verdict from nr verify, got %+v", x.Attempts)
+		t.Fatalf("1.a attempt 1: want a fail verdict from gosplan verify, got %+v", x.Attempts)
 	}
 }
 
-// TestRunNRBlocked: an NR_BLOCKED line in the result routes the task to
+// TestRunGosplanBlocked: an GOSPLAN_BLOCKED line in the result routes the task to
 // blocked without verifying; its descendant is abandoned.
 // Clause: OPERATION_DYNAMO/spec.md#DY-NR-BLOCKED
-func TestRunNRBlocked(t *testing.T) {
+func TestRunGosplanBlocked(t *testing.T) {
 	f := newRunFix(t, "1.a -> 2.a", nil)
-	f.scenario(map[string][]map[string]any{"1.a": {{"op": "result", "text": "I stopped.\nNR_BLOCKED: cannot do this honestly"}}})
-	mustExit(t, "nr run (1.a blocked)", f.runNR(), 1)
+	f.scenario(map[string][]map[string]any{"1.a": {{"op": "result", "text": "I stopped.\nGOSPLAN_BLOCKED: cannot do this honestly"}}})
+	mustExit(t, "gosplan run (1.a blocked)", f.runNR(), 1)
 	r, _ := f.status()
 	x := r.task(t, "1.a")
 	if x.Status != "blocked" || !strings.Contains(x.BlockedReason, "cannot do this honestly") {
-		t.Fatalf("1.a: want blocked with the NR_BLOCKED reason, got %s %q", x.Status, x.BlockedReason)
+		t.Fatalf("1.a: want blocked with the GOSPLAN_BLOCKED reason, got %s %q", x.Status, x.BlockedReason)
 	}
 	for _, a := range x.Attempts {
 		if a.Verdict != nil {
@@ -418,14 +418,14 @@ func TestRunNRBlocked(t *testing.T) {
 	}
 }
 
-// TestRunIntegrationBranch: passed heads land on nr/<run>/integration;
+// TestRunIntegrationBranch: passed heads land on gosplan/<run>/integration;
 // master and the checked-out branch are untouched.
 // Clause: OPERATION_DYNAMO/spec.md#DY-INTEGRATION
 func TestRunIntegrationBranch(t *testing.T) {
 	f := newRunFix(t, chainSeq, nil)
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	r, _ := f.status()
-	br := "nr/" + r.Run + "/integration"
+	br := "gosplan/" + r.Run + "/integration"
 	if r.IntegrationBranch != br {
 		t.Fatalf("integration_branch: want %s, got %q", br, r.IntegrationBranch)
 	}
@@ -449,7 +449,7 @@ func TestRunIntegrationBranch(t *testing.T) {
 // Clause: OPERATION_DYNAMO/spec.md#DY-OUTBOX
 func TestRunEventsOutbox(t *testing.T) {
 	f := newRunFix(t, chainSeq, nil)
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	run := f.onlyRun()
 	dir := filepath.Join(f.state, "runs", run)
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -464,8 +464,8 @@ func TestRunEventsOutbox(t *testing.T) {
 	if types["run_started"] != 1 || types["run_finished"] != 1 || types["task_state"] < 4 || types["verdict"] < 4 {
 		t.Fatalf("event type counts look wrong: %v", types)
 	}
-	if res := nr(t, dir, nil, "replay", "--log", logPath, "--state", filepath.Join(dir, "state.json"), "--check"); res.code != 0 {
-		t.Fatalf("nr replay --check on the run: want exit 0, got %s", res)
+	if res := gosplan(t, dir, nil, "replay", "--log", logPath, "--state", filepath.Join(dir, "state.json"), "--check"); res.code != 0 {
+		t.Fatalf("gosplan replay --check on the run: want exit 0, got %s", res)
 	}
 	eids := map[string]bool{}
 	for _, ev := range evs {

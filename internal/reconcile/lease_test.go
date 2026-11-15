@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/driver"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/driver"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // The lease row already holds the attempt's nonce when the worker is

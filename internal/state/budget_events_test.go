@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 var budgetT0 = time.Date(2026, 11, 5, 1, 2, 3, 0, time.UTC)

@@ -9,20 +9,20 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-// calibrateSchema is the --json schema of `nr budget calibrate`.
-const calibrateSchema = "nightrunner.budget-calibrate/v1"
+// calibrateSchema is the --json schema of `gosplan budget calibrate`.
+const calibrateSchema = "gosplan.budget-calibrate/v1"
 
 // calibrateNow is the clock of the command (tests swap it).
 var calibrateNow = func() time.Time { return time.Now().UTC() }
 
-// cmdBudgetCalibrate implements `nr budget calibrate [--since DUR]` (spec
+// cmdBudgetCalibrate implements `gosplan budget calibrate [--since DUR]` (spec
 // §15.3): the one-week check of whether the budget model is working. It
-// reads nr.db read-only and every run's budget.jsonl, and does no fitting or
+// reads gosplan.db read-only and every run's budget.jsonl, and does no fitting or
 // arithmetic of its own: budget.Calibrate is pure.
 func cmdBudgetCalibrate(args []string) int {
 	fs, c := newBudgetFlags("calibrate")
@@ -32,10 +32,10 @@ func cmdBudgetCalibrate(args []string) int {
 		return exitError
 	}
 	if *sinceDur < 0 {
-		fmt.Fprintln(os.Stderr, "nr budget calibrate: --since must not be negative")
+		fmt.Fprintln(os.Stderr, "gosplan budget calibrate: --since must not be negative")
 		return exitError
 	}
-	s, dir, code, done := openBudgetStore("nr budget calibrate", c)
+	s, dir, code, done := openBudgetStore("gosplan budget calibrate", c)
 	if done {
 		return code
 	}
@@ -44,7 +44,7 @@ func cmdBudgetCalibrate(args []string) int {
 	now := calibrateNow()
 	in, err := loadCalibrateInput(s, dir, *cfgPath, now, *sinceDur)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr budget calibrate:", err)
+		fmt.Fprintln(os.Stderr, "gosplan budget calibrate:", err)
 		return exitError
 	}
 	cal := budget.Calibrate(in)
@@ -56,7 +56,7 @@ func cmdBudgetCalibrate(args []string) int {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(out); err != nil {
-			fmt.Fprintln(os.Stderr, "nr budget calibrate:", err)
+			fmt.Fprintln(os.Stderr, "gosplan budget calibrate:", err)
 			return exitError
 		}
 		return exitPass

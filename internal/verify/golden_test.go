@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 )
 
 // goldenDir holds the fixture sources: build.sh, shas.txt and per-fixture
@@ -26,7 +26,7 @@ const goldenDir = "../../testdata/golden"
 // checks every fixture's base and head SHA against shas.txt, so a build
 // that drifts fails every golden test rather than testing something else.
 var goldenBuild = sync.OnceValues(func() (string, error) {
-	out, err := os.MkdirTemp("", "nr-golden-")
+	out, err := os.MkdirTemp("", "gosplan-golden-")
 	if err != nil {
 		return "", err
 	}

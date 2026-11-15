@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/reconcile"
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/window"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/window"
 )
 
 // TaskMeta is one task's sidecar budget keys as this process read them from
@@ -353,7 +353,7 @@ func poolsJSON(p []budget.PoolReserve) (string, error) {
 // Observed hands the gate one observation the runner wrote (a worker stream
 // line or a probe row). Per pool (aliased; unknown and _probe excluded) the
 // newest row with a utilisation is the pool's floor: a row another writer
-// put in nr.db can raise the pool's level, never lower it below this
+// put in gosplan.db can raise the pool's level, never lower it below this
 // (spec §7.1, §16).
 func (g *Gate) Observed(o state.WindowObservation) {
 	if o.Window == "unknown" || o.Window == "_probe" || o.Window == "" || o.Utilization == nil {

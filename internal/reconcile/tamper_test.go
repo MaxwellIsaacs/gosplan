@@ -12,10 +12,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/streamjson"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/streamjson"
 )
 
 // wantHalt checks the run halted with a reason containing every want.
@@ -306,7 +306,7 @@ func TestReconcileStateLockedHalts(t *testing.T) {
 	}
 	start := time.Now()
 	o := h.runOutcome()
-	wantHalt(t, o, ReasonLocked+": nr.db stayed locked")
+	wantHalt(t, o, ReasonLocked+": gosplan.db stayed locked")
 	if d := time.Since(start); d > 25*time.Second {
 		t.Errorf("halt took %v", d)
 	}
@@ -476,7 +476,7 @@ func TestReconcileLivenessNamesUnrecordedExit(t *testing.T) {
 
 // Refunded attempts are bounded across restarts: a task whose attempts
 // already ended lost or start_failed MaxAttempts times (earlier
-// orchestrators, say a worker that kept killing nr run) is blocked
+// orchestrators, say a worker that kept killing gosplan run) is blocked
 // `infrastructure` at its next dispatch, not launched at full quota again.
 func TestReconcileInfraAttemptsBlockTask(t *testing.T) {
 	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"), task("1.b", 1))

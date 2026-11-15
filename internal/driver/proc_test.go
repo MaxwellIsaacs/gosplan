@@ -48,7 +48,7 @@ func TestProcStartTimeAndOwns(t *testing.T) {
 	}
 }
 
-// orphanGroup starts a leader in its own group with NR_RUN=r1 and a run
+// orphanGroup starts a leader in its own group with GOSPLAN_RUN=r1 and a run
 // nonce; the leader starts `sleep 60` under `env <unset...>` and exits.
 // It returns the leader pid (== pgid) and start time, and the child pid.
 func orphanGroup(t *testing.T, unset ...string) (leader int, start uint64, child int) {
@@ -59,7 +59,7 @@ func orphanGroup(t *testing.T, unset ...string) (leader int, start uint64, child
 	}
 	c := exec.Command("sh", "-c", `env "$@" sleep 60 </dev/null >/dev/null 2>&1 & echo $!; sleep 0.2`, "sh")
 	c.Args = append(c.Args, u...)
-	c.Env = append(os.Environ(), "NR_RUN=r1", EnvNonce+"=r1.abc")
+	c.Env = append(os.Environ(), "GOSPLAN_RUN=r1", EnvNonce+"=r1.abc")
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := c.StdoutPipe()
 	if err != nil {
@@ -94,7 +94,7 @@ func waitDead(pid int) bool {
 }
 
 // Re-review 5a: the leader has exited and the group's only member dropped
-// the nonce but still carries NR_RUN: it is the run's group, killed.
+// the nonce but still carries GOSPLAN_RUN: it is the run's group, killed.
 func TestKillVerifiedOrphanGroupWithoutLeader(t *testing.T) {
 	leader, st, child := orphanGroup(t, EnvNonce)
 	if alive(leader) {
@@ -110,10 +110,10 @@ func TestKillVerifiedOrphanGroupWithoutLeader(t *testing.T) {
 }
 
 // A group with no member carrying the run (it may be a reused pgid, or a
-// child that stripped every NR_ variable) is left alone. The second case
+// child that stripped every GOSPLAN_ variable) is left alone. The second case
 // is the documented open part: such a child survives until D7.
 func TestKillVerifiedOrphanGroupUnmarkedLeftAlone(t *testing.T) {
-	leader, st, child := orphanGroup(t, EnvNonce, "NR_RUN")
+	leader, st, child := orphanGroup(t, EnvNonce, "GOSPLAN_RUN")
 	KillVerified(leader, leader, st, "r1.abc", "r1")
 	time.Sleep(100 * time.Millisecond)
 	if !alive(child) {

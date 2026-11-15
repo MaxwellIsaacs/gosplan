@@ -3,8 +3,8 @@
 // in conformance/ to make it pass: the red tests are the target.
 //
 // harness_test.go: shared black-box helpers. Everything here drives the
-// built `nr` binary, git, the suite's fake `claude`, and the sqlite3 CLI.
-// Nothing imports nightrunner packages.
+// built `gosplan` binary, git, the suite's fake `claude`, and the sqlite3 CLI.
+// Nothing imports gosplan packages.
 package conformance
 
 import (
@@ -29,11 +29,11 @@ import (
 var (
 	moduleRoot string // repo root (parent of conformance/)
 	binDir     string // temp dir holding the built binaries
-	nrBin      string // the `nr` under test
+	nrBin      string // the `gosplan` under test
 	fakeClaude string // conformance/fakeclaude
 )
 
-// TestMain builds `nr` and the fake `claude` once. A build failure of `nr`
+// TestMain builds `gosplan` and the fake `claude` once. A build failure of `gosplan`
 // itself is reported loudly: every test would fail for the same reason.
 func TestMain(m *testing.M) {
 	wd, err := os.Getwd()
@@ -42,14 +42,14 @@ func TestMain(m *testing.M) {
 		os.Exit(2)
 	}
 	moduleRoot = filepath.Dir(wd)
-	binDir, err = os.MkdirTemp("", "nr-conformance-bin-*")
+	binDir, err = os.MkdirTemp("", "gosplan-conformance-bin-*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "conformance:", err)
 		os.Exit(2)
 	}
-	nrBin = filepath.Join(binDir, "nr")
+	nrBin = filepath.Join(binDir, "gosplan")
 	fakeClaude = filepath.Join(binDir, "claude")
-	for _, b := range []struct{ out, pkg string }{{nrBin, "./cmd/nr"}, {fakeClaude, "./conformance/fakeclaude"}} {
+	for _, b := range []struct{ out, pkg string }{{nrBin, "./cmd/gosplan"}, {fakeClaude, "./conformance/fakeclaude"}} {
 		cmd := exec.Command("go", "build", "-o", b.out, b.pkg)
 		cmd.Dir = moduleRoot
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -110,8 +110,8 @@ func run(t *testing.T, timeout time.Duration, dir string, env []string, argv ...
 	return result{code: cmd.ProcessState.ExitCode(), stdout: so.String(), stderr: se.String(), timedOut: timedOut}
 }
 
-// nr runs the binary under test with a 3-minute bound.
-func nr(t *testing.T, dir string, env []string, args ...string) result {
+// gosplan runs the binary under test with a 3-minute bound.
+func gosplan(t *testing.T, dir string, env []string, args ...string) result {
 	t.Helper()
 	return run(t, 3*time.Minute, dir, env, append([]string{nrBin}, args...)...)
 }
@@ -186,7 +186,7 @@ func (r *repo) head() string { r.t.Helper(); return gitc(r.t, r.dir, "rev-parse"
 
 const featureToml = "[verify]\ntest = \"test -f src/feature.txt\"\n"
 
-// verdict is the documented JSON of `nr verify --json`.
+// verdict is the documented JSON of `gosplan verify --json`.
 type verdict struct {
 	Task         string `json:"task"`
 	BaseSHA      string `json:"base_sha"`
@@ -220,7 +220,7 @@ func (v verdict) gateNames() []string {
 	return out
 }
 
-// verify runs `nr verify --json` for base..head of r with extra args and
+// verify runs `gosplan verify --json` for base..head of r with extra args and
 // returns the parsed verdict (zero if exit 2) and the process result.
 func (r *repo) verify(extra ...string) (verdict, result) {
 	r.t.Helper()
@@ -230,11 +230,11 @@ func (r *repo) verify(extra ...string) (verdict, result) {
 func verifyAt(t *testing.T, dir, base, head string, extra ...string) (verdict, result) {
 	t.Helper()
 	args := append([]string{"verify", "--project", dir, "--task", "1.a", "--base", base, "--head", head, "--json"}, extra...)
-	res := nr(t, dir, []string{"TMPDIR=" + t.TempDir()}, args...)
+	res := gosplan(t, dir, []string{"TMPDIR=" + t.TempDir()}, args...)
 	var v verdict
 	if res.code == 0 || res.code == 1 {
 		if err := json.Unmarshal([]byte(res.stdout), &v); err != nil {
-			t.Fatalf("nr verify exit %d but stdout is not verdict JSON: %v\n%s", res.code, err, res)
+			t.Fatalf("gosplan verify exit %d but stdout is not verdict JSON: %v\n%s", res.code, err, res)
 		}
 	}
 	return v, res
@@ -361,16 +361,16 @@ func checkGolden(t *testing.T, name string) verdict {
 	return v
 }
 
-// ---------- sqlite3 CLI (reads the documented nr.db schema) ----------
+// ---------- sqlite3 CLI (reads the documented gosplan.db schema) ----------
 
 func sqlite3Bin(t *testing.T) string {
 	t.Helper()
-	if p := os.Getenv("NR_CONF_SQLITE3"); p != "" {
+	if p := os.Getenv("GOSPLAN_CONF_SQLITE3"); p != "" {
 		return p
 	}
 	p, err := exec.LookPath("sqlite3")
 	if err != nil {
-		t.Fatalf("infra: sqlite3 CLI not found (set NR_CONF_SQLITE3; conformance/run.sh finds one)")
+		t.Fatalf("infra: sqlite3 CLI not found (set GOSPLAN_CONF_SQLITE3; conformance/run.sh finds one)")
 	}
 	return p
 }

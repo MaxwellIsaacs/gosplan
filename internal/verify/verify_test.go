@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 )
 
 // fixture is a project repo with a base commit (carrying nightrunner.toml)

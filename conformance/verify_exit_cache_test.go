@@ -4,7 +4,7 @@
 //
 // verify_exit_cache_test.go: GREEN NOW. Exit codes with cancellation, the
 // verdict cache's validity rules, and the M1 config defaults. Black box:
-// the `nr verify` CLI, its --cache dir as an opaque directory, and files the
+// the `gosplan verify` CLI, its --cache dir as an opaque directory, and files the
 // configured commands write.
 package conformance
 
@@ -45,7 +45,7 @@ func TestVerifyExitCodes(t *testing.T) {
 	if v, res := verifyAt(t, r.dir, r.base, missing); res.code != 1 || v.FailedGates[0] != "object_integrity" {
 		t.Fatalf("unknown head SHA: want exit 1 with object_integrity failed, got %s", res)
 	}
-	if res := nr(t, "", nil, "verify", "--task", "1.a"); res.code != 2 {
+	if res := gosplan(t, "", nil, "verify", "--task", "1.a"); res.code != 2 {
 		t.Fatalf("usage error: want exit 2, got %s", res)
 	}
 }
@@ -83,7 +83,7 @@ func TestVerifyCancelCleansUp(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Minute):
 		_ = cmd.Process.Kill()
-		t.Fatal("nr verify did not exit within a minute of SIGTERM")
+		t.Fatal("gosplan verify did not exit within a minute of SIGTERM")
 	}
 	if code := cmd.ProcessState.ExitCode(); code != 2 {
 		t.Fatalf("signalled verify: want exit 2, got %d", code)
@@ -94,7 +94,7 @@ func TestVerifyCancelCleansUp(t *testing.T) {
 	}
 	ents, _ := os.ReadDir(tmp)
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), "nr-") {
+		if strings.HasPrefix(e.Name(), "gosplan-") {
 			t.Fatalf("cancelled verify left %s in its temp dir", e.Name())
 		}
 	}

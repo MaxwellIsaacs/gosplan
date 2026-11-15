@@ -1,4 +1,4 @@
-// Package events is the append-only audit log for a nightrunner run.
+// Package events is the append-only audit log for a gosplan run.
 //
 // The on-disk format is specified in
 // ~/specs/nightrunner-go/m1/00-event-schema.md. Each line is one JSON
@@ -54,7 +54,7 @@ type Event struct {
 var ErrSeqGap = errors.New("events: non-monotonic seq")
 
 // Log appends events to one file. Several Log values, in one process or
-// several (the orchestrator and `nr verify --log`), may append to the same
+// several (the orchestrator and `gosplan verify --log`), may append to the same
 // file: each Append holds an exclusive flock on the file and takes its seq
 // from the file's last line, not from memory. A single Log value is not
 // safe for concurrent use by several goroutines.

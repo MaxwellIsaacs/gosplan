@@ -1,5 +1,5 @@
 // Package report builds the machine-readable run report (report.json, schema
-// nightrunner.run-report/v1) and the human status view from the SQLite state.
+// gosplan.run-report/v1) and the human status view from the SQLite state.
 // It only describes: nothing here changes a task, a run or the database.
 package report
 
@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/window"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/window"
 )
 
 // Schema is the report's schema id.
-const Schema = "nightrunner.run-report/v1"
+const Schema = "gosplan.run-report/v1"
 
 // Notes are the claim limits that apply to every report (spec §3).
 var Notes = []string{

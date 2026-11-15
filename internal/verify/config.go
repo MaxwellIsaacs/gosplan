@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/gitx"
 	"github.com/BurntSushi/toml"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 )
 
 // ConfigPath is the project config file, read from the base commit.

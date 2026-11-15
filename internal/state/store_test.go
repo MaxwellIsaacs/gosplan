@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 var storeT0 = time.Date(2026, 10, 28, 1, 2, 3, 456789, time.UTC)
@@ -108,7 +108,7 @@ func TestStoreForeignKeys(t *testing.T) {
 // Reopening does not re-apply the schema: data survives. A database from
 // before the lease identity columns gets them on open.
 func TestStoreReopenAndMigrate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nr.db")
+	path := filepath.Join(t.TempDir(), "gosplan.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestStoreReopenAndMigrate(t *testing.T) {
 }
 
 func TestStoreRejectsNewerSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nr.db")
+	path := filepath.Join(t.TempDir(), "gosplan.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -499,7 +499,7 @@ func TestStoreWriteStateJSON(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("state.json = %v, want %v", got, want)
 	}
-	// The flushed log replays to the same map (the `nr replay --check` contract).
+	// The flushed log replays to the same map (the `gosplan replay --check` contract).
 	logPath := filepath.Join(dir, "events.jsonl")
 	if _, err := s.FlushEvents(context.Background(), run, logPath); err != nil {
 		t.Fatal(err)
@@ -533,7 +533,7 @@ func TestStoreDefaultDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte(project))
-	want := filepath.Join(xdg, "nightrunner", "myproj-"+hex.EncodeToString(sum[:])[:12])
+	want := filepath.Join(xdg, "gosplan", "myproj-"+hex.EncodeToString(sum[:])[:12])
 	if got != want {
 		t.Fatalf("DefaultDir = %s, want %s", got, want)
 	}
@@ -562,7 +562,7 @@ func TestStoreDefaultDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(home, ".local", "state", "nightrunner", filepath.Base(want)); got != want {
+	if want := filepath.Join(home, ".local", "state", "gosplan", filepath.Base(want)); got != want {
 		t.Fatalf("fallback DefaultDir = %s, want %s", got, want)
 	}
 
@@ -574,7 +574,7 @@ func TestStoreDefaultDir(t *testing.T) {
 }
 
 func TestStoreReadOnlyRejectsWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nr.db")
+	path := filepath.Join(t.TempDir(), "gosplan.db")
 	w, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -650,7 +650,7 @@ func tableInfo(t *testing.T, s *Store) map[string][]string {
 // (code and later schema work that reads columns by position, or compares
 // schemas, must not see two layouts).
 func TestStoreFreshAndMigratedSchemasMatch(t *testing.T) {
-	fresh, err := Open(filepath.Join(t.TempDir(), "nr.db"))
+	fresh, err := Open(filepath.Join(t.TempDir(), "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestStoreFreshAndMigratedSchemasMatch(t *testing.T) {
 	if len(v1) != len(strings.Split(schemaSQL, "\n"))-2 {
 		t.Fatalf("schema.sql no longer has exactly the two lease identity columns to strip")
 	}
-	oldPath := filepath.Join(t.TempDir(), "nr.db")
+	oldPath := filepath.Join(t.TempDir(), "gosplan.db")
 	raw, err := sql.Open("sqlite", writerDSN(oldPath))
 	if err != nil {
 		t.Fatal(err)

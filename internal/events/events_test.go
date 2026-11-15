@@ -263,7 +263,7 @@ func TestOpenRefusesCompleteBadLine(t *testing.T) {
 	}
 }
 
-// Two Log values on one file (an orchestrator and `nr verify --log`) used
+// Two Log values on one file (an orchestrator and `gosplan verify --log`) used
 // to keep seq in memory and write duplicates. Interleaved and concurrent
 // appends must leave a file that validates with seq 1..n.
 func TestTwoWritersKeepSeqContiguous(t *testing.T) {

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// TestStoreWALAndSchema: nr.db is WAL, user_version 2, exactly the 8 DYNAMO
+// TestStoreWALAndSchema: gosplan.db is WAL, user_version 2, exactly the 8 DYNAMO
 // tables with their §5 columns unchanged plus the 6 budget tables of
 // OPERATION_VITTLES §5, and every outbox row is flushed after the run.
 // (Amended by OPERATION_VITTLES in a Max-reviewed commit: user_version 1 -> 2
@@ -25,7 +25,7 @@ import (
 // Clause: OPERATION_VITTLES/spec.md#BG-SCHEMA
 func TestStoreWALAndSchema(t *testing.T) {
 	f := newRunFix(t, "1.a -> 2.a", nil)
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	db := f.db()
 	if m := sql(t, db, "PRAGMA journal_mode;"); m != "wal" {
 		t.Fatalf("journal_mode: want wal, got %q", m)
@@ -60,11 +60,11 @@ func TestStoreWALAndSchema(t *testing.T) {
 }
 
 // TestStoreBeginImmediateBusy: while another process holds the write lock,
-// `nr run` fails with SQLITE_BUSY and writes nothing; `nr status` still reads.
+// `gosplan run` fails with SQLITE_BUSY and writes nothing; `gosplan status` still reads.
 // Clause: OPERATION_DYNAMO/spec.md#DY-SQLITE-IMMEDIATE
 func TestStoreBeginImmediateBusy(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
-	mustExit(t, "nr run (first run)", f.runNR(), 0)
+	mustExit(t, "gosplan run (first run)", f.runNR(), 0)
 	db := f.db()
 	before := sql(t, db, "SELECT count(*) FROM runs;")
 
@@ -102,8 +102,8 @@ func TestStoreBeginImmediateBusy(t *testing.T) {
 		t.Fatalf("sqlite3 holder never took the write lock")
 	}
 
-	if res := nr(t, f.project, f.env(), "status", "--state-dir", f.state, "--json"); res.code != 0 {
-		t.Fatalf("nr status (read-only) must work while a writer holds the lock: %s", res)
+	if res := gosplan(t, f.project, f.env(), "status", "--state-dir", f.state, "--json"); res.code != 0 {
+		t.Fatalf("gosplan status (read-only) must work while a writer holds the lock: %s", res)
 	}
 	res := run(t, 90*time.Second, f.project, f.env(), append([]string{nrBin}, f.args()...)...)
 	if res.timedOut || res.code == 0 {

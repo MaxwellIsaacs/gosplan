@@ -2,7 +2,7 @@ package state
 
 // Budget store (OPERATION_VITTLES spec §5, §10, §11, §12): the SQL behind the
 // budget gate. Every writer takes the reconciler's *sql.Tx (it runs inside an
-// apply); the read-only loaders take a budgetQuerier so `nr budget` can use
+// apply); the read-only loaders take a budgetQuerier so `gosplan budget` can use
 // them on a read-only store. Nothing here writes the tasks table: task
 // changes (not_before included) go through the reconciler's txn only.
 
@@ -15,9 +15,9 @@ import (
 	"sort"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 // budgetQuerier is *sql.Tx or *sql.DB.

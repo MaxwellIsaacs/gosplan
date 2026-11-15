@@ -6,7 +6,7 @@ operations must not edit, skip, delete or loosen any of it to make a test pass:
 reviews every change to these files by hand.
 
 The suite is the definition of the Go rewrite. It is black box: it drives the
-built `nr` binary, git, the `sqlite3` CLI on `nr.db`, and its own fakes
+built `gosplan` binary, git, the `sqlite3` CLI on `gosplan.db`, and its own fakes
 (`fakeclaude/`, a gremlins shell script). The only Go API it touches is
 `internal/core` (OPERATION_DYNAMO spec §14), through `coreprobe/` behind the
 build tag `nrcore`. No test spends plan usage or touches the network.

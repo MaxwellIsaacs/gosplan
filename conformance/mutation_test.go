@@ -42,7 +42,7 @@ exit 10
 func TestMutationAdvisoryNeverDecides(t *testing.T) {
 	bin, _ := fakeGremlins(t)
 	f := newRunFix(t, "1.a -> 2.a", nil)
-	mustExit(t, "nr run --mutation advisory", f.runNR("--mutation", "advisory", "--gremlins", bin), 0)
+	mustExit(t, "gosplan run --mutation advisory", f.runNR("--mutation", "advisory", "--gremlins", bin), 0)
 	r, _ := f.status()
 	for _, x := range r.Tasks {
 		if x.Status != "passed" {
@@ -64,7 +64,7 @@ func TestMutationAdvisoryNeverDecides(t *testing.T) {
 func TestMutationArgvNoThresholdFlags(t *testing.T) {
 	bin, argvLog := fakeGremlins(t)
 	f := newRunFix(t, "1.a", nil)
-	mustExit(t, "nr run --mutation advisory", f.runNR("--mutation", "advisory", "--gremlins", bin), 0)
+	mustExit(t, "gosplan run --mutation advisory", f.runNR("--mutation", "advisory", "--gremlins", bin), 0)
 	b, err := os.ReadFile(argvLog)
 	if err != nil {
 		t.Fatalf("gremlins was never called after a pass")
@@ -85,7 +85,7 @@ func TestMutationArgvNoThresholdFlags(t *testing.T) {
 // Clause: OPERATION_DYNAMO/spec.md#DY-MUTATION-ADVISORY
 func TestMutationUnavailableBinary(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
-	mustExit(t, "nr run --gremlins <missing>", f.runNR("--mutation", "advisory", "--gremlins", filepath.Join(t.TempDir(), "no-gremlins")), 0)
+	mustExit(t, "gosplan run --gremlins <missing>", f.runNR("--mutation", "advisory", "--gremlins", filepath.Join(t.TempDir(), "no-gremlins")), 0)
 	r, _ := f.status()
 	x := r.task(t, "1.a")
 	if x.Status != "passed" || len(x.Attempts) == 0 || x.Attempts[0].Mutation == nil || x.Attempts[0].Mutation["status"] != "unavailable" {

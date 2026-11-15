@@ -29,7 +29,7 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
 )
 
 // linesBuffer is the capacity of the Lines() channel.

@@ -12,23 +12,23 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 var realNR string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "verifyexec-nr-")
+	dir, err := os.MkdirTemp("", "verifyexec-gosplan-")
 	if err != nil {
 		panic(err)
 	}
-	realNR = filepath.Join(dir, "nr")
-	build := exec.Command("go", "build", "-o", realNR, "forgejo.local/max/nightrunner/cmd/nr")
+	realNR = filepath.Join(dir, "gosplan")
+	build := exec.Command("go", "build", "-o", realNR, "github.com/MaxwellIsaacs/gosplan/cmd/gosplan")
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	code := 1
 	if err := build.Run(); err != nil {
-		os.Stderr.WriteString("go build ./cmd/nr: " + err.Error() + "\n")
+		os.Stderr.WriteString("go build ./cmd/gosplan: " + err.Error() + "\n")
 	} else {
 		code = m.Run()
 	}
@@ -47,7 +47,7 @@ const failJSON = `{"result":"fail","tree_sha":"abc","gates":[{"name":"scope","st
 func fakeNR(t *testing.T) (bin, argvFile string) {
 	t.Helper()
 	dir := t.TempDir()
-	bin = filepath.Join(dir, "nr")
+	bin = filepath.Join(dir, "gosplan")
 	argvFile = filepath.Join(dir, "argv")
 	script := `#!/bin/sh
 for a in "$@"; do printf '%s\n' "$a"; done > "` + argvFile + `"
@@ -73,7 +73,7 @@ func req() core.VerifyRequest {
 
 func run(t *testing.T, bin string, r core.VerifyRequest) core.VerifyOutcome {
 	t.Helper()
-	out, err := Exec{NRBin: bin, OutDir: t.TempDir(), Timeout: time.Minute}.Verify(context.Background(), r)
+	out, err := Exec{GosplanBin: bin, OutDir: t.TempDir(), Timeout: time.Minute}.Verify(context.Background(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestVerifyExecKeepsOutputFiles(t *testing.T) {
 	t.Setenv("FAKE_STDOUT", failJSON)
 	t.Setenv("FAKE_STDERR", "some stderr")
 	dir := t.TempDir()
-	if _, err := (Exec{NRBin: bin, OutDir: dir, Timeout: time.Minute}).Verify(context.Background(), req()); err != nil {
+	if _, err := (Exec{GosplanBin: bin, OutDir: dir, Timeout: time.Minute}).Verify(context.Background(), req()); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"t1.1.1/verdict.json": failJSON, "t1.1.1/verdict.stderr": "some stderr\n", "t1.1.1/verdict.exit": "1\n"} {
@@ -224,7 +224,7 @@ func TestVerifyExecTimeout(t *testing.T) {
 	t.Setenv("FAKE_CHILD_PID", pidFile)
 	t.Setenv("FAKE_STDOUT", passJSON)
 	start := time.Now()
-	out, err := Exec{NRBin: bin, OutDir: t.TempDir(), Timeout: 300 * time.Millisecond}.Verify(context.Background(), req())
+	out, err := Exec{GosplanBin: bin, OutDir: t.TempDir(), Timeout: 300 * time.Millisecond}.Verify(context.Background(), req())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestVerifyExecCancelKillsGroup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	out, err := Exec{NRBin: bin, OutDir: t.TempDir(), Timeout: time.Minute}.Verify(ctx, req())
+	out, err := Exec{GosplanBin: bin, OutDir: t.TempDir(), Timeout: time.Minute}.Verify(ctx, req())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,16 +292,16 @@ func TestVerifyExecRejectsRefs(t *testing.T) {
 		}
 	}
 	if _, err := os.Stat(argvFile); !os.IsNotExist(err) {
-		t.Error("fake nr was run for an invalid ref")
+		t.Error("fake gosplan was run for an invalid ref")
 	}
 }
 
 func TestVerifyExecEmptyOutDirAndMissingBin(t *testing.T) {
 	// An empty OutDir is a programming error; a missing binary is could-not-verify.
-	if _, err := (Exec{NRBin: "x", Timeout: time.Minute}).Verify(context.Background(), req()); err == nil {
+	if _, err := (Exec{GosplanBin: "x", Timeout: time.Minute}).Verify(context.Background(), req()); err == nil {
 		t.Error("empty OutDir: want error")
 	}
-	out, err := Exec{NRBin: filepath.Join(t.TempDir(), "missing"), OutDir: t.TempDir(), Timeout: time.Minute}.Verify(context.Background(), req())
+	out, err := Exec{GosplanBin: filepath.Join(t.TempDir(), "missing"), OutDir: t.TempDir(), Timeout: time.Minute}.Verify(context.Background(), req())
 	if err != nil || out.Exit != 2 {
 		t.Errorf("missing binary: %+v, %v", out, err)
 	}
@@ -345,7 +345,7 @@ func TestVerifyExecRealPassAndFail(t *testing.T) {
 
 	work := t.TempDir()
 	logPath := filepath.Join(work, "events.jsonl")
-	ex := Exec{NRBin: realNR, OutDir: filepath.Join(work, "out"), Timeout: 5 * time.Minute}
+	ex := Exec{GosplanBin: realNR, OutDir: filepath.Join(work, "out"), Timeout: 5 * time.Minute}
 	mk := func(task string, head string) core.VerifyRequest {
 		return core.VerifyRequest{Project: repo, Run: "run1", Task: task, Attempt: 1, Base: base, Head: head,
 			EventLog: logPath, LogsDir: filepath.Join(work, "logs")}
@@ -377,8 +377,8 @@ func TestVerifyExecRealPassAndFail(t *testing.T) {
 }
 
 // A verify that times out must not leave its gate commands running. The
-// gates run in their own process group under the real nr verify; SIGTERM
-// lets nr verify cancel and kill them before its own group is SIGKILLed.
+// gates run in their own process group under the real gosplan verify; SIGTERM
+// lets gosplan verify cancel and kill them before its own group is SIGKILLed.
 func TestVerifyExecTimeoutKillsGates(t *testing.T) {
 	repo := t.TempDir()
 	pidFile := filepath.Join(t.TempDir(), "gate.pid")
@@ -395,7 +395,7 @@ func TestVerifyExecTimeoutKillsGates(t *testing.T) {
 	gitIn(t, repo, "commit", "-q", "-m", "work")
 	head := gitIn(t, repo, "rev-parse", "HEAD")
 
-	ex := Exec{NRBin: realNR, OutDir: t.TempDir(), Timeout: 3 * time.Second}
+	ex := Exec{GosplanBin: realNR, OutDir: t.TempDir(), Timeout: 3 * time.Second}
 	start := time.Now()
 	out, err := ex.Verify(context.Background(), core.VerifyRequest{Project: repo, Task: "t", Attempt: 1, Base: base, Head: head})
 	if err != nil {
@@ -411,27 +411,27 @@ func TestVerifyExecTimeoutKillsGates(t *testing.T) {
 }
 
 // Re-review 5b: every invocation gets its own directory (a straggler
-// `nr verify` of a crashed run can never write the files a live one
+// `gosplan verify` of a crashed run can never write the files a live one
 // reads) and its own logs dir, and runs with the run's verify nonce so a
 // resume can find and kill stragglers.
 func TestVerifyExecOwnDirAndNonce(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "nr")
+	bin := filepath.Join(dir, "gosplan")
 	argv := filepath.Join(dir, "argv")
 	script := `#!/bin/sh
 printf '%s\n' "$@" >> "` + argv + `"
-echo "nonce=$NR_ATTEMPT_NONCE" >&2
+echo "nonce=$GOSPLAN_ATTEMPT_NONCE" >&2
 printf '%s' '` + passJSON + `'
 `
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NR_ATTEMPT_NONCE", "inherited")
+	t.Setenv("GOSPLAN_ATTEMPT_NONCE", "inherited")
 	out := filepath.Join(dir, "verify")
 	r := req()
 	r.LogsDir = filepath.Join(dir, "logs")
 	for i := 0; i < 2; i++ {
-		if o, err := (Exec{NRBin: bin, OutDir: out, Timeout: time.Minute}).Verify(context.Background(), r); err != nil || o.Exit != 0 {
+		if o, err := (Exec{GosplanBin: bin, OutDir: out, Timeout: time.Minute}).Verify(context.Background(), r); err != nil || o.Exit != 0 {
 			t.Fatalf("verify %d: %+v, %v", i, o, err)
 		}
 	}

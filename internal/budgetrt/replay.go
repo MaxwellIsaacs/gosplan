@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"sort"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
 )
 
 // Replay recomputes every budget_decision of evs (one run's budget.jsonl, in

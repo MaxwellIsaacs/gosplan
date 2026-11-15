@@ -12,14 +12,14 @@ import (
 	"slices"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 var integrationSHARe = regexp.MustCompile(`integration_sha=(\S+)`)
 
-// logFacts is what the event log says, independent of nr.db.
+// logFacts is what the event log says, independent of gosplan.db.
 type logFacts struct {
 	statuses       map[string]string // replayed task statuses
 	integrationSHA string            // last integration_sha in a run_finished reason
@@ -72,7 +72,7 @@ func readLog(path, run string) (logFacts, error) {
 	return f, nil
 }
 
-// resumeChecks runs before a resumed run trusts anything in nr.db: the
+// resumeChecks runs before a resumed run trusts anything in gosplan.db: the
 // event log must replay to the DB's task statuses, the integration tip must
 // agree between the DB, the log and the branch, and each task's recorded
 // base must match the base its last launch event names. Returns a halt
@@ -87,7 +87,7 @@ func (r *Reconciler) resumeChecks(ctx context.Context) (string, error) {
 		return reason, err
 	}
 	if d := events.Diff(f.statuses, m.statuses()); d != "" {
-		return fmt.Sprintf("%s: events.jsonl does not replay to nr.db: %s", ReasonInconsistent, d), nil
+		return fmt.Sprintf("%s: events.jsonl does not replay to gosplan.db: %s", ReasonInconsistent, d), nil
 	}
 	if f.integrationSHA != m.run.IntegrationSHA {
 		return fmt.Sprintf("%s: runs row %s: integration_sha db=%q, events.jsonl=%q", ReasonTampered, m.run.ID,
@@ -108,13 +108,13 @@ func (r *Reconciler) resumeChecks(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// specChecks compares what nr.db holds about the run's definition with the
+// specChecks compares what gosplan.db holds about the run's definition with the
 // spec as loaded now (Config.Spec) and with the event log: the task set and
 // every static task column (tier, prompt_path, deps_source, deps, scope,
 // allow_new_protected) against the rows a fresh import of the spec would
 // write; specs.content_sha256 against the spec's hash; and runs.base_sha
 // and the spec hash against the log's run_started. The spec dir and the log
-// are as writable by a worker as nr.db (same uid): this moves a forgery
+// are as writable by a worker as gosplan.db (same uid): this moves a forgery
 // from one file to three that must agree, it does not prevent one.
 func (r *Reconciler) specChecks(ctx context.Context, m *memState, f logFacts) (string, error) {
 	sp := r.cfg.Spec
@@ -188,7 +188,7 @@ func nilIfEmpty(s []string) []string {
 // loadResume fills memory's attempt refs from the DB and verifies every
 // passed task again, by SHA, before the run continues: the recorded pass is
 // not trusted. The base is recomputed from the run base and the (re-verified)
-// dep heads and must equal the recorded one. `nr verify` is run without
+// dep heads and must equal the recorded one. `gosplan verify` is run without
 // --cache, so no cached verdict is consulted. Returns a halt reason, or "".
 func (r *Reconciler) loadResume(ctx context.Context) (string, error) {
 	m := r.snapshot()
@@ -283,7 +283,7 @@ func (r *Reconciler) reverify(ctx context.Context, m *memState, t state.TaskRow)
 		short(base), short(t.HeadSHA), firstLine(detail)), nil
 }
 
-// selfCheck is `nr replay --check` run in-process at the end of the run,
+// selfCheck is `gosplan replay --check` run in-process at the end of the run,
 // plus the integration tip: the DB must still equal memory, the event log
 // must replay to memory's statuses, and the branch and the log must name
 // the tip this process produced. Returns a halt reason, or "".

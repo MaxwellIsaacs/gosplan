@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 const run = "20261028-031500-ab12"
@@ -27,7 +27,7 @@ func mustExec(t *testing.T, s *state.Store, q string, args ...any) {
 // 3 attempts, 3.a abandoned (depends on 2.b), and two window rows.
 func seed(t *testing.T, mutation string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "nr.db")
+	path := filepath.Join(t.TempDir(), "gosplan.db")
 	s, err := state.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +36,7 @@ func seed(t *testing.T, mutation string) string {
 	mustExec(t, s, `INSERT INTO specs (dir, content_sha256, imported_at) VALUES ('/spec', 'x', '2026-10-28T03:15:00Z')`)
 	mustExec(t, s, `INSERT INTO runs (id, spec_id, project, base_sha, status, started_at, finished_at, integration_branch, integration_sha)
 		VALUES (?, 1, '/proj', '81f81606ddb0aaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'halted', '2026-10-28T03:15:00Z', '2026-10-28T05:02:00Z',
-		        'nr/x/integration', '1c2d3e4f5a6b0000000000000000000000000000')`, run)
+		        'gosplan/x/integration', '1c2d3e4f5a6b0000000000000000000000000000')`, run)
 	for _, tk := range []struct{ id, status, reason string }{
 		{"1.a", "passed", ""}, {"2.b", "failed", "attempts exhausted"}, {"3.a", "abandoned", "dep 2.b failed"},
 	} {
@@ -105,7 +105,7 @@ func task(t *testing.T, r Report, id string) Task {
 
 func TestReportSchemaAndTasks(t *testing.T) {
 	r := build(t, seed(t, `{"test_efficacy":83,"mutants_total":12}`))
-	if r.Schema != "nightrunner.run-report/v1" || r.Run != run || r.Status != "halted" {
+	if r.Schema != "gosplan.run-report/v1" || r.Run != run || r.Status != "halted" {
 		t.Fatalf("header: %+v", r)
 	}
 	if len(r.Tasks) != 3 {

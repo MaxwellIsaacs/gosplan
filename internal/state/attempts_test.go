@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 func attemptsStart(t *testing.T, s *Store, run, task string, now time.Time) core.AttemptRef {

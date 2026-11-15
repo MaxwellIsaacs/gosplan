@@ -1,4 +1,4 @@
-// Command nr is the nightrunner M1 tool: the verifier and the event-log
+// Command gosplan is the gosplan M1 tool: the verifier and the event-log
 // replay check. Exit codes for `verify`: 0 pass, 1 gates failed, 2 could
 // not verify (infrastructure). See ~/specs/nightrunner-go/m1/01-verify-contract.md.
 package main
@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/gitx"
-	"forgejo.local/max/nightrunner/internal/verify"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
 const version = "0.1.0-m1"
@@ -67,18 +67,18 @@ func cmdVersion(args []string) int {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  nr verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
+  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
-  nr replay --log FILE --state FILE --check [--budget-log FILE]
-  nr run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
-  nr status [--project DIR | --state-dir DIR] [--run ID] [--json]
-  nr budget [--project DIR | --state-dir DIR] [--json]
-  nr budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]
-  nr budget calibrate [--since DUR] [--project DIR | --state-dir DIR] [--json]
-  nr keygen [--out FILE]
-  nr attest --verdict FILE --key FILE --out FILE --run ID --attempt N
-  nr verify-attestation --envelope FILE --pubkey FILE [--tree SHA] [--json]
-  nr version`)
+  gosplan replay --log FILE --state FILE --check [--budget-log FILE]
+  gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
+  gosplan status [--project DIR | --state-dir DIR] [--run ID] [--json]
+  gosplan budget [--project DIR | --state-dir DIR] [--json]
+  gosplan budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]
+  gosplan budget calibrate [--since DUR] [--project DIR | --state-dir DIR] [--json]
+  gosplan keygen [--out FILE]
+  gosplan attest --verdict FILE --key FILE --out FILE --run ID --attempt N
+  gosplan verify-attestation --envelope FILE --pubkey FILE [--tree SHA] [--json]
+  gosplan version`)
 }
 
 // multiFlag collects repeated --scope flags.
@@ -107,17 +107,17 @@ func cmdVerify(args []string) int {
 		return exitError
 	}
 	if *task == "" || *base == "" || *head == "" {
-		fmt.Fprintln(os.Stderr, "nr verify: --task, --base and --head are required")
+		fmt.Fprintln(os.Stderr, "gosplan verify: --task, --base and --head are required")
 		return exitError
 	}
 	if *logPath == "" && (*runID != "" || *taskBase != "" || *attempt != 0) {
-		fmt.Fprintln(os.Stderr, "nr verify: --run, --task-base and --attempt need --log")
+		fmt.Fprintln(os.Stderr, "gosplan verify: --run, --task-base and --attempt need --log")
 		return exitError
 	}
 	wantLaunch := *taskBase != "" || *attempt != 0
 	if *taskBase != "" {
 		if err := gitx.RequireFullSHA(*taskBase); err != nil {
-			fmt.Fprintln(os.Stderr, "nr verify: --task-base:", err)
+			fmt.Fprintln(os.Stderr, "gosplan verify: --task-base:", err)
 			return exitError
 		}
 	}
@@ -126,7 +126,7 @@ func cmdVerify(args []string) int {
 	attemptSet := false
 	fs.Visit(func(f *flag.Flag) { attemptSet = attemptSet || f.Name == "attempt" })
 	if *attempt < 0 || (attemptSet && *attempt == 0) {
-		fmt.Fprintln(os.Stderr, "nr verify: --attempt must be positive")
+		fmt.Fprintln(os.Stderr, "gosplan verify: --attempt must be positive")
 		return exitError
 	}
 
@@ -139,13 +139,13 @@ func cmdVerify(args []string) int {
 		}
 		var err error
 		if elog, err = events.Open(*logPath, *runID); err != nil {
-			fmt.Fprintln(os.Stderr, "nr verify: open log:", err)
+			fmt.Fprintln(os.Stderr, "gosplan verify: open log:", err)
 			return exitError
 		}
 		defer elog.Close()
 		if wantLaunch {
 			if err := appendLaunch(elog, *task, *taskBase, *attempt); err != nil {
-				fmt.Fprintln(os.Stderr, "nr verify: write log:", err)
+				fmt.Fprintln(os.Stderr, "gosplan verify: write log:", err)
 				return exitError
 			}
 		}
@@ -167,14 +167,14 @@ func cmdVerify(args []string) int {
 		CacheDir: *cache, LogDir: *logs,
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr verify: could not verify:", err)
+		fmt.Fprintln(os.Stderr, "gosplan verify: could not verify:", err)
 		return exitError
 	}
 	// A verdict that could not be recorded is not reported: the orchestrator
 	// reads the log, so exit 2 (retry) rather than a pass it cannot see.
 	if elog != nil {
 		if err := appendVerdict(elog, v); err != nil {
-			fmt.Fprintln(os.Stderr, "nr verify: write log:", err)
+			fmt.Fprintln(os.Stderr, "gosplan verify: write log:", err)
 			return exitError
 		}
 	}
@@ -183,7 +183,7 @@ func cmdVerify(args []string) int {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(v); err != nil {
-			fmt.Fprintln(os.Stderr, "nr verify: encode:", err)
+			fmt.Fprintln(os.Stderr, "gosplan verify: encode:", err)
 			return exitError
 		}
 	} else {
@@ -227,17 +227,17 @@ func cmdReplay(args []string) int {
 		return exitError
 	}
 	if *logPath == "" {
-		fmt.Fprintln(os.Stderr, "nr replay: --log is required")
+		fmt.Fprintln(os.Stderr, "gosplan replay: --log is required")
 		return exitError
 	}
 	evs, err := events.ReadFile(*logPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr replay: read log:", err)
+		fmt.Fprintln(os.Stderr, "gosplan replay: read log:", err)
 		return exitError
 	}
 	replayed, err := events.TaskStatuses(evs)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr replay:", err)
+		fmt.Fprintln(os.Stderr, "gosplan replay:", err)
 		return exitError
 	}
 	if !*check {
@@ -247,17 +247,17 @@ func cmdReplay(args []string) int {
 		return replayBudget(*logPath, *budgetLog, *check) // cmd_replay_budget.go
 	}
 	if *statePath == "" {
-		fmt.Fprintln(os.Stderr, "nr replay: --state is required with --check")
+		fmt.Fprintln(os.Stderr, "gosplan replay: --state is required with --check")
 		return exitError
 	}
 	b, err := os.ReadFile(filepath.Clean(*statePath))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr replay: read state:", err)
+		fmt.Fprintln(os.Stderr, "gosplan replay: read state:", err)
 		return exitError
 	}
 	recorded := map[string]string{}
 	if err := json.Unmarshal(b, &recorded); err != nil {
-		fmt.Fprintln(os.Stderr, "nr replay: parse state (expects flat task->status object):", err)
+		fmt.Fprintln(os.Stderr, "gosplan replay: parse state (expects flat task->status object):", err)
 		return exitError
 	}
 	if d := events.Diff(replayed, recorded); d != "" {

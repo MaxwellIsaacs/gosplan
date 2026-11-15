@@ -1,16 +1,16 @@
-# `nr run`: operator guide
+# `gosplan run`: operator guide
 
-`nr run` is the Go orchestrator. It imports a nightrunner spec directory,
+`gosplan run` is the Go orchestrator. It imports a gosplan spec directory,
 schedules its tasks by dependency, runs one `claude` worker per task as a
-supervised subprocess, verifies each finished task with `nr verify` (the M1
+supervised subprocess, verifies each finished task with `gosplan verify` (the M1
 verifier), optionally signs each verdict, records an advisory mutation result
 and the rate-limit windows it observed, merges the passed work into an
 integration branch and writes a run report.
 
-**Status: tested only with the fake claude.** `nr run` has been exercised
+**Status: tested only with the fake claude.** `gosplan run` has been exercised
 end to end only with fake `claude` workers: the conformance suite's
-`conformance/fakeclaude` (also used by `cmd/nr/run_test.go`) and the
-adversarial shell fakes in `cmd/nr/tamper_test.go`. It has never run real
+`conformance/fakeclaude` (also used by `cmd/gosplan/run_test.go`) and the
+adversarial shell fakes in `cmd/gosplan/tamper_test.go`. It has never run real
 work. The **bash orchestrator remains the launcher** for real runs. Until
 D7, workers share this user's uid: read
 [trust-until-d7.md](trust-until-d7.md) for what that leaves open.
@@ -21,7 +21,7 @@ D7, workers share this user's uid: read
 2. Loads and validates the spec (`prompts/sequence.txt`, `prompts/<id>.md`,
    optional `prompts/<id>.task.toml`). An invalid spec is refused before
    anything is written.
-3. Opens `<state>/nr.db` (SQLite, WAL) and imports the run, or resumes
+3. Opens `<state>/gosplan.db` (SQLite, WAL) and imports the run, or resumes
    `--run ID` after checking that the spec content hash is unchanged
    ("spec changed since import" otherwise, exit 2).
 4. If `--usage-probe` is on and the newest window observation is stale, runs
@@ -30,12 +30,12 @@ D7, workers share this user's uid: read
    launches workers, kills stalled ones, verifies finished ones, retries with
    backoff, abandons descendants of failed/blocked tasks. Decisions read the
    orchestrator's in-memory copy of the run; every DB transaction first
-   checks that `nr.db` still says what this process wrote
+   checks that `gosplan.db` still says what this process wrote
    ([trust-until-d7.md](trust-until-d7.md)).
 6. When every task is terminal, merges the passed tasks' verified head SHAs
-   in (tier, id) order into `nr/<run>/integration` from the run base, then
+   in (tier, id) order into `gosplan/<run>/integration` from the run base, then
    finishes the run. A conflict blocks the task and halts the run.
-7. Runs the `nr replay --check` logic in-process (DB, log and integration
+7. Runs the `gosplan replay --check` logic in-process (DB, log and integration
    tip must agree with memory), waits for in-flight mutation runs, flushes
    `events.jsonl`, writes `state.json` and `report.json`, prints the report
    text.
@@ -49,14 +49,14 @@ the run for one of the reasons below. **2** usage/setup error or run
 ### Halt reasons
 
 When the orchestrator itself stops a run, the run ends `halted` (exit 1)
-and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
+and `gosplan run` prints `halted (<reason>: <detail>)`; the same text is the
 `run_finished` event's reason.
 
 | reason | meaning |
 |---|---|
-| `state_tampered` | `nr.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
+| `state_tampered` | `gosplan.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
 | `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
-| `state_locked` | `nr.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The clock starts at the first busy result; every 2s poll then probes the write lock (an empty `BEGIN IMMEDIATE`), and a free lock clears it, so only a lock that stays held halts. The run row may still say `running`. |
+| `state_locked` | `gosplan.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The clock starts at the first busy result; every 2s poll then probes the write lock (an empty `BEGIN IMMEDIATE`), and a free lock clears it, so only a lock that stays held halts. The run row may still say `running`. |
 | `state_write_failed` | one step's write kept failing for a reason other than a busy lock: 10 failures in a row, or 60s since the first (`reconcile.Config.MaxWriteFailures`, `WriteFailTimeout`; no flag). The detail is `<step>: <error>`, where step is the work-queue key (`task/<id>`, `run`) or `journal` (writing `events.jsonl` / `state.json`). Examples: the attempt row the exit must close was edited, or the run dir turned read-only. |
 | `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
 | `integration_failed` | git failed while writing the integration branch. |
@@ -66,18 +66,18 @@ and `nr run` prints `halted (<reason>: <detail>)`; the same text is the
 | `cap:usd_estimate`, `cap:window:<pool>` | the budget gate's drain halt at a per-run cap: no new attempt starts, running ones finish and are verified, then the run ends with `parked <ids>`. |
 | `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
 
-`nr run` never writes `main`, `master` or the project's checked-out branch.
-Task branches are `nr/<run>/<task>`; the integration branch is
-`nr/<run>/integration`.
+`gosplan run` never writes `main`, `master` or the project's checked-out branch.
+Task branches are `gosplan/<run>/<task>`; the integration branch is
+`gosplan/<run>/integration`.
 
 A run's `run_finished` reason ends with `integration_sha=<tip>` when the
-integration branch was written; resume cross-checks it against `nr.db`.
+integration branch was written; resume cross-checks it against `gosplan.db`.
 
 ## Flags
 
 ```
-nr run --spec DIR --project DIR [flags]
-  --state-dir DIR        default $XDG_STATE_HOME/nightrunner/<project>-<sha256(path)[:12]>
+gosplan run --spec DIR --project DIR [flags]
+  --state-dir DIR        default $XDG_STATE_HOME/gosplan/<project>-<sha256(path)[:12]>
   --base REF             base of a new run (default HEAD), resolved once
   --run ID               resume this run
   --max-parallel N       tasks running or verifying at once (3)
@@ -88,8 +88,8 @@ nr run --spec DIR --project DIR [flags]
   --model M              model for attempt 1 (sonnet)
   --retry-model M        model for later attempts (opus)
   --max-turns N          claude --max-turns (200)
-  --nr-bin PATH          nr binary for `nr verify` (default: this binary)
-  --verify-timeout D     stop one `nr verify` after this long (2h)
+  --gosplan-bin PATH          gosplan binary for `gosplan verify` (default: this binary)
+  --verify-timeout D     stop one `gosplan verify` after this long (2h)
   --attest-key PATH      sign verdicts with this ed25519 key (default: unsigned)
   --require-attest       fail before any task runs if no key is usable
   --mutation advisory|off  run gremlins after each pass (advisory)
@@ -112,12 +112,12 @@ database and creates no worktree.
 ## State directory
 
 ```
-<state>/nr.db                                    SQLite state (one writer process)
-<state>/worktrees/<run>/<task>/                  git worktrees (branch nr/<run>/<task>)
-<state>/runs/<run>/lock                          flock held by the nr run driving the run
-<state>/runs/<run>/events.jsonl                  M1 event log (orchestrator outbox + nr verify --log)
-<state>/runs/<run>/state.json                    flat {task: status}, for nr replay --check
-<state>/runs/<run>/report.json                   run report, nightrunner.run-report/v1
+<state>/gosplan.db                                    SQLite state (one writer process)
+<state>/worktrees/<run>/<task>/                  git worktrees (branch gosplan/<run>/<task>)
+<state>/runs/<run>/lock                          flock held by the gosplan run driving the run
+<state>/runs/<run>/events.jsonl                  M1 event log (orchestrator outbox + gosplan verify --log)
+<state>/runs/<run>/state.json                    flat {task: status}, for gosplan replay --check
+<state>/runs/<run>/report.json                   run report, gosplan.run-report/v1
 <state>/runs/<run>/attempts/<task>.<n>.stream.jsonl   raw stream-json from the worker
 <state>/runs/<run>/attempts/<task>.<n>.stderr
 <state>/runs/<run>/attempts/<task>.<n>.argv.json      the worker argv (no environment)
@@ -129,11 +129,11 @@ database and creates no worktree.
 <state>/budget.toml                              budget config (optional; read once per run)
 ```
 
-Every `nr verify` invocation gets its own `<seq>` (the lowest free one,
+Every `gosplan verify` invocation gets its own `<seq>` (the lowest free one,
 claimed with an atomic mkdir), so a verify left running by a crashed
-`nr run` can never write the files a live one reads.
+`gosplan run` can never write the files a live one reads.
 
-Run one `nr run` per state dir at a time. A second writer fails with
+Run one `gosplan run` per state dir at a time. A second writer fails with
 "database is locked" (SQLITE_BUSY) and writes nothing.
 
 ## Dependencies
@@ -162,8 +162,8 @@ attempt gets a fresh session id. Attempt 1 runs on `--model`, later attempts on
 `--retry-model`.
 
 Environment: the orchestrator's environment minus every variable whose name
-starts with `NR_ATTEST` or `NIGHTRUNNER_`, plus `NR_RUN`, `NR_TASK`,
-`NR_ATTEMPT`, plus `NR_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
+starts with `GOSPLAN_ATTEST` or `NIGHTRUNNER_`, plus `GOSPLAN_RUN`, `GOSPLAN_TASK`,
+`GOSPLAN_ATTEMPT`, plus `GOSPLAN_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
 uses to recognise its own orphaned workers after a restart). The attest key path is never in the argv, prompt or environment.
 
 **Retries start fresh.** Before every launch, the runner resets the task
@@ -171,8 +171,8 @@ worktree and branch to the recomputed task base (`git reset --hard <base>`,
 `git clean -fdx`). The new attempt sees the previous failure only as a summary
 in its prompt.
 
-**NR_BLOCKED.** If the worker's final result text has a line
-`NR_BLOCKED: <reason>`, the task goes to `blocked` without verification, and
+**GOSPLAN_BLOCKED.** If the worker's final result text has a line
+`GOSPLAN_BLOCKED: <reason>`, the task goes to `blocked` without verification, and
 its descendants are abandoned. A line whose reason only says there is no
 blocker (empty, `none`, `n/a`, `none - task complete`) is ignored and the task
 is verified as usual.
@@ -184,10 +184,10 @@ is verified as usual.
   leader exits: the rest of the group is killed and stdout is read for at
   most 2s more, so a `setsid` child that keeps stdout open cannot hold the
   attempt (it can keep running, though: docs/trust-until-d7.md).
-- **SIGINT/SIGTERM** abort the run: workers are killed, `nr run` waits at
+- **SIGINT/SIGTERM** abort the run: workers are killed, `gosplan run` waits at
   most 2s (stdout) + 10s (workers, verifies) and then records the run
-  `aborted` and exits 2; with a responsive `nr.db` that is within about 15s.
-  A second signal ends `nr run` at once.
+  `aborted` and exits 2; with a responsive `gosplan.db` that is within about 15s.
+  A second signal ends `gosplan run` at once.
 - A non-zero exit, a stall or a `fail` verdict takes the retry path: back to
   `pending` with `not_before = now + min(retry-base*2^(n-1), 5m)` while
   attempts remain, else `failed`.
@@ -203,14 +203,14 @@ is verified as usual.
   from the `attempts` table), its next dispatch blocks it with reason
   `infrastructure: N lost/start_failed attempts` instead of launching it
   again.
-- `--verify-timeout` (2h) bounds one `nr verify`. On timeout (or SIGINT)
-  `nr verify` gets SIGTERM, which cancels it and makes it kill its gate
+- `--verify-timeout` (2h) bounds one `gosplan verify`. On timeout (or SIGINT)
+  `gosplan verify` gets SIGTERM, which cancels it and makes it kill its gate
   commands' process groups; after 10s its own group is SIGKILLed. A timeout
   is a could-not-verify result.
-- `nr verify` exit 2 (could not verify) retries the verify once after 30s;
+- `gosplan verify` exit 2 (could not verify) retries the verify once after 30s;
   two in a row block the task ("could not verify"). Could-not-verify is never
   a pass.
-- **Resume.** `nr run --run ID` after a crash treats `nr.db` as untrusted:
+- **Resume.** `gosplan run --run ID` after a crash treats `gosplan.db` as untrusted:
   the task rows' static columns (tier, prompt path, deps source, deps,
   scope, allow_new_protected) and the task set must match the spec as it
   is on disk, the run base and spec hash must match the log's
@@ -218,35 +218,35 @@ is verified as usual.
   passed task is verified again by SHA (no cache) before anything runs.
   Then it kills its orphaned workers and ends those attempts `lost`. A lease
   records the leader's pid, pgid and `/proc/<pid>/stat` start time, and the
-  per-attempt nonce the worker got as `NR_ATTEMPT_NONCE` (written in the
+  per-attempt nonce the worker got as `GOSPLAN_ATTEMPT_NONCE` (written in the
   dispatch transaction, before launch). A group is killed only if its
   pgid is the leader's pid and the leader's `/proc` pgrp, and the
   leader's start time matches or its environment carries the nonce (or,
   once the leader has exited, a live member of the group still carries
-  the run's nonce or `NR_RUN`); any
+  the run's nonce or `GOSPLAN_RUN`); any
   other process holding the pid (reuse, another user's, EPERM) is left
   alone and the attempt still ends `lost`. Every live process carrying one
   of the run's nonces is killed too, which covers a crash between launch
-  and recording the pid. `nr verify` runs with
-  `NR_ATTEMPT_NONCE=<run>.verify.<task>.<n>`, so the same sweep stops a
+  and recording the pid. `gosplan verify` runs with
+  `GOSPLAN_ATTEMPT_NONCE=<run>.verify.<task>.<n>`, so the same sweep stops a
   crashed run's verifies before the resume starts verifying: SIGTERM, so
-  `nr verify` cancels and kills its gate commands (which run with a
-  scrubbed environment and carry no nonce), then SIGKILL after 10s. Only one `nr run` drives a run at a time: it holds
+  `gosplan verify` cancels and kills its gate commands (which run with a
+  scrubbed environment and carry no nonce), then SIGKILL after 10s. Only one `gosplan run` drives a run at a time: it holds
   an exclusive `flock` on `<state>/runs/<run>/lock`, and a second
-  `nr run --run ID` exits 2 with "run ID is in use by another nr run".
+  `gosplan run --run ID` exits 2 with "run ID is in use by another gosplan run".
   Passed tasks are not re-run. Resuming a run that already ended
   (`complete`, `halted`) reports it and changes nothing: it prints the
-  report rebuilt from `nr.db` and exits 0 for `complete`, 1 for `halted`,
+  report rebuilt from `gosplan.db` and exits 0 for `complete`, 1 for `halted`,
   without running the checks above and without writing any DB row, log
-  line, `state.json` or `report.json` (a run finished by an older `nr`,
+  line, `state.json` or `report.json` (a run finished by an older `gosplan`,
   whose log has no `integration_sha=`, is reported as it ended). Use
-  `nr replay --check` and `nr status` to inspect an ended run. An
+  `gosplan replay --check` and `gosplan status` to inspect an ended run. An
   `aborted` run (SIGINT/SIGTERM) is resumed like a crashed one: the checks
   run, it goes back to `running` and continues.
 
 ## Verdicts
 
-The verdict comes only from `nr verify --base <recomputed task base> --head
+The verdict comes only from `gosplan verify --base <recomputed task base> --head
 <head SHA resolved at worker exit>`, run as a subprocess, never with
 `--cache`. A pass counts only if its JSON names that same base and head.
 Nothing in the worktree (`DONE.md`, `VERDICT`, ...) counts.
@@ -266,13 +266,13 @@ about this tree.** It does not show that the tests ran, or ran honestly.
 **Workers run unsandboxed as the same OS user** (no sandbox until D7). The key
 is kept out of the repo, the worktree and the worker's argv, prompt and
 environment, but a worker can still read the key file and the whole state
-dir (`nr.db`, verdicts, envelopes). A signature can therefore look
+dir (`gosplan.db`, verdicts, envelopes). A signature can therefore look
 authoritative without being unforgeable.
 
 Check an envelope offline:
 
 ```
-nr verify-attestation --envelope <state>/runs/<run>/attest/<task>.<n>.dsse.json \
+gosplan verify-attestation --envelope <state>/runs/<run>/attest/<task>.<n>.dsse.json \
   --pubkey <key>.pub [--tree <tree_sha from the verdict>] [--json]
 ```
 
@@ -304,20 +304,20 @@ estimate claude reports, not billing or plan usage.
 
 ## Budget
 
-`nr run` has a budget gate that can hold back an attempt when the plan's
+`gosplan run` has a budget gate that can hold back an attempt when the plan's
 rate-limit windows look too full for it. The full operator guide, with the
 config keys, the surfaces and what the numbers do and do not mean, is
-[nr-budget.md](nr-budget.md). This section covers what `nr run` itself does.
+[gosplan-budget.md](gosplan-budget.md). This section covers what `gosplan run` itself does.
 
 **Modes.** `--budget off|observe|enforce`. Without the flag the mode is
 `budget.mode` of the config file (`--budget-config FILE`, default
 `<state>/budget.toml`). A config file must set `budget.mode`, or the run
 exits 2 with `budget.mode must be set`. With no config file the mode is
-`observe`, and `nr run` prints
-`nr run: budget: no config at <path>; observe mode (decisions logged, not enforced)`
+`observe`, and `gosplan run` prints
+`gosplan run: budget: no config at <path>; observe mode (decisions logged, not enforced)`
 (the same text is a report note).
 
-| mode | what `nr run` does |
+| mode | what `gosplan run` does |
 |---|---|
 | `observe` (default) | every admission decision, breaker evaluation and settlement is computed and logged with `"enforced": false`; dispatch proceeds as without a gate |
 | `enforce` | refusals park the task (it stays `pending` with a later `not_before`), breakers act, belts (`--max-budget-usd`, when `belt.usd_factor` is set) are passed to the worker. Requires an explicit `budget.cold.unit_fraction` |
@@ -328,7 +328,7 @@ enforced whenever they are given, in `observe` and `enforce` mode alike:
 they are the operator's explicit request for this run. A deadline stops the
 run (halt `deadline`); a cap drains it (halt `cap:…`). Either way the
 pending tasks stay `pending` (parked, not abandoned), the report's
-`budget.halt.parked` lists them, and `nr run --run ID` can resume them later.
+`budget.halt.parked` lists them, and `gosplan run --run ID` can resume them later.
 
 **Two flags are always on**, in every mode and with no gate at all, because
 they are not budget code:
@@ -345,9 +345,9 @@ they are not budget code:
 `<state>/runs/<run>/budget.jsonl` (types `budget_input`, `budget_decision`,
 `budget_settle`, `budget_breaker`, `budget_fit`, `budget_probe`,
 `budget_halt`), with the same envelope as `events.jsonl` but never in it.
-They are written to `nr.db` (`budget_events`) inside the transaction that
+They are written to `gosplan.db` (`budget_events`) inside the transaction that
 made the decision and flushed to the file on every tick and at the end of the
-run. `nr replay --check` recomputes every recorded decision from its recorded
+run. `gosplan replay --check` recomputes every recorded decision from its recorded
 inputs when `budget.jsonl` sits next to `--log`; that shows each decision
 follows from its inputs, not that the inputs were true.
 
@@ -356,19 +356,19 @@ prevent them. Token and USD figures are estimates. Window utilisation from
 `unifiedWindows`, `rateLimitType` and `/usage` text is undocumented.
 `--max-budget-usd` does not cap plan usage. Every budget default is policy.
 
-Inspect it with `nr budget`, `nr budget explain TASK` and
-`nr budget calibrate` ([nr-budget.md](nr-budget.md)); `nr status` prints one
+Inspect it with `gosplan budget`, `gosplan budget explain TASK` and
+`gosplan budget calibrate` ([gosplan-budget.md](gosplan-budget.md)); `gosplan status` prints one
 `budget:` line and `report.json` has a `budget` block.
 
 ## Inspecting a run
 
 ```
-nr status --state-dir <state> [--run ID] [--json]     # tasks, attempts, verdicts, mutation, windows
+gosplan status --state-dir <state> [--run ID] [--json]     # tasks, attempts, verdicts, mutation, windows
 cat <state>/runs/<run>/report.json
-nr replay --log <state>/runs/<run>/events.jsonl --state <state>/runs/<run>/state.json --check   # + budget.jsonl when present
-nr budget --state-dir <state> [--json]                  # pools, headroom at the horizon, reservations, breakers
-nr budget explain TASK --state-dir <state> [--run ID]   # why a task is or is not admitted now
-nr budget calibrate --state-dir <state> [--json]        # estimate and projection checks
-nr verify-attestation --envelope ... --pubkey ... --tree ...
-git -C <project> log nr/<run>/integration
+gosplan replay --log <state>/runs/<run>/events.jsonl --state <state>/runs/<run>/state.json --check   # + budget.jsonl when present
+gosplan budget --state-dir <state> [--json]                  # pools, headroom at the horizon, reservations, breakers
+gosplan budget explain TASK --state-dir <state> [--run ID]   # why a task is or is not admitted now
+gosplan budget calibrate --state-dir <state> [--json]        # estimate and projection checks
+gosplan verify-attestation --envelope ... --pubkey ... --tree ...
+git -C <project> log gosplan/<run>/integration
 ```

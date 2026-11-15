@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 // DryRun loads and validates the spec in dir and prints each task (tier,

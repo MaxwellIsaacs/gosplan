@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // seedBudget adds a budget_runs row (mode enforce, halted drain), a park,
@@ -88,7 +88,7 @@ func TestBudgetReportKeepsOldKeys(t *testing.T) {
 			t.Errorf("report lost key %q", k)
 		}
 	}
-	if string(m["schema"]) != `"nightrunner.run-report/v1"` {
+	if string(m["schema"]) != `"gosplan.run-report/v1"` {
 		t.Errorf("schema %s", m["schema"])
 	}
 	if len(r.Notes) != len(Notes) {
@@ -103,7 +103,7 @@ func TestBudgetReportKeepsOldKeys(t *testing.T) {
 }
 
 func TestBudgetReportV1DBHasNoBlock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nr.db")
+	path := filepath.Join(t.TempDir(), "gosplan.db")
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
 	if err != nil {
 		t.Fatal(err)

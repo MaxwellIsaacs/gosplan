@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // Halt reasons. Each is the first word of the run_finished reason.
@@ -41,7 +41,7 @@ type verdictMem struct {
 }
 
 // memState is the orchestrator's own copy of the run. Workers run as the
-// same uid and can write nr.db, so the DB is the journal and the
+// same uid and can write gosplan.db, so the DB is the journal and the
 // crash-recovery source; decisions read this copy. Every transaction first
 // compares the DB rows with it, and any difference halts the run.
 type memState struct {
@@ -396,7 +396,7 @@ func (r *Reconciler) noteDB(ctx context.Context, start time.Time, err error, wri
 			r.busySince = start
 		}
 		if now.Sub(r.busySince) > r.cfg.LockTimeout {
-			r.haltLocked(ctx, fmt.Sprintf("%s: nr.db stayed locked for %s (another process holds the SQLite lock)",
+			r.haltLocked(ctx, fmt.Sprintf("%s: gosplan.db stayed locked for %s (another process holds the SQLite lock)",
 				ReasonLocked, now.Sub(r.busySince).Round(time.Second)))
 		}
 	case err == nil && write:

@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // The race detector sleeps 1s at exit by default; launch() sets
@@ -240,7 +240,7 @@ func TestLeaseOwnerFormat(t *testing.T) {
 // supervised launches mode and seeds a lease for it.
 func supervised(t *testing.T, mode string, args ...string) (*state.Store, core.AttemptRef, *Proc) {
 	t.Helper()
-	s, err := state.Open(filepath.Join(t.TempDir(), "nr.db"))
+	s, err := state.Open(filepath.Join(t.TempDir(), "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestSupervisorHeartbeatOffReadPath(t *testing.T) {
 	defer close(release)
 	sup := &Supervisor{Store: s, StallTimeout: 5 * time.Second, OnLine: func([]byte) { seen.Add(1) }}
 	sup.heartbeat = func(ctx context.Context, r core.AttemptRef, at time.Time) error {
-		<-release // as if nr.db stayed locked
+		<-release // as if gosplan.db stayed locked
 		return nil
 	}
 	start := time.Now()

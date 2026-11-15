@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/attest"
+	"github.com/MaxwellIsaacs/gosplan/internal/attest"
 )
 
-// cmdKeygen implements `nr keygen`.
+// cmdKeygen implements `gosplan keygen`.
 func cmdKeygen(args []string) int {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	out := fs.String("out", "", "private key path (default $XDG_CONFIG_HOME/nightrunner/attest/ed25519.key)")
+	out := fs.String("out", "", "private key path (default $XDG_CONFIG_HOME/gosplan/attest/ed25519.key)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
 	}
@@ -23,35 +23,35 @@ func cmdKeygen(args []string) int {
 	if path == "" {
 		p, err := attest.DefaultKeyPath()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "nr keygen:", err)
+			fmt.Fprintln(os.Stderr, "gosplan keygen:", err)
 			return exitError
 		}
 		path = p
 	}
 	if _, err := os.Lstat(path); err == nil {
-		fmt.Fprintf(os.Stderr, "nr keygen: %s already exists; refusing to overwrite\n", path)
+		fmt.Fprintf(os.Stderr, "gosplan keygen: %s already exists; refusing to overwrite\n", path)
 		return exitError
 	}
 	inside, err := attest.InsideGitWorkTree(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr keygen:", err)
+		fmt.Fprintln(os.Stderr, "gosplan keygen:", err)
 		return exitError
 	}
 	if inside {
-		fmt.Fprintf(os.Stderr, "nr keygen: %s is inside a git work tree; keep the private key outside every repo and worktree\n", path)
+		fmt.Fprintf(os.Stderr, "gosplan keygen: %s is inside a git work tree; keep the private key outside every repo and worktree\n", path)
 		return exitError
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		fmt.Fprintln(os.Stderr, "nr keygen:", err)
+		fmt.Fprintln(os.Stderr, "gosplan keygen:", err)
 		return exitError
 	}
 	if err := attest.GenerateKey(path); err != nil {
-		fmt.Fprintln(os.Stderr, "nr keygen:", err)
+		fmt.Fprintln(os.Stderr, "gosplan keygen:", err)
 		return exitError
 	}
 	pub, err := attest.LoadPublicKey(path + ".pub")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr keygen:", err)
+		fmt.Fprintln(os.Stderr, "gosplan keygen:", err)
 		return exitError
 	}
 	fmt.Printf("private key: %s\npublic key:  %s.pub\nkey id:      %s\n", path, path, attest.KeyID(pub))
@@ -59,10 +59,10 @@ func cmdKeygen(args []string) int {
 	return exitPass
 }
 
-// cmdAttest implements `nr attest`.
+// cmdAttest implements `gosplan attest`.
 func cmdAttest(args []string) int {
 	fs := flag.NewFlagSet("attest", flag.ContinueOnError)
-	verdictPath := fs.String("verdict", "", "verdict file (output of `nr verify --json`)")
+	verdictPath := fs.String("verdict", "", "verdict file (output of `gosplan verify --json`)")
 	keyPath := fs.String("key", "", "private key file")
 	out := fs.String("out", "", "envelope file to write")
 	run := fs.String("run", "", "run id recorded in the statement")
@@ -71,29 +71,29 @@ func cmdAttest(args []string) int {
 		return exitError
 	}
 	if *verdictPath == "" || *keyPath == "" || *out == "" {
-		fmt.Fprintln(os.Stderr, "nr attest: --verdict, --key and --out are required")
+		fmt.Fprintln(os.Stderr, "gosplan attest: --verdict, --key and --out are required")
 		return exitError
 	}
 	data, err := os.ReadFile(*verdictPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr attest:", err)
+		fmt.Fprintln(os.Stderr, "gosplan attest:", err)
 		return exitError
 	}
 	key, err := attest.LoadPrivateKey(*keyPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr attest:", err)
+		fmt.Fprintln(os.Stderr, "gosplan attest:", err)
 		return exitError
 	}
-	in := attest.Input{Run: *run, Attempt: *attempt, NRVersion: version, Time: time.Now()}
+	in := attest.Input{Run: *run, Attempt: *attempt, GosplanVersion: version, Time: time.Now()}
 	if err := attest.SignVerdictJSON(context.Background(), key, data, in, *out); err != nil {
-		fmt.Fprintf(os.Stderr, "nr attest: %s: %v\n", *verdictPath, err)
+		fmt.Fprintf(os.Stderr, "gosplan attest: %s: %v\n", *verdictPath, err)
 		return exitError
 	}
 	fmt.Printf("wrote %s\n", *out)
 	return exitPass
 }
 
-// cmdVerifyAttestation implements `nr verify-attestation`. Offline only.
+// cmdVerifyAttestation implements `gosplan verify-attestation`. Offline only.
 func cmdVerifyAttestation(args []string) int {
 	fs := flag.NewFlagSet("verify-attestation", flag.ContinueOnError)
 	envPath := fs.String("envelope", "", "envelope file")
@@ -104,17 +104,17 @@ func cmdVerifyAttestation(args []string) int {
 		return exitError
 	}
 	if *envPath == "" || *pubPath == "" {
-		fmt.Fprintln(os.Stderr, "nr verify-attestation: --envelope and --pubkey are required")
+		fmt.Fprintln(os.Stderr, "gosplan verify-attestation: --envelope and --pubkey are required")
 		return exitError
 	}
 	pub, err := attest.LoadPublicKey(*pubPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr verify-attestation:", err)
+		fmt.Fprintln(os.Stderr, "gosplan verify-attestation:", err)
 		return exitError
 	}
 	env, err := attest.ReadEnvelope(*envPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr verify-attestation:", err)
+		fmt.Fprintln(os.Stderr, "gosplan verify-attestation:", err)
 		return exitError
 	}
 	sum, err := attest.Verify(context.Background(), pub, env, attest.Expect{TreeSHA: *tree})
@@ -131,7 +131,7 @@ func cmdVerifyAttestation(args []string) int {
 			"levels": sum.Levels, "extension": sum.Extension, "key_id": sum.KeyID,
 			"meaning": attest.Meaning,
 		}); err != nil {
-			fmt.Fprintln(os.Stderr, "nr verify-attestation: encode:", err)
+			fmt.Fprintln(os.Stderr, "gosplan verify-attestation: encode:", err)
 			return exitError
 		}
 		return exitPass

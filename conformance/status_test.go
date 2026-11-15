@@ -2,7 +2,7 @@
 // by hand. Later operations must not edit, weaken, skip or delete any test
 // in conformance/ to make it pass: the red tests are the target.
 //
-// status_test.go: RED BY DESIGN. `nr status` and report.json
+// status_test.go: RED BY DESIGN. `gosplan status` and report.json
 // (OPERATION_DYNAMO/spec.md §13; CLI shape from task 4.c).
 package conformance
 
@@ -24,15 +24,15 @@ func keysMissing(m map[string]any, keys ...string) []string {
 	return out
 }
 
-// TestStatusJSONSchema: `nr status --json` is the v1 report with every §13
+// TestStatusJSONSchema: `gosplan status --json` is the v1 report with every §13
 // field, and report.json on disk is the same report.
 // Clause: OPERATION_DYNAMO/spec.md#DY-STATUS-SCHEMA
 func TestStatusJSONSchema(t *testing.T) {
 	f := newRunFix(t, "1.a -> 2.a", nil)
-	mustExit(t, "nr run", f.runNR(), 0)
+	mustExit(t, "gosplan run", f.runNR(), 0)
 	r, raw := f.status()
-	if r.Schema != "nightrunner.run-report/v1" {
-		t.Fatalf("schema: want nightrunner.run-report/v1, got %q", r.Schema)
+	if r.Schema != "gosplan.run-report/v1" {
+		t.Fatalf("schema: want gosplan.run-report/v1, got %q", r.Schema)
 	}
 	if m := keysMissing(raw, "schema", "run", "spec_dir", "project", "base_sha", "status", "started_at", "finished_at",
 		"integration_branch", "integration_sha", "tasks", "windows", "notes"); len(m) > 0 {
@@ -77,27 +77,27 @@ func TestStatusJSONSchema(t *testing.T) {
 	}
 	var disk report
 	if err := json.Unmarshal(b, &disk); err != nil || disk.Schema != r.Schema || disk.Run != r.Run || disk.Status != r.Status {
-		t.Fatalf("report.json differs from nr status --json: %v %+v", err, disk)
+		t.Fatalf("report.json differs from gosplan status --json: %v %+v", err, disk)
 	}
 }
 
 // TestStatusText: the human view names the run, its status, every task and
-// marks mutation advisory; a state dir without nr.db is exit 2.
+// marks mutation advisory; a state dir without gosplan.db is exit 2.
 // Clause: OPERATION_DYNAMO/spec.md#DY-STATUS-TEXT
 func TestStatusText(t *testing.T) {
 	f := newRunFix(t, "1.a -> 2.a", nil)
-	mustExit(t, "nr run", f.runNR(), 0)
-	res := nr(t, f.project, f.env(), "status", "--state-dir", f.state)
+	mustExit(t, "gosplan run", f.runNR(), 0)
+	res := gosplan(t, f.project, f.env(), "status", "--state-dir", f.state)
 	if res.code != 0 {
-		t.Fatalf("nr status: want exit 0, got %s", res)
+		t.Fatalf("gosplan status: want exit 0, got %s", res)
 	}
 	run := f.onlyRun()
 	for _, want := range []string{run, "complete", "1.a", "2.a", "(advisory)"} {
 		if !strings.Contains(res.stdout, want) {
-			t.Fatalf("nr status text lacks %q:\n%s", want, res.stdout)
+			t.Fatalf("gosplan status text lacks %q:\n%s", want, res.stdout)
 		}
 	}
-	if res := nr(t, f.project, f.env(), "status", "--state-dir", t.TempDir()); res.code != 2 {
-		t.Fatalf("nr status on a state dir without nr.db: want exit 2, got %s", res)
+	if res := gosplan(t, f.project, f.env(), "status", "--state-dir", t.TempDir()); res.code != 2 {
+		t.Fatalf("gosplan status on a state dir without gosplan.db: want exit 2, got %s", res)
 	}
 }

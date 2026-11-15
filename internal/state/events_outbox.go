@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 // knownStatuses are the task statuses Transition accepts.
@@ -179,7 +179,7 @@ func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, erro
 }
 
 // WriteStateJSON writes {task: status} for the run to path (via temp file +
-// rename), in the flat format `nr replay --check` reads.
+// rename), in the flat format `gosplan replay --check` reads.
 func (s *Store) WriteStateJSON(ctx context.Context, run, path string) error {
 	var exists int
 	if err := s.writer.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE id = ?`, run).Scan(&exists); err != nil {

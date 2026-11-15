@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
 )
 
 var rpNow = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)

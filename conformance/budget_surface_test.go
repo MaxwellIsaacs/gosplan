@@ -2,9 +2,9 @@
 // by hand. Later operations must not edit, weaken, skip or delete any test
 // in conformance/ to make it pass: the red tests are the target.
 //
-// budget_surface_test.go: RED BY DESIGN. Schema migration, `nr budget`,
-// `nr budget explain`, `nr budget calibrate`, the report block and
-// `nr replay --check` over budget decisions (OPERATION_VITTLES/spec.md §5,
+// budget_surface_test.go: RED BY DESIGN. Schema migration, `gosplan budget`,
+// `gosplan budget explain`, `gosplan budget calibrate`, the report block and
+// `gosplan replay --check` over budget decisions (OPERATION_VITTLES/spec.md §5,
 // §15, §16).
 package conformance
 
@@ -52,18 +52,18 @@ INSERT INTO runs (id, spec_id, project, base_sha, status, started_at) VALUES ('2
 INSERT INTO window_observations (window, utilization, status, source, documented, observed_at, raw_json) VALUES ('seven_day', 0.2, 'allowed', 'rate_limit_event.unifiedWindows', 0, '2026-10-30T00:00:00Z', '{}');
 `
 
-// TestBudgetMigratesV1DB: a DYNAMO (user_version 1) nr.db is migrated in
+// TestBudgetMigratesV1DB: a DYNAMO (user_version 1) gosplan.db is migrated in
 // place to user_version 2 by adding tables only; old rows survive.
 // Clause: OPERATION_VITTLES/spec.md#BG-SCHEMA
 func TestBudgetMigratesV1DB(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	res := run(t, time.Minute, f.state, nil, sqlite3Bin(t), f.db(), dynamoV1DDL)
 	if res.code != 0 {
-		t.Fatalf("infra: build v1 nr.db: %s", res)
+		t.Fatalf("infra: build v1 gosplan.db: %s", res)
 	}
-	mustExit(t, "nr run on a v1 nr.db", f.runNR(), 0)
+	mustExit(t, "gosplan run on a v1 gosplan.db", f.runNR(), 0)
 	if v := sql(t, f.db(), "PRAGMA user_version;"); v != "2" {
-		t.Fatalf("after nr run on a v1 nr.db: user_version want 2, got %q", v)
+		t.Fatalf("after gosplan run on a v1 gosplan.db: user_version want 2, got %q", v)
 	}
 	if got := sql(t, f.db(), "SELECT count(*) FROM runs WHERE id = '20261030-000000-old1';"); got != "1" {
 		t.Fatalf("the migration lost the old run row")
@@ -78,22 +78,22 @@ func TestBudgetMigratesV1DB(t *testing.T) {
 	}
 }
 
-// TestBudgetShowAndReport: `nr budget` shows each pool with source,
+// TestBudgetShowAndReport: `gosplan budget` shows each pool with source,
 // documented flag, age and staleness; the run report carries the budget
-// block with decisions and the claim-limit notes; `nr status` prints a
+// block with decisions and the claim-limit notes; `gosplan status` prints a
 // budget line.
 // Clause: OPERATION_VITTLES/spec.md#BG-SURFACE
 // Clause: OPERATION_VITTLES/spec.md#BG-REPORT
 // Clause: OPERATION_VITTLES/spec.md#BG-CLAIMS
 func TestBudgetShowAndReport(t *testing.T) {
 	f, cfg := bgParkFix(t, 20)
-	mustExit(t, "nr run --budget-config", f.runNR("--budget-config", cfg), 0)
-	m := bgJSON(t, f, "nr budget --json", "budget", "--state-dir", f.state, "--json")
-	if m["schema"] != "nightrunner.budget/v1" {
-		t.Fatalf("nr budget --json schema: want nightrunner.budget/v1, got %v", m["schema"])
+	mustExit(t, "gosplan run --budget-config", f.runNR("--budget-config", cfg), 0)
+	m := bgJSON(t, f, "gosplan budget --json", "budget", "--state-dir", f.state, "--json")
+	if m["schema"] != "gosplan.budget/v1" {
+		t.Fatalf("gosplan budget --json schema: want gosplan.budget/v1, got %v", m["schema"])
 	}
 	if miss := keysMissing(m, "mode", "pools", "reservations", "breakers", "estimates", "fits", "notes"); len(miss) > 0 {
-		t.Fatalf("nr budget --json lacks %v", miss)
+		t.Fatalf("gosplan budget --json lacks %v", miss)
 	}
 	seen := map[string]map[string]any{}
 	for _, p := range bgList(m, "pools") {
@@ -106,14 +106,14 @@ func TestBudgetShowAndReport(t *testing.T) {
 	}
 	fh, ok := seen["five_hour"]
 	if !ok || seen["seven_day"] == nil {
-		t.Fatalf("nr budget pools: want five_hour and seven_day, got %v", m["pools"])
+		t.Fatalf("gosplan budget pools: want five_hour and seven_day, got %v", m["pools"])
 	}
 	if fh["documented"] != false || fh["stale"] != true {
 		t.Fatalf("five_hour after its reset: want documented=false stale=true, got %v", fh)
 	}
-	txt := nr(t, f.project, f.env(), "budget", "--state-dir", f.state)
+	txt := gosplan(t, f.project, f.env(), "budget", "--state-dir", f.state)
 	if txt.code != 0 || !strings.Contains(txt.stdout, "five_hour") || !strings.Contains(txt.stdout, "(undocumented)") {
-		t.Fatalf("nr budget text: want five_hour marked (undocumented): %s", txt)
+		t.Fatalf("gosplan budget text: want five_hour marked (undocumented): %s", txt)
 	}
 
 	_, raw := f.status()
@@ -133,13 +133,13 @@ func TestBudgetShowAndReport(t *testing.T) {
 		all = append(all, s)
 	}
 	bgContainsAll(t, "report budget.notes", strings.Join(all, "\n"), "estimate", "undocumented", "does not cap plan usage", "policy")
-	st := nr(t, f.project, f.env(), "status", "--state-dir", f.state)
+	st := gosplan(t, f.project, f.env(), "status", "--state-dir", f.state)
 	if st.code != 0 || !strings.Contains(st.stdout, "budget:") {
-		t.Fatalf("nr status text: want a budget: line: %s", st)
+		t.Fatalf("gosplan status text: want a budget: line: %s", st)
 	}
 }
 
-// TestBudgetExplainParked: `nr budget explain` on a parked task says why it
+// TestBudgetExplainParked: `gosplan budget explain` on a parked task says why it
 // is not admitted now, when it would be, and the pool numbers.
 // Clause: OPERATION_VITTLES/spec.md#BG-EXPLAIN
 func TestBudgetExplainParked(t *testing.T) {
@@ -154,11 +154,11 @@ func TestBudgetExplainParked(t *testing.T) {
 		return r.code == 0 && strings.TrimSpace(r.stdout) == "1"
 	}
 	if !eventually(60*time.Second, func() bool { return bgExited(done) || parked() }) || !parked() {
-		t.Fatalf("nr run exited or never parked 2.a")
+		t.Fatalf("gosplan run exited or never parked 2.a")
 	}
-	m := bgJSON(t, f, "nr budget explain 2.a --json", "budget", "explain", "2.a", "--state-dir", f.state, "--json")
-	if m["schema"] != "nightrunner.budget-explain/v1" || m["admit"] != false || m["rule"] != "headroom" {
-		t.Fatalf("explain: want schema nightrunner.budget-explain/v1, admit false, rule headroom; got %v", m)
+	m := bgJSON(t, f, "gosplan budget explain 2.a --json", "budget", "explain", "2.a", "--state-dir", f.state, "--json")
+	if m["schema"] != "gosplan.budget-explain/v1" || m["admit"] != false || m["rule"] != "headroom" {
+		t.Fatalf("explain: want schema gosplan.budget-explain/v1, admit false, rule headroom; got %v", m)
 	}
 	if m["admit_at"] == nil || m["last_decision"] == nil {
 		t.Fatalf("explain must give admit_at and the last recorded decision: %v", m)
@@ -176,15 +176,15 @@ func TestBudgetExplainParked(t *testing.T) {
 	}
 }
 
-// TestBudgetCalibrateShape: `nr budget calibrate` reports fits with basis,
+// TestBudgetCalibrateShape: `gosplan budget calibrate` reports fits with basis,
 // estimate quantiles with overrun rates, refusal counts by rule, projection
 // error and alias evidence.
 // Clause: OPERATION_VITTLES/spec.md#BG-CALIBRATE
 func TestBudgetCalibrateShape(t *testing.T) {
 	f, cfg := bgParkFix(t, 20)
-	mustExit(t, "nr run --budget-config", f.runNR("--budget-config", cfg), 0)
-	m := bgJSON(t, f, "nr budget calibrate --json", "budget", "calibrate", "--state-dir", f.state, "--json")
-	if m["schema"] != "nightrunner.budget-calibrate/v1" {
+	mustExit(t, "gosplan run --budget-config", f.runNR("--budget-config", cfg), 0)
+	m := bgJSON(t, f, "gosplan budget calibrate --json", "budget", "calibrate", "--state-dir", f.state, "--json")
+	if m["schema"] != "gosplan.budget-calibrate/v1" {
 		t.Fatalf("calibrate schema: got %v", m["schema"])
 	}
 	if miss := keysMissing(m, "fits", "estimates", "refusals", "projection_error", "alias_evidence", "notes"); len(miss) > 0 {
@@ -212,16 +212,16 @@ func TestBudgetCalibrateShape(t *testing.T) {
 	}
 }
 
-// TestBudgetReplayDetectsDrift: `nr replay --check` recomputes every budget
+// TestBudgetReplayDetectsDrift: `gosplan replay --check` recomputes every budget
 // decision from its recorded snapshot; a tampered decision fails it.
 // Clause: OPERATION_VITTLES/spec.md#BG-REPLAY
 func TestBudgetReplayDetectsDrift(t *testing.T) {
 	f, cfg := bgParkFix(t, 20)
-	mustExit(t, "nr run --budget-config", f.runNR("--budget-config", cfg), 0)
+	mustExit(t, "gosplan run --budget-config", f.runNR("--budget-config", cfg), 0)
 	rd := filepath.Join(f.state, "runs", f.onlyRun())
-	ok := nr(t, f.project, nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"), "--check")
+	ok := gosplan(t, f.project, nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"), "--check")
 	if ok.code != 0 || !strings.Contains(ok.stdout, "budget decisions recomputed") {
-		t.Fatalf("nr replay --check on an honest run: want exit 0 and 'budget decisions recomputed', got %s", ok)
+		t.Fatalf("gosplan replay --check on an honest run: want exit 0 and 'budget decisions recomputed', got %s", ok)
 	}
 	lines := strings.Split(readFile(t, filepath.Join(rd, "budget.jsonl")), "\n")
 	admitFalse := regexp.MustCompile(`"admit"\s*:\s*false`)
@@ -239,9 +239,9 @@ func TestBudgetReplayDetectsDrift(t *testing.T) {
 	}
 	bad := filepath.Join(t.TempDir(), "budget.jsonl")
 	writeFile(t, filepath.Dir(bad), "budget.jsonl", strings.Join(lines, "\n"))
-	res := nr(t, f.project, nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"),
+	res := gosplan(t, f.project, nil, "replay", "--log", filepath.Join(rd, "events.jsonl"), "--state", filepath.Join(rd, "state.json"),
 		"--budget-log", bad, "--check")
 	if res.code != 1 || !strings.Contains(res.stdout+res.stderr, "budget drift") {
-		t.Fatalf("nr replay --check on a tampered decision: want exit 1 and 'budget drift', got %s", res)
+		t.Fatalf("gosplan replay --check on a tampered decision: want exit 1 and 'budget drift', got %s", res)
 	}
 }

@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/budgetrt"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetrt"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-// End-to-end budget tests (OPERATION_VITTLES spec §6–§13): the built nr with
+// End-to-end budget tests (OPERATION_VITTLES spec §6–§13): the built gosplan with
 // the conformance fake claude, fixtures under testdata/budget-spec. Every
 // config uses jitter 0s and 1–2 s rechecks; no test asserts an exact sleep.
 
@@ -54,7 +54,7 @@ func bgCfg(t *testing.T, top, tables string) string {
 	return filepath.Join(dir, "budget.toml")
 }
 
-// brun runs nr run with the probe and mutation off plus extra flags.
+// brun runs gosplan run with the probe and mutation off plus extra flags.
 func (f *runFix) brun(extra ...string) runResult {
 	f.t.Helper()
 	return f.run(append([]string{"--usage-probe=false", "--mutation", "off"}, extra...)...)
@@ -427,11 +427,11 @@ func TestBudgetE2ESameFailureBlocks(t *testing.T) {
 // VERIFIER_ERROR breaker open event; the dependent task never starts.
 func TestBudgetE2EVerifierErrorHalts(t *testing.T) {
 	f := bgFix(t, "(1.a || 1.b) -> 2.a", nil)
-	broken := filepath.Join(t.TempDir(), "nr-broken")
+	broken := filepath.Join(t.TempDir(), "gosplan-broken")
 	if err := os.WriteFile(broken, []byte("#!/bin/sh\necho 'verifier unavailable' >&2\nexit 2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res := f.brun("--max-verify-errors", "2", "--nr-bin", broken)
+	res := f.brun("--max-verify-errors", "2", "--gosplan-bin", broken)
 	f.mustExit(res, 1)
 	if !strings.Contains(res.stderr, "verifier_error") {
 		t.Fatalf("want a verifier_error halt:\n%s", res.stderr)
@@ -577,7 +577,7 @@ func TestBudgetE2EBeltArgv(t *testing.T) {
 	}
 }
 
-// TestBudgetE2ESharedStateDir: two nr run processes on one state dir. With
+// TestBudgetE2ESharedStateDir: two gosplan run processes on one state dir. With
 // five_hour at 88% (two 5% reservations of headroom), run A holds two open
 // reservations; run B's task is refused for headroom counting them, and
 // starts only once five_hour is stale. A's settles re-arm B's park; neither
@@ -590,7 +590,7 @@ func TestBudgetE2ESharedStateDir(t *testing.T) {
 	if err := os.MkdirAll(f.state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st, err := state.Open(filepath.Join(f.state, "nr.db"))
+	st, err := state.Open(filepath.Join(f.state, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +604,7 @@ func TestBudgetE2ESharedStateDir(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmdA := exec.CommandContext(ctx, f.bins.nr, f.args("--usage-probe=false", "--mutation", "off", "--budget-config", cfg)...)
+	cmdA := exec.CommandContext(ctx, f.bins.gosplan, f.args("--usage-probe=false", "--mutation", "off", "--budget-config", cfg)...)
 	cmdA.Dir = f.project
 	cmdA.Env = append(os.Environ(), "CONF_FAKE_DIR="+f.scn)
 	var errA bytes.Buffer

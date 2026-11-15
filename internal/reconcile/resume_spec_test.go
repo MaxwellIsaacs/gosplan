@@ -3,8 +3,8 @@ package reconcile
 import (
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 // specHarness is a run of 1.a and 2.a (2.a depends on 1.a, sidecar deps,
@@ -20,7 +20,7 @@ func specHarness(t *testing.T) *harness {
 	return h
 }
 
-// Each static column edited while nr run is down halts the resume
+// Each static column edited while gosplan run is down halts the resume
 // state_tampered, naming the task and the field, before anything launches.
 func TestReconcileResumeChecksSpecColumns(t *testing.T) {
 	cases := []struct {

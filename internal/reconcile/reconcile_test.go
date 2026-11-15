@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/driver"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/driver"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 func diamond() []spec.Task {
@@ -385,7 +385,7 @@ func TestReconcileVerifyFailRetriesThenFails(t *testing.T) {
 func TestReconcileVerifyErrorBlocks(t *testing.T) {
 	h := newHarness(t, task("1.a", 1))
 	h.v.outcome = func(string, int) core.VerifyOutcome {
-		return core.VerifyOutcome{Exit: 2, Detail: "nr verify crashed"}
+		return core.VerifyOutcome{Exit: 2, Detail: "gosplan verify crashed"}
 	}
 	if got := h.run(); got != core.RunHalted {
 		t.Fatalf("run status = %s", got)
@@ -448,7 +448,7 @@ func TestReconcileIgnoresWorktreeVerdict(t *testing.T) {
 func TestReconcileBlockedRequest(t *testing.T) {
 	h := newHarness(t, task("1.a", 1))
 	h.l.script = func(string, int) step {
-		return step{lines: []string{resultLine("I looked into it.\nNR_BLOCKED: impossible")}}
+		return step{lines: []string{resultLine("I looked into it.\nGOSPLAN_BLOCKED: impossible")}}
 	}
 	if got := h.run(); got != core.RunHalted {
 		t.Fatalf("run status = %s", got)
@@ -470,13 +470,13 @@ func TestReconcileNegatedBlockedIsVerified(t *testing.T) {
 	h := newHarness(t, task("1.a", 1))
 	h.cfg.MaxAttempts = 1
 	h.l.script = func(string, int) step {
-		return step{lines: []string{resultLine("Finished.\nNR_BLOCKED: none \u2014 task complete.")}}
+		return step{lines: []string{resultLine("Finished.\nGOSPLAN_BLOCKED: none \u2014 task complete.")}}
 	}
 	h.v.outcome = func(string, int) core.VerifyOutcome { return failOutcome("gate_x") }
 	h.run()
 	tr := h.task("1.a")
 	if tr.Status == core.StatusBlocked {
-		t.Fatalf("task = %s (%q), a negated NR_BLOCKED must not block", tr.Status, tr.BlockedReason)
+		t.Fatalf("task = %s (%q), a negated GOSPLAN_BLOCKED must not block", tr.Status, tr.BlockedReason)
 	}
 	if n := len(h.v.callsFor("1.a")); n != 1 {
 		t.Errorf("verifier called %d times, want 1", n)
@@ -669,7 +669,7 @@ func TestReconcileResumeHaltStillSweeps(t *testing.T) {
 	wantKilled(t, waited, true)
 }
 
-// Re-review 5b: the crashed run's `nr verify` (verifyexec gives it the
+// Re-review 5b: the crashed run's `gosplan verify` (verifyexec gives it the
 // nonce "<run>.verify.<task>.<n>") is stopped by the resume sweep (SIGTERM,
 // so it can cancel its gates) before the resumed run starts a verify of its
 // own; one that ignores SIGTERM is SIGKILLed after the grace.
@@ -840,7 +840,7 @@ func TestDefaultPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(first, Preamble) || !strings.Contains(first, "NR_BLOCKED: <reason>") ||
+	if !strings.HasPrefix(first, Preamble) || !strings.Contains(first, "GOSPLAN_BLOCKED: <reason>") ||
 		!strings.HasSuffix(first, "Build the thing.\n") || strings.Contains(first, "stale failure") {
 		t.Errorf("attempt 1 prompt:\n%s", first)
 	}

@@ -1,5 +1,5 @@
 // Package verifyexec is the real core.Verifier: it runs the M1 verifier
-// `nr verify` as a subprocess and maps its result without trusting it more
+// `gosplan verify` as a subprocess and maps its result without trusting it more
 // than it has to. Exit 0 means the process exited 0 AND its JSON says "pass";
 // anything that cannot be confirmed is Exit 2 (could not verify).
 package verifyexec
@@ -19,22 +19,22 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
 )
 
-// Exec is the real core.Verifier: it runs `<NRBin> verify ...`.
+// Exec is the real core.Verifier: it runs `<GosplanBin> verify ...`.
 type Exec struct {
-	NRBin   string        // path to nr (required; runner resolves os.Executable)
-	Timeout time.Duration // required
-	OutDir  string        // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
+	GosplanBin string        // path to gosplan (required; runner resolves os.Executable)
+	Timeout    time.Duration // required
+	OutDir     string        // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
 }
 
 var _ core.Verifier = Exec{}
 
-// KillGrace is how long `nr verify` gets after SIGTERM (on timeout or
-// cancel) before its process group is SIGKILLed. nr verify turns SIGTERM
+// KillGrace is how long `gosplan verify` gets after SIGTERM (on timeout or
+// cancel) before its process group is SIGKILLed. gosplan verify turns SIGTERM
 // into a context cancel, and the verifier then kills each gate command's
-// own process group, which a SIGKILL of nr verify alone would orphan.
+// own process group, which a SIGKILL of gosplan verify alone would orphan.
 var KillGrace = 10 * time.Second
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -51,7 +51,7 @@ type verdict struct {
 	FailedGates []string `json:"failed_gates"`
 }
 
-// Args builds the argv for `nr verify`. It never includes --cache,
+// Args builds the argv for `gosplan verify`. It never includes --cache,
 // --task-base or --attempt.
 func Args(req core.VerifyRequest) []string {
 	a := []string{"verify", "--project", req.Project, "--task", req.Task, "--base", req.Base, "--head", req.Head}
@@ -76,7 +76,7 @@ func Args(req core.VerifyRequest) []string {
 
 // claimDir creates base.<seq> for the lowest seq >= 1 that does not exist
 // yet. Mkdir is atomic, so every invocation, in this process or another
-// (a straggler `nr verify` of a crashed nr run, or a later resume), gets
+// (a straggler `gosplan verify` of a crashed gosplan run, or a later resume), gets
 // its own directory and none writes over another's verdict.
 func claimDir(base string) (string, int, error) {
 	for seq := 1; ; seq++ {
@@ -91,15 +91,15 @@ func claimDir(base string) (string, int, error) {
 	}
 }
 
-// VerifyNonce is the NR_ATTEMPT_NONCE `nr verify` runs with:
-// "<run>.verify.<task>.<n>". Its run prefix lets a resumed nr run find and
+// VerifyNonce is the GOSPLAN_ATTEMPT_NONCE `gosplan verify` runs with:
+// "<run>.verify.<task>.<n>". Its run prefix lets a resumed gosplan run find and
 // kill the verifies (and their gate commands) of a crashed one, as it does
 // workers, before it starts verifies of its own.
 func VerifyNonce(req core.VerifyRequest) string {
 	return req.Run + ".verify." + req.Task + "." + strconv.Itoa(req.Attempt)
 }
 
-// verifyEnv is base with NR_ATTEMPT_NONCE set to VerifyNonce(req) (when
+// verifyEnv is base with GOSPLAN_ATTEMPT_NONCE set to VerifyNonce(req) (when
 // the request names a run) and no other value of it.
 func verifyEnv(base []string, req core.VerifyRequest) []string {
 	out := make([]string, 0, len(base)+1)
@@ -116,18 +116,18 @@ func verifyEnv(base []string, req core.VerifyRequest) []string {
 
 // envNonce is driver.EnvNonce (not imported: verifyexec does not depend on
 // the worker driver).
-const envNonce = "NR_ATTEMPT_NONCE"
+const envNonce = "GOSPLAN_ATTEMPT_NONCE"
 
 func couldNot(format string, args ...any) core.VerifyOutcome {
 	return core.VerifyOutcome{Exit: 2, Detail: fmt.Sprintf(format, args...)}
 }
 
-// Verify runs nr verify. The error is only for programming errors; every
+// Verify runs gosplan verify. The error is only for programming errors; every
 // verifier problem is an Exit 2 outcome.
 func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOutcome, error) {
-	bin := e.NRBin
+	bin := e.GosplanBin
 	if bin == "" {
-		return core.VerifyOutcome{}, errors.New("verifyexec: NRBin is empty")
+		return core.VerifyOutcome{}, errors.New("verifyexec: GosplanBin is empty")
 	}
 	timeout := e.Timeout
 	if timeout <= 0 {

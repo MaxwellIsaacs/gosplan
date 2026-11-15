@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/wt"
+	"github.com/MaxwellIsaacs/gosplan/internal/wt"
 )
 
 // Report statuses.
@@ -42,7 +42,7 @@ const exitBelowThreshold = 10
 type Options struct {
 	Project           string
 	BaseSHA, HeadSHA  string        // full SHAs
-	Gremlins          string        // binary (runner.Defaults has nr run's)
+	Gremlins          string        // binary (runner.Defaults has gosplan run's)
 	Workers           int           // default 2
 	TimeoutCoeff      int           // default 60
 	ThresholdEfficacy float64       // 0 = none; written to the YAML only

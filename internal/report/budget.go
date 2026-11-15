@@ -1,6 +1,6 @@
 package report
 
-// The budget block of the run report and the views `nr budget` prints
+// The budget block of the run report and the views `gosplan budget` prints
 // (OPERATION_VITTLES spec §15). Read-only: it only calls state loaders and
 // the pure budget package. Token and USD numbers are estimates; every
 // utilisation number from unifiedWindows, rateLimitType or /usage text is
@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // BudgetNotes are the five fixed claim limits of spec §15.4.

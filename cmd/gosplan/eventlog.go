@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/verify"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
 // newRunID returns a run id in the schema's YYYYMMDD-HHMMSS-<rand4> form.
@@ -18,7 +18,7 @@ func newRunID(now time.Time) string {
 }
 
 // appendLaunch writes the `launch` event for this attempt. Only the fields
-// `nr verify` knows are set; the rest stay empty rather than guessed.
+// `gosplan verify` knows are set; the rest stay empty rather than guessed.
 func appendLaunch(l *events.Log, task, taskBase string, attempt int) error {
 	_, err := l.Append(task, events.Launch, events.LaunchData{Attempt: attempt, BaseSHA: taskBase})
 	return err

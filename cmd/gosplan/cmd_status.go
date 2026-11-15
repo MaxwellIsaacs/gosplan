@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/report"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-// cmdStatus implements `nr status`: it prints the run report from the SQLite
+// cmdStatus implements `gosplan status`: it prints the run report from the SQLite
 // state, opened read-only. Only --write-report writes, and only report.json.
 func cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
@@ -32,19 +32,19 @@ func cmdStatus(args []string) int {
 		}
 		d, err := state.DefaultDir(p)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "nr status: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
 			return exitError
 		}
 		dir = d
 	}
-	db := filepath.Join(dir, "nr.db")
+	db := filepath.Join(dir, "gosplan.db")
 	if _, err := os.Stat(db); err != nil {
-		fmt.Fprintf(os.Stderr, "nr status: no state database at %s (pass --state-dir or --project)\n", db)
+		fmt.Fprintf(os.Stderr, "gosplan status: no state database at %s (pass --state-dir or --project)\n", db)
 		return exitError
 	}
 	s, err := state.OpenReadOnly(db)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nr status: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
 		return exitError
 	}
 	defer s.Close()
@@ -52,30 +52,30 @@ func cmdStatus(args []string) int {
 	run := *runID
 	if run == "" {
 		if run, err = s.LatestRun(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "nr status: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
 			return exitError
 		}
 		if run == "" {
-			fmt.Fprintf(os.Stderr, "nr status: no runs in %s\n", db)
+			fmt.Fprintf(os.Stderr, "gosplan status: no runs in %s\n", db)
 			return exitError
 		}
 	}
 	now := time.Now()
 	r, err := report.Build(ctx, s, run, now)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nr status: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
 		return exitError
 	}
 	if *write {
 		if err := report.Write(filepath.Join(dir, "runs", run, "report.json"), r); err != nil {
-			fmt.Fprintf(os.Stderr, "nr status: write report: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gosplan status: write report: %v\n", err)
 			return exitError
 		}
 	}
 	if *asJSON {
 		b, err := report.JSON(r)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "nr status: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
 			return exitError
 		}
 		os.Stdout.Write(b)

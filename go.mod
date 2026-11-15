@@ -1,4 +1,4 @@
-module forgejo.local/max/nightrunner
+module github.com/MaxwellIsaacs/gosplan
 
 go 1.26.0
 

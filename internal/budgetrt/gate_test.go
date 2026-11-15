@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/reconcile"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-// Gate tests against a real nr.db: each test plays the reconciler's part
+// Gate tests against a real gosplan.db: each test plays the reconciler's part
 // (dispatch tx: NextAttempt, Admit, transition, StartAttempt, Reserve;
 // finish tx: FinishAttempt, Settle) with a controllable clock.
 
@@ -108,7 +108,7 @@ func newBudgetFix(t *testing.T, seq, mode, cfgBody string, extra map[string]stri
 	t.Helper()
 	dir := t.TempDir()
 	clk := &budgetClock{t: time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)}
-	s, err := state.Open(filepath.Join(dir, "nr.db"))
+	s, err := state.Open(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

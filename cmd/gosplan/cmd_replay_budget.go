@@ -5,10 +5,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"forgejo.local/max/nightrunner/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
 )
 
-// replayBudget is `nr replay`'s budget step (spec §16), called after the M1
+// replayBudget is `gosplan replay`'s budget step (spec §16), called after the M1
 // replay succeeded. logPath is --log, budgetLog is --budget-log ("" = the
 // budget.jsonl next to --log, when it exists), check is --check. It returns
 // the exit code.
@@ -30,12 +30,12 @@ func replayBudget(logPath, budgetLog string, check bool) int {
 	}
 	evs, err := budgetlog.ReadFile(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr replay: read budget log:", err)
+		fmt.Fprintln(os.Stderr, "gosplan replay: read budget log:", err)
 		return exitError
 	}
 	n, drift, err := budgetlog.Replay(evs)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nr replay:", err)
+		fmt.Fprintln(os.Stderr, "gosplan replay:", err)
 		return exitError
 	}
 	if drift != "" {

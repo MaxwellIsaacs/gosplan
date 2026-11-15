@@ -63,7 +63,7 @@ func TestAttestCLIRoundTrip(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}
-	for _, want := range []string{"PASSED", "does not show that the tests ran", "NIGHTRUNNER_GATE_committed_work"} {
+	for _, want := range []string{"PASSED", "does not show that the tests ran", "GOSPLAN_GATE_committed_work"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

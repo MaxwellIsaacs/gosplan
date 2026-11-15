@@ -1,5 +1,5 @@
 #!/bin/sh
-# make-e2e-project.sh DIR: build the fixture project that cmd/nr/run_test.go
+# make-e2e-project.sh DIR: build the fixture project that cmd/gosplan/run_test.go
 # builds for the e2e-spec fixture: a git repo on master with a committed
 # nightrunner.toml whose test gate fails without fake-*.txt or with BAD in one.
 set -eu

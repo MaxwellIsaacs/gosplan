@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // budgetTestSpec writes a two-task spec; extra adds sidecar lines per task.
@@ -62,7 +62,7 @@ func TestBudgetResolveNoConfigIsObserve(t *testing.T) {
 	if bs.mode != budget.ModeObserve || bs.cfg.Mode != budget.ModeObserve {
 		t.Fatalf("mode: %s / %s", bs.mode, bs.cfg.Mode)
 	}
-	if got := stderr.String(); got != "nr run: "+want+"\n" {
+	if got := stderr.String(); got != "gosplan run: "+want+"\n" {
 		t.Fatalf("stderr: %q", got)
 	}
 	if !contains(bs.notes, want) {
@@ -151,7 +151,7 @@ func TestBudgetGateOffIsNilInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.budget = bs
-	st, err := state.Open(filepath.Join(o.StateDir, "nr.db"))
+	st, err := state.Open(filepath.Join(o.StateDir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestBudgetSidecarMaxTurns(t *testing.T) {
 		t.Fatalf("sidecar max_turns: %v", m)
 	}
 	dir := t.TempDir()
-	st, err := state.Open(filepath.Join(dir, "nr.db"))
+	st, err := state.Open(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

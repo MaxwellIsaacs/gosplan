@@ -12,7 +12,7 @@ CREATE TABLE budget_tasks (
   FOREIGN KEY (run_id, task_id) REFERENCES tasks(run_id, id)
 );
 
--- One row per nr run process that has touched the run (liveness for shared accounting).
+-- One row per gosplan run process that has touched the run (liveness for shared accounting).
 CREATE TABLE budget_runs (
   run_id        TEXT PRIMARY KEY REFERENCES runs(id),
   owner         TEXT NOT NULL,                -- lease owner string of the orchestrator

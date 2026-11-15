@@ -12,24 +12,24 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/attest"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/report"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/attest"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-// runBuilt holds the binaries built once for the `nr run` tests.
-type runBuilt struct{ nr, fake string }
+// runBuilt holds the binaries built once for the `gosplan run` tests.
+type runBuilt struct{ gosplan, fake string }
 
-// runBins builds this nr and the conformance suite's fake claude once per
+// runBins builds this gosplan and the conformance suite's fake claude once per
 // test binary.
 var runBins = sync.OnceValues(func() (runBuilt, error) {
-	dir, err := os.MkdirTemp("", "nr-run-test-bin-*")
+	dir, err := os.MkdirTemp("", "gosplan-run-test-bin-*")
 	if err != nil {
 		return runBuilt{}, err
 	}
-	b := runBuilt{nr: filepath.Join(dir, "nr"), fake: filepath.Join(dir, "fakeclaude")}
-	for _, x := range [][2]string{{b.nr, "."}, {b.fake, "../../conformance/fakeclaude"}} {
+	b := runBuilt{gosplan: filepath.Join(dir, "gosplan"), fake: filepath.Join(dir, "fakeclaude")}
+	for _, x := range [][2]string{{b.gosplan, "."}, {b.fake, "../../conformance/fakeclaude"}} {
 		cmd := exec.Command("go", "build", "-o", x[0], x[1])
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -177,7 +177,7 @@ func runNewFix(t *testing.T, specName string) *runFix {
 func (f *runFix) args(extra ...string) []string {
 	a := []string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
 		"--stall-timeout", "2s", "--retry-base", "100ms", "--max-attempts", "2", "--usage-probe=true",
-		"--claude", f.bins.fake, "--nr-bin", f.bins.nr, "--gremlins", runFakeGremlins(f.t),
+		"--claude", f.bins.fake, "--gosplan-bin", f.bins.gosplan, "--gremlins", runFakeGremlins(f.t),
 		"--attest-key", f.key}
 	return append(a, extra...)
 }
@@ -187,19 +187,19 @@ type runResult struct {
 	stdout, stderr string
 }
 
-// exec runs the built nr with env added to the test's environment.
+// exec runs the built gosplan with env added to the test's environment.
 func (f *runFix) exec(env []string, args ...string) runResult {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.bins.nr, args...)
+	cmd := exec.CommandContext(ctx, f.bins.gosplan, args...)
 	cmd.Dir = f.project
 	cmd.Env = append(append(os.Environ(), "CONF_FAKE_DIR="+f.scn), env...)
 	var so, se bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &so, &se
 	_ = cmd.Run()
 	if ctx.Err() != nil {
-		f.t.Fatalf("nr %v timed out\nstderr:\n%s", args, se.String())
+		f.t.Fatalf("gosplan %v timed out\nstderr:\n%s", args, se.String())
 	}
 	return runResult{cmd.ProcessState.ExitCode(), so.String(), se.String()}
 }
@@ -212,13 +212,13 @@ func (f *runFix) run(extra ...string) runResult {
 func (f *runFix) mustExit(res runResult, want int) {
 	f.t.Helper()
 	if res.code != want {
-		f.t.Fatalf("nr run: want exit %d, got %d\nstdout:\n%s\nstderr:\n%s", want, res.code, res.stdout, res.stderr)
+		f.t.Fatalf("gosplan run: want exit %d, got %d\nstdout:\n%s\nstderr:\n%s", want, res.code, res.stdout, res.stderr)
 	}
 }
 
 func (f *runFix) store() *state.Store {
 	f.t.Helper()
-	s, err := state.OpenReadOnly(filepath.Join(f.state, "nr.db"))
+	s, err := state.OpenReadOnly(filepath.Join(f.state, "gosplan.db"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func (f *runFix) runID() string {
 
 func (f *runFix) runDir() string { return filepath.Join(f.state, "runs", f.runID()) }
 
-// report reads <run>/report.json as written by nr run.
+// report reads <run>/report.json as written by gosplan run.
 func (f *runFix) report() report.Report {
 	f.t.Helper()
 	b, err := os.ReadFile(filepath.Join(f.runDir(), "report.json"))
@@ -284,7 +284,7 @@ func TestRunE2EComplete(t *testing.T) {
 
 	f.mustExit(f.run(), 0)
 	r := f.report()
-	if r.Schema != "nightrunner.run-report/v1" || r.Status != "complete" {
+	if r.Schema != "gosplan.run-report/v1" || r.Status != "complete" {
 		t.Fatalf("report: schema %q status %q", r.Schema, r.Status)
 	}
 	pub := f.key + ".pub"
@@ -363,10 +363,10 @@ func TestRunE2EComplete(t *testing.T) {
 		return cmdReplay([]string{"--log", logPath, "--state", filepath.Join(dir, "state.json"), "--check"})
 	})
 	if code != 0 {
-		t.Fatalf("nr replay --check: exit %d: %s", code, out)
+		t.Fatalf("gosplan replay --check: exit %d: %s", code, out)
 	}
 
-	br := "nr/" + r.Run + "/integration"
+	br := "gosplan/" + r.Run + "/integration"
 	if r.IntegrationBranch != br {
 		t.Fatalf("integration branch: want %s, got %q", br, r.IntegrationBranch)
 	}
@@ -411,7 +411,7 @@ func TestRunE2EHaltedNoBarrier(t *testing.T) {
 		t.Fatalf("attempt rows: 2.c %d, 2.b %d, 1.a %d", len(c), len(b), len(a))
 	}
 	// The retry starts from the task base: the worker's identical commit
-	// succeeds again, so attempt 2 exits 0 and fails only in nr verify.
+	// succeeds again, so attempt 2 exits 0 and fails only in gosplan verify.
 	if b[1].ExitCode == nil || *b[1].ExitCode != 0 || b[1].VerdictResult != "fail" {
 		t.Fatalf("2.b attempt 2: want exit 0 and a fail verdict from a fresh worktree, got exit %v verdict %q", b[1].ExitCode, b[1].VerdictResult)
 	}
@@ -427,13 +427,13 @@ func TestRunE2EHaltedNoBarrier(t *testing.T) {
 func TestRunE2EBlockedRequest(t *testing.T) {
 	f := runNewFix(t, "e2e-spec")
 	runScenario(t, f.scn, "2.a", map[string][]map[string]any{"*": {
-		{"op": "result", "text": "I stopped here.\nNR_BLOCKED: cannot"},
+		{"op": "result", "text": "I stopped here.\nGOSPLAN_BLOCKED: cannot"},
 	}})
 	f.mustExit(f.run("--mutation", "off"), 1)
 	r := f.report()
 	x := runTask(t, r, "2.a")
 	if x.Status != "blocked" || !strings.Contains(x.BlockedReason, "cannot") {
-		t.Fatalf("2.a: want blocked with the NR_BLOCKED reason, got %s %q", x.Status, x.BlockedReason)
+		t.Fatalf("2.a: want blocked with the GOSPLAN_BLOCKED reason, got %s %q", x.Status, x.BlockedReason)
 	}
 	if m, _ := filepath.Glob(filepath.Join(f.runDir(), "verify", "2.a.*")); len(m) != 0 {
 		t.Fatalf("blocked task was verified: %v", m)
@@ -448,7 +448,7 @@ func TestRunWorkerEnvHasNoAttestKey(t *testing.T) {
 	envFile := filepath.Join(f.scn, "env-1.a-1.txt") // where the fake's write_env puts it
 	steps := append([]map[string]any{{"op": "write_env"}}, runCommitSteps("1.a", "ok\n")...)
 	runScenario(t, f.scn, "1.a", map[string][]map[string]any{"*": steps})
-	res := f.exec([]string{"NR_ATTEST_KEY=" + f.key, "NIGHTRUNNER_X=1"}, f.args("--mutation", "off", "--usage-probe=false")...)
+	res := f.exec([]string{"GOSPLAN_ATTEST_KEY=" + f.key, "NIGHTRUNNER_X=1"}, f.args("--mutation", "off", "--usage-probe=false")...)
 	f.mustExit(res, 0)
 
 	b, err := os.ReadFile(envFile)
@@ -456,13 +456,13 @@ func TestRunWorkerEnvHasNoAttestKey(t *testing.T) {
 		t.Fatalf("worker env file: %v", err)
 	}
 	env := "\n" + string(b)
-	for _, bad := range []string{"\nNR_ATTEST_KEY=", "\nNIGHTRUNNER_X="} {
+	for _, bad := range []string{"\nGOSPLAN_ATTEST_KEY=", "\nNIGHTRUNNER_X="} {
 		if strings.Contains(env, bad) {
 			t.Fatalf("worker env leaks %s", strings.TrimSpace(bad))
 		}
 	}
 	run := f.runID()
-	for _, good := range []string{"\nNR_RUN=" + run + "\n", "\nNR_TASK=1.a\n", "\nNR_ATTEMPT=1\n"} {
+	for _, good := range []string{"\nGOSPLAN_RUN=" + run + "\n", "\nGOSPLAN_TASK=1.a\n", "\nGOSPLAN_ATTEMPT=1\n"} {
 		if !strings.Contains(env, good) {
 			t.Fatalf("worker env lacks %s", strings.TrimSpace(good))
 		}

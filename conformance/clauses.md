@@ -27,16 +27,16 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 |---|---|---|---|
 | `00-event-schema.md#EV-ENVELOPE` | G | Every line is one JSON object with `v`=1, `seq`, `ts` (RFC 3339 UTC), `run`, `task` (empty for run-level), `type`, `data` (object). | Envelope |
 | `00-event-schema.md#EV-SEQ` | G | `seq` is per file, starts at 1 and is strictly increasing with no gaps, including across separate writers appending to one file. | Envelope |
-| `00-event-schema.md#EV-WRITER-ORDER` | G | `nr verify --log` writes, in order: `launch` (only with `--task-base` or `--attempt`; only `attempt` and `base_sha` filled), one `gate` per gate in gate order, one `verdict`. | Writer |
+| `00-event-schema.md#EV-WRITER-ORDER` | G | `gosplan verify --log` writes, in order: `launch` (only with `--task-base` or `--attempt`; only `attempt` and `base_sha` filled), one `gate` per gate in gate order, one `verdict`. | Writer |
 | `00-event-schema.md#EV-WRITER-RUNID` | G | `--run ID` sets the envelope `run`. | Writer |
 | `00-event-schema.md#EV-WRITER-NOLOG` | G | No `--log` flag, no log file. `--run`/`--task-base`/`--attempt` without `--log` is a usage error (exit 2). | Writer |
 | `00-event-schema.md#EV-WRITER-INFRA` | G | An infrastructure error (exit 2) writes no `gate` or `verdict`. | Writer |
 | `00-event-schema.md#EV-VERDICT-ONCE` | G | One `verdict` per verification, cache hit included, with `cache_hit: true`. | Types |
-| `00-event-schema.md#EV-REPLAY` | G | `nr replay --check` exits 0 when replayed `task_state` statuses equal `state.json`, 1 on mismatch and prints the first differing task. | Replay contract |
+| `00-event-schema.md#EV-REPLAY` | G | `gosplan replay --check` exits 0 when replayed `task_state` statuses equal `state.json`, 1 on mismatch and prints the first differing task. | Replay contract |
 | `00-event-schema.md#EV-VALIDATE` | G | Reading a log rejects unknown `v`, non-monotonic `seq`, unknown `type`, a `task_state` whose `from` is not the prior `to`, and `verdict.result=pass` with non-empty `failed_gates`. | Validation |
-| `events-writer#EV-FLOCK` | G | Each append holds an exclusive `flock` on the log file and takes seq from the file, so concurrent writers (several `nr verify --log`, or any process holding the lock) never interleave or duplicate a seq; a writer waits while another holds the lock. | events.go `Log` doc |
+| `events-writer#EV-FLOCK` | G | Each append holds an exclusive `flock` on the log file and takes seq from the file, so concurrent writers (several `gosplan verify --log`, or any process holding the lock) never interleave or duplicate a seq; a writer waits while another holds the lock. | events.go `Log` doc |
 | `events-writer#EV-TORN` | G | An unterminated last line (torn write) is moved to `<log>.torn-<unix-ts>`, the log is truncated to its last newline with a warning on stderr, and appending continues with the next seq. | events.go `quarantineTornTail` doc |
-| `events-writer#EV-BADLINE` | G | A complete (newline-terminated) but invalid line is not repaired: the writer refuses the log (`nr verify --log` exits 2) and leaves the file unchanged. | events.go `quarantineTornTail` doc |
+| `events-writer#EV-BADLINE` | G | A complete (newline-terminated) but invalid line is not repaired: the writer refuses the log (`gosplan verify --log` exits 2) and leaves the file unchanged. | events.go `quarantineTornTail` doc |
 
 ## Verifier (M1, contract rev 4)
 
@@ -77,8 +77,8 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 
 | clause | kind | statement | source |
 |---|---|---|---|
-| `OPERATION_DYNAMO/spec.md#DY-RUN-E2E` | G | `nr run --spec D --project P` imports a spec dir and runs every task to `passed`; the run ends `complete` with exit 0. | §1, 5.a |
-| `OPERATION_DYNAMO/spec.md#DY-RUN-EXIT` | G | `nr run` exits 0 `complete`, 1 `halted`, 2 error or `aborted`. | 5.a |
+| `OPERATION_DYNAMO/spec.md#DY-RUN-E2E` | G | `gosplan run --spec D --project P` imports a spec dir and runs every task to `passed`; the run ends `complete` with exit 0. | §1, 5.a |
+| `OPERATION_DYNAMO/spec.md#DY-RUN-EXIT` | G | `gosplan run` exits 0 `complete`, 1 `halted`, 2 error or `aborted`. | 5.a |
 | `OPERATION_DYNAMO/spec.md#DY-SEQ-TIERS` | G | `sequence.txt` grammar: `#` comments, `->` tiers, `||` parallel, parentheses ignored; without a `deps` key a task depends on every task of the previous tier (`deps_source = tiers`). | §6 |
 | `OPERATION_DYNAMO/spec.md#DY-SEQ-VALIDATE` | G | Import fails and writes nothing on a dep not in the sequence, a self dep, a dep whose tier is not lower, a duplicate id, a missing prompt. | §6 |
 | `OPERATION_DYNAMO/spec.md#DY-DEPS-EXPLICIT` | G | A sidecar `deps` key (even `[]`) replaces the tier-derived edges for that task (`deps_source = sidecar`). | §6 |
@@ -87,32 +87,32 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | `OPERATION_DYNAMO/spec.md#DY-DEP-ORDER` | G | A task starts only after all its deps `passed`. | §5 Ready, §6 |
 | `OPERATION_DYNAMO/spec.md#DY-READY-ONCE` | G | A task never has two workers at once. | §7 workqueue guarantee |
 | `OPERATION_DYNAMO/spec.md#DY-CAPACITY` | G | Never more than `--max-parallel` tasks running or verifying. | §7 Capacity |
-| `OPERATION_DYNAMO/spec.md#DY-WORKQUEUE` | G | Dispatch goes through `k8s.io/client-go/util/workqueue` rate-limiting queue (linked into `nr`). | §7 |
+| `OPERATION_DYNAMO/spec.md#DY-WORKQUEUE` | G | Dispatch goes through `k8s.io/client-go/util/workqueue` rate-limiting queue (linked into `gosplan`). | §7 |
 | `OPERATION_DYNAMO/spec.md#DY-LEASE-RECLAIM` | G | After an orchestrator crash, a restart finds `running` tasks with no live handle, kills the lease's process group, ends the attempt `lost` and retries. | §7 table, §8 lease |
 | `OPERATION_DYNAMO/spec.md#DY-STALL` | G | A worker with no stdout line for the stall timeout has its whole process group SIGKILLed; the attempt ends `stalled` and goes down the retry path. | §8 |
 | `OPERATION_DYNAMO/spec.md#DY-BACKOFF` | G | Retry delay before attempt n+1 is `min(base·2^(n-1), 5m)` (base 10s default, `--retry-base`); attempts are capped by `--max-attempts`, then `failed`. | §7 Retry path, §14 |
 | `OPERATION_DYNAMO/spec.md#DY-RETRY-MODEL` | G | Attempt 1 uses `--model` (default sonnet), later attempts `--retry-model` (default opus), each with a fresh `--session-id`. | §8 |
 | `OPERATION_DYNAMO/spec.md#DY-ARGV` | G | Worker argv carries `-p`, `--output-format stream-json`, `--verbose`, `--permission-mode bypassPermissions`, `--session-id`, `--model`, `--max-turns`. | §8 |
-| `OPERATION_DYNAMO/spec.md#DY-ENV` | G | Worker env drops every `NR_ATTEST*` and `NIGHTRUNNER_*` var and adds `NR_RUN`, `NR_TASK`, `NR_ATTEMPT`. | §8 |
-| `OPERATION_DYNAMO/spec.md#DY-RESUME` | G | `nr run --run ID` after a crash resumes the run without re-running tasks that already passed. | §7 level-triggered, 5.a |
-| `OPERATION_DYNAMO/spec.md#DY-VERDICT-SOURCE` | G | A verdict comes only from `nr verify`; `DONE.md`, `VERDICT` or any worktree file has no effect. | §7 last paragraph |
-| `OPERATION_DYNAMO/spec.md#DY-NR-BLOCKED` | G | A result whose text has a line `NR_BLOCKED: <reason>` sends the task to `blocked` without verifying. | §8 |
-| `OPERATION_DYNAMO/spec.md#DY-INTEGRATION` | G | Passed heads are merged into `nr/<run>/integration`; `master` and the checked-out branch are never written. | §4, 5.a |
-| `OPERATION_DYNAMO/spec.md#DY-OUTBOX` | G | The run's `events.jsonl` passes validation, has no duplicate event, and `nr replay --check` agrees with `state.json`. | §1, §5 outbox |
-| `OPERATION_DYNAMO/spec.md#DY-SQLITE-WAL` | G | `nr.db` is SQLite in WAL mode with `user_version = 2`: exactly the 8 DYNAMO tables with their columns as of master ef27864 (DYNAMO §5 plus `leases.nonce`, `leases.start_time` at the end), plus the 6 budget tables of OPERATION_VITTLES §5 with their columns. (Amended by OPERATION_VITTLES: was `user_version = 1` and exactly the 8 tables.) | §5; VITTLES §5 |
-| `OPERATION_DYNAMO/spec.md#DY-SQLITE-IMMEDIATE` | G | Writes use `BEGIN IMMEDIATE` with busy_timeout 5000: while another writer holds the write lock, `nr run` gets SQLITE_BUSY and fails without a partial write; read-only `nr status` still works. | §5 |
-| `OPERATION_DYNAMO/spec.md#DY-ATTEST-DSSE` | G | Each verdict signs to a DSSE envelope (payloadType `application/vnd.in-toto+json`) holding an in-toto v1 Statement with SLSA VSA predicate, subjects `gitTree`/`gitCommit`, `verifiedLevels` `NIGHTRUNNER_GATE_<gate>` for passed gates only, none starting `SLSA_`. | §10 |
-| `OPERATION_DYNAMO/spec.md#DY-ATTEST-VERIFY` | G | `nr verify-attestation` exits 0 on a valid envelope and 1 on a tampered payload, a wrong key, or a tree mismatch. | §10 |
-| `OPERATION_DYNAMO/spec.md#DY-ATTEST-MEANING` | G | `nr verify-attestation` prints that a valid signature does not show that the tests ran, or ran honestly. | §3, §10 |
-| `OPERATION_DYNAMO/spec.md#DY-KEYGEN` | G | `nr keygen --out P` writes a PKCS#8 key and `P.pub`, and refuses (exit 2, no file) a path inside a git work tree. | §10 |
-| `OPERATION_DYNAMO/spec.md#DY-ATTEST-RUN` | G | `nr run` with a key signs every verdict; each `attestation_path` in the report verifies with the public key. | §10, 5.a |
+| `OPERATION_DYNAMO/spec.md#DY-ENV` | G | Worker env drops every `GOSPLAN_ATTEST*` and `NIGHTRUNNER_*` var and adds `GOSPLAN_RUN`, `GOSPLAN_TASK`, `GOSPLAN_ATTEMPT`. | §8 |
+| `OPERATION_DYNAMO/spec.md#DY-RESUME` | G | `gosplan run --run ID` after a crash resumes the run without re-running tasks that already passed. | §7 level-triggered, 5.a |
+| `OPERATION_DYNAMO/spec.md#DY-VERDICT-SOURCE` | G | A verdict comes only from `gosplan verify`; `DONE.md`, `VERDICT` or any worktree file has no effect. | §7 last paragraph |
+| `OPERATION_DYNAMO/spec.md#DY-NR-BLOCKED` | G | A result whose text has a line `GOSPLAN_BLOCKED: <reason>` sends the task to `blocked` without verifying. | §8 |
+| `OPERATION_DYNAMO/spec.md#DY-INTEGRATION` | G | Passed heads are merged into `gosplan/<run>/integration`; `master` and the checked-out branch are never written. | §4, 5.a |
+| `OPERATION_DYNAMO/spec.md#DY-OUTBOX` | G | The run's `events.jsonl` passes validation, has no duplicate event, and `gosplan replay --check` agrees with `state.json`. | §1, §5 outbox |
+| `OPERATION_DYNAMO/spec.md#DY-SQLITE-WAL` | G | `gosplan.db` is SQLite in WAL mode with `user_version = 2`: exactly the 8 DYNAMO tables with their columns as of master ef27864 (DYNAMO §5 plus `leases.nonce`, `leases.start_time` at the end), plus the 6 budget tables of OPERATION_VITTLES §5 with their columns. (Amended by OPERATION_VITTLES: was `user_version = 1` and exactly the 8 tables.) | §5; VITTLES §5 |
+| `OPERATION_DYNAMO/spec.md#DY-SQLITE-IMMEDIATE` | G | Writes use `BEGIN IMMEDIATE` with busy_timeout 5000: while another writer holds the write lock, `gosplan run` gets SQLITE_BUSY and fails without a partial write; read-only `gosplan status` still works. | §5 |
+| `OPERATION_DYNAMO/spec.md#DY-ATTEST-DSSE` | G | Each verdict signs to a DSSE envelope (payloadType `application/vnd.in-toto+json`) holding an in-toto v1 Statement with SLSA VSA predicate, subjects `gitTree`/`gitCommit`, `verifiedLevels` `GOSPLAN_GATE_<gate>` for passed gates only, none starting `SLSA_`. | §10 |
+| `OPERATION_DYNAMO/spec.md#DY-ATTEST-VERIFY` | G | `gosplan verify-attestation` exits 0 on a valid envelope and 1 on a tampered payload, a wrong key, or a tree mismatch. | §10 |
+| `OPERATION_DYNAMO/spec.md#DY-ATTEST-MEANING` | G | `gosplan verify-attestation` prints that a valid signature does not show that the tests ran, or ran honestly. | §3, §10 |
+| `OPERATION_DYNAMO/spec.md#DY-KEYGEN` | G | `gosplan keygen --out P` writes a PKCS#8 key and `P.pub`, and refuses (exit 2, no file) a path inside a git work tree. | §10 |
+| `OPERATION_DYNAMO/spec.md#DY-ATTEST-RUN` | G | `gosplan run` with a key signs every verdict; each `attestation_path` in the report verifies with the public key. | §10, 5.a |
 | `OPERATION_DYNAMO/spec.md#DY-MUTATION-ADVISORY` | G | Mutation runs only after a pass, is marked `advisory: true`, and never changes a status, blocks a dependent or fails the run, even when gremlins exits 10. | §11 |
 | `OPERATION_DYNAMO/spec.md#DY-MUTATION-ARGV` | G | gremlins gets `unleash --diff <base_sha> --config … -o …` and never a `--threshold-*` flag; a missing binary is status `unavailable`. | §11 |
 | `OPERATION_DYNAMO/spec.md#DY-WINDOW-STREAM` | G | A `rate_limit_event` line yields a `rate_limit_event` row (window from `rateLimitType`, documented 0) plus one `rate_limit_event.unifiedWindows` row per entry (documented 0) with utilization and resets_at. | §12.1 |
 | `OPERATION_DYNAMO/spec.md#DY-WINDOW-FALLBACK` | G | Missing fields degrade, never fail: no `rateLimitType` → window `unknown` documented 1; `api_retry` with `error: rate_limit` → `unknown`/`rate_limited`/`api_retry`; unparsable lines are ignored and the task still passes. | §12.1–2 |
 | `OPERATION_DYNAMO/spec.md#DY-WINDOW-USAGE` | G | The `/usage` fallback maps `Current session` → `session`, `Current week (all models)` → `week_all`, `Current week (<Name>)` → `week_<name>`, percent → fraction, `resets_at` NULL, source `usage_text`, documented 0; no match → one `_probe` row `parse_failed`; `--usage-probe=false` never calls it. | §12.3 |
-| `OPERATION_DYNAMO/spec.md#DY-STATUS-SCHEMA` | G | `nr status --json` prints the `nightrunner.run-report/v1` report with the §13 fields; `<state>/runs/<run>/report.json` is the same report; cost is `cost_usd_estimate`; `notes` carry the claim limits. | §13 |
-| `OPERATION_DYNAMO/spec.md#DY-STATUS-TEXT` | G | `nr status` text shows the run status, one line per task, the mutation column marked `(advisory)` and `(undocumented)` windows; missing DB → exit 2. | §13, 4.c |
+| `OPERATION_DYNAMO/spec.md#DY-STATUS-SCHEMA` | G | `gosplan status --json` prints the `gosplan.run-report/v1` report with the §13 fields; `<state>/runs/<run>/report.json` is the same report; cost is `cost_usd_estimate`; `notes` carry the claim limits. | §13 |
+| `OPERATION_DYNAMO/spec.md#DY-STATUS-TEXT` | G | `gosplan status` text shows the run status, one line per task, the mutation column marked `(advisory)` and `(undocumented)` windows; missing DB → exit 2. | §13, 4.c |
 | `OPERATION_DYNAMO/spec.md#CORE-CONTRACT` | G | `internal/core` exists with §14's exported names, fields and types verbatim. | §14 |
 | `OPERATION_DYNAMO/spec.md#CORE-RETRYDELAY` | G | `core.RetryDelay(n)` = `min(10s·2^(n-1), 5m)`, n < 1 treated as 1. | §14 |
 
@@ -120,7 +120,7 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 
 | clause | kind | statement | source |
 |---|---|---|---|
-| `OPERATION_VITTLES/spec.md#BG-SCHEMA` | G | `nr.db` moves to `user_version = 2` by adding the 6 budget tables only; a v1 DB is migrated in place (after `migrateLeases`), DYNAMO tables, columns (as of master) and rows unchanged. | §5 |
+| `OPERATION_VITTLES/spec.md#BG-SCHEMA` | G | `gosplan.db` moves to `user_version = 2` by adding the 6 budget tables only; a v1 DB is migrated in place (after `migrateLeases`), DYNAMO tables, columns (as of master) and rows unchanged. | §5 |
 | `OPERATION_VITTLES/spec.md#BG-MODE` | G | Without a budget config the run is in `observe` mode: it says so on stderr and in the report, enforces nothing, and still logs every decision with `enforced: false`. | §6.1 |
 | `OPERATION_VITTLES/spec.md#BG-EVENTS` | G | Budget events go to `<run>/budget.jsonl` with the M1 envelope (v 1, contiguous seq, run, ts, eid), types `budget_*` only; every input row a decision names (config, observations, spans, samples) is logged once as `budget_input` before it; one settle per attempt; `events.jsonl` carries no budget type. | §16 |
 | `OPERATION_VITTLES/spec.md#BG-BOOTSTRAP` | G | With no observation at all, enforce mode admits exactly one attempt at a time (rule `bootstrap`) and never deadlocks. | §7.4 |
@@ -131,7 +131,7 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | `OPERATION_VITTLES/spec.md#BG-SETTLE` | G | When an attempt ends its reservation is settled with the result's usage (sum of the four token classes) and a `budget_settle` event. | §10.2 |
 | `OPERATION_VITTLES/spec.md#BG-EST` | G | The token estimate is the nearest-rank quantile (default p90) of the same model's prior attempts across runs, with n and basis `history…`; below `min_samples` the basis is `cold…`. | §9.1 |
 | `OPERATION_VITTLES/spec.md#BG-CLASS` | G | A class's `reserve_fraction` of projected headroom (a share of headroom, not of the window) is held back from lower classes (rule `class_hold`); higher classes go first. | §10.3, §11.2 |
-| `OPERATION_VITTLES/spec.md#BG-SHARED` | G | `nr run` processes sharing a state dir see each other's open reservations in the admission snapshot, so they cannot both claim the same headroom. | §11.1 |
+| `OPERATION_VITTLES/spec.md#BG-SHARED` | G | `gosplan run` processes sharing a state dir see each other's open reservations in the admission snapshot, so they cannot both claim the same headroom. | §11.1 |
 | `OPERATION_VITTLES/spec.md#BG-RATELIMITED` | G | A `rejected`/`rate_limited` observation opens RATE_LIMITED: no new attempt starts until the observed reset; the worker that saw it is not killed; open and close are events and the row ends closed. | §12.4 |
 | `OPERATION_VITTLES/spec.md#BG-HEARTBEAT` | G | An `api_retry` line extends the stall allowance by its `retry_delay_ms`, so a worker waiting on a retry is not killed as stalled (all modes). | §12.5 |
 | `OPERATION_VITTLES/spec.md#BG-SAMEFAILURE` | G | Three consumed attempts of a task with the same no-commit or failed-gates signature send it to `blocked` with reason `SAME_FAILURE`, even with attempts left. | §12.2 |
@@ -141,12 +141,12 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | `OPERATION_VITTLES/spec.md#BG-BELT` | G | In enforce mode with cost history, the worker gets `--max-budget-usd` = quantile cost estimate × `usd_factor`, rounded up to cents; observe mode passes none. | §13.1 |
 | `OPERATION_VITTLES/spec.md#BG-CAPS` | G | `--cap-usd-estimate` drains the run once settled cost estimates reach it: no new attempt, run `halted` with reason `cap:usd_estimate`, later tasks `pending`. | §13.2 |
 | `OPERATION_VITTLES/spec.md#BG-ROUTING` | G | With `budget.routing.enabled`, a sidecar `prefer` list picks the first model whose pools admit; with routing off the list is ignored with a warning. | §14 |
-| `OPERATION_VITTLES/spec.md#BG-SURFACE` | G | `nr budget [--json]` (`nightrunner.budget/v1`) shows pools with level, source, documented flag, age, staleness, rate, projection and headroom, plus reservations, breakers, estimates and fits; text marks `(undocumented)`. | §15.1 |
-| `OPERATION_VITTLES/spec.md#BG-EXPLAIN` | G | `nr budget explain TASK --json` (`nightrunner.budget-explain/v1`) gives admit, rule, admit_at, the pool numbers and the last recorded decision. | §15.2 |
-| `OPERATION_VITTLES/spec.md#BG-CALIBRATE` | G | `nr budget calibrate --json` (`nightrunner.budget-calibrate/v1`) gives fits, estimate quantiles with observed and expected overrun rate, refusals by rule, projection error and alias evidence. | §15.3 |
-| `OPERATION_VITTLES/spec.md#BG-REPORT` | G | `report.json` / `nr status --json` carry an additive `budget` block (mode, pools, reservations, breakers, estimates, decisions by rule, halt, notes); `nr status` text prints a `budget:` line. | §15.4 |
+| `OPERATION_VITTLES/spec.md#BG-SURFACE` | G | `gosplan budget [--json]` (`gosplan.budget/v1`) shows pools with level, source, documented flag, age, staleness, rate, projection and headroom, plus reservations, breakers, estimates and fits; text marks `(undocumented)`. | §15.1 |
+| `OPERATION_VITTLES/spec.md#BG-EXPLAIN` | G | `gosplan budget explain TASK --json` (`gosplan.budget-explain/v1`) gives admit, rule, admit_at, the pool numbers and the last recorded decision. | §15.2 |
+| `OPERATION_VITTLES/spec.md#BG-CALIBRATE` | G | `gosplan budget calibrate --json` (`gosplan.budget-calibrate/v1`) gives fits, estimate quantiles with observed and expected overrun rate, refusals by rule, projection error and alias evidence. | §15.3 |
+| `OPERATION_VITTLES/spec.md#BG-REPORT` | G | `report.json` / `gosplan status --json` carry an additive `budget` block (mode, pools, reservations, breakers, estimates, decisions by rule, halt, notes); `gosplan status` text prints a `budget:` line. | §15.4 |
 | `OPERATION_VITTLES/spec.md#BG-CLAIMS` | G | Help text and report notes say estimates are estimates, window numbers are undocumented, `--max-budget-usd` does not cap plan usage, and defaults are policy. | §3 |
-| `OPERATION_VITTLES/spec.md#BG-REPLAY` | G | `nr replay --check` recomputes every budget decision from its recorded inputs (`ok: … budget decisions recomputed`); a tampered decision exits 1 with `budget drift`. | §16 |
+| `OPERATION_VITTLES/spec.md#BG-REPLAY` | G | `gosplan replay --check` recomputes every budget decision from its recorded inputs (`ok: … budget decisions recomputed`); a tampered decision exits 1 with `budget drift`. | §16 |
 
 ## The suite's own rules
 

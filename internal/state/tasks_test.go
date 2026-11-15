@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 // tasksTestSpec writes a spec 1.a -> (2.a || 2.b) -> 3.a with 2.b a root
@@ -206,7 +206,7 @@ func TestTasksFinishRunAndIntegration(t *testing.T) {
 	if err := s.ImportRun(ctx, "r1", "/p", "abc", tasksTestSpec(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetIntegration(ctx, "r1", "nr/r1", "feed"); err != nil {
+	if err := s.SetIntegration(ctx, "r1", "gosplan/r1", "feed"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Immediate(ctx, func(tx *sql.Tx) error {
@@ -215,7 +215,7 @@ func TestTasksFinishRunAndIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, err := s.GetRun(ctx, "r1")
-	if err != nil || run.Status != "halted" || run.FinishedAt == nil || run.IntegrationBranch != "nr/r1" || run.IntegrationSHA != "feed" {
+	if err != nil || run.Status != "halted" || run.FinishedAt == nil || run.IntegrationBranch != "gosplan/r1" || run.IntegrationSHA != "feed" {
 		t.Errorf("run = %+v err=%v", run, err)
 	}
 }

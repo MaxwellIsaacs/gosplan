@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// TestBudgetRunHelp: `nr run -h` lists the seven budget flags, says the
+// TestBudgetRunHelp: `gosplan run -h` lists the seven budget flags, says the
 // belt is a list-price estimate that does not cap plan usage, and that
 // budget defaults are policy.
 func TestBudgetRunHelp(t *testing.T) {
@@ -17,11 +17,11 @@ func TestBudgetRunHelp(t *testing.T) {
 	for _, s := range []string{"-budget ", "-budget-config", "-deadline", "-cap-window", "-cap-usd-estimate", "-max-verify-errors", "-stall-quiet-max",
 		"--max-budget-usd is a client-side list-price estimate; it does not cap plan usage.", "policy"} {
 		if !strings.Contains(out, s) {
-			t.Fatalf("nr run -h lacks %q:\n%s", s, out)
+			t.Fatalf("gosplan run -h lacks %q:\n%s", s, out)
 		}
 	}
 	if !strings.Contains(out, "(default 3)") || !strings.Contains(out, "(default 15m0s)") {
-		t.Fatalf("nr run -h: --max-verify-errors 3 and --stall-quiet-max 15m defaults missing:\n%s", out)
+		t.Fatalf("gosplan run -h: --max-verify-errors 3 and --stall-quiet-max 15m defaults missing:\n%s", out)
 	}
 }
 
@@ -57,7 +57,7 @@ func TestBudgetRunUsageErrors(t *testing.T) {
 	} {
 		res := f.brun(tc.args...)
 		if res.code != 2 || !strings.Contains(res.stderr, tc.want) {
-			t.Fatalf("nr run %v: want exit 2 naming %q, got %d\n%s", tc.args, tc.want, res.code, res.stderr)
+			t.Fatalf("gosplan run %v: want exit 2 naming %q, got %d\n%s", tc.args, tc.want, res.code, res.stderr)
 		}
 	}
 	if spans := bgSpans(t, f); len(spans) != 0 {

@@ -9,7 +9,7 @@ import (
 )
 
 // Breakers (spec §12). EvalBreakers is pure: every input is in the
-// BreakerInput, so `nr replay --check` can recompute each recorded change.
+// BreakerInput, so `gosplan replay --check` can recompute each recorded change.
 // VERIFIER_ERROR is not evaluated here: the reconciler owns that halt (spec
 // §12.3) and the gate only logs it. Every threshold, window and cooldown is
 // policy (Config).

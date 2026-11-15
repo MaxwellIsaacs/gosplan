@@ -10,13 +10,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/report"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-const budgetExplainSchema = "nightrunner.budget-explain/v1"
+const budgetExplainSchema = "gosplan.budget-explain/v1"
 
 // budgetExplain is the §15.2 JSON.
 type budgetExplain struct {
@@ -40,7 +40,7 @@ type budgetExplain struct {
 // RuleNotPending is the explain-only rule of a task that is not pending.
 const ruleNotPending = "not_pending"
 
-// cmdBudgetExplain implements `nr budget explain TASK [--run ID]` (spec §15.2).
+// cmdBudgetExplain implements `gosplan budget explain TASK [--run ID]` (spec §15.2).
 func cmdBudgetExplain(args []string) int {
 	fs, c := newBudgetFlags("explain")
 	runID := fs.String("run", "", "run id (default: newest run)")
@@ -51,16 +51,16 @@ func cmdBudgetExplain(args []string) int {
 		return exitError
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(os.Stderr, "nr budget explain: exactly one TASK is required")
+		fmt.Fprintln(os.Stderr, "gosplan budget explain: exactly one TASK is required")
 		return exitError
 	}
-	s, dir, code, done := openBudgetStore("nr budget explain", c)
+	s, dir, code, done := openBudgetStore("gosplan budget explain", c)
 	if done {
 		return code
 	}
 	defer s.Close()
 	fail := func(err error) int {
-		fmt.Fprintf(os.Stderr, "nr budget explain: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gosplan budget explain: %v\n", err)
 		return exitError
 	}
 	ctx := context.Background()

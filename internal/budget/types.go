@@ -1,6 +1,6 @@
-// Package budget holds nightrunner's pure budget decisions (OPERATION_VITTLES
+// Package budget holds gosplan's pure budget decisions (OPERATION_VITTLES
 // spec.md). Nothing here does I/O or reads a clock: every exported function
-// is a deterministic function of its arguments, so `nr replay --check` can
+// is a deterministic function of its arguments, so `gosplan replay --check` can
 // recompute each recorded decision. Estimates are estimates, a fitted ratio
 // is not the plan's formula, and every config default is policy.
 package budget

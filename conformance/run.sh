@@ -26,25 +26,25 @@ cd "$root"
 
 # Toolchain: go, git and sqlite3 on PATH, else from nixpkgs (no network if cached).
 if ! command -v go >/dev/null || ! command -v git >/dev/null; then
-	if [ -z "${NR_CONF_REEXEC:-}" ] && command -v nix >/dev/null; then
-		export NR_CONF_REEXEC=1
+	if [ -z "${GOSPLAN_CONF_REEXEC:-}" ] && command -v nix >/dev/null; then
+		export GOSPLAN_CONF_REEXEC=1
 		exec nix shell nixpkgs#go nixpkgs#git nixpkgs#sqlite -c "$0" --repeat "$repeat"
 	fi
 	echo "run.sh: need go and git on PATH" >&2
 	exit 1
 fi
-if [ -z "${NR_CONF_SQLITE3:-}" ]; then
+if [ -z "${GOSPLAN_CONF_SQLITE3:-}" ]; then
 	if command -v sqlite3 >/dev/null; then
-		NR_CONF_SQLITE3=$(command -v sqlite3)
+		GOSPLAN_CONF_SQLITE3=$(command -v sqlite3)
 	else
-		NR_CONF_SQLITE3=$(ls -d /nix/store/*-sqlite-3*-bin/bin/sqlite3 2>/dev/null | sort -V | tail -1 || true)
+		GOSPLAN_CONF_SQLITE3=$(ls -d /nix/store/*-sqlite-3*-bin/bin/sqlite3 2>/dev/null | sort -V | tail -1 || true)
 	fi
 fi
-if [ -z "${NR_CONF_SQLITE3:-}" ] || [ ! -x "$NR_CONF_SQLITE3" ]; then
-	echo "run.sh: need a sqlite3 CLI (set NR_CONF_SQLITE3)" >&2
+if [ -z "${GOSPLAN_CONF_SQLITE3:-}" ] || [ ! -x "$GOSPLAN_CONF_SQLITE3" ]; then
+	echo "run.sh: need a sqlite3 CLI (set GOSPLAN_CONF_SQLITE3)" >&2
 	exit 1
 fi
-export NR_CONF_SQLITE3
+export GOSPLAN_CONF_SQLITE3
 
 # The clause index in the repo must equal the operation's copy.
 spec_clauses="$HOME/specs/OPERATION_CONFORMANCE/clauses.md"
@@ -53,7 +53,7 @@ if [ -f "$spec_clauses" ] && ! cmp -s "$spec_clauses" conformance/clauses.md; th
 	exit 1
 fi
 
-unset NR_CONF_META_PARTIAL
+unset GOSPLAN_CONF_META_PARTIAL
 go vet ./conformance/...
 
 tmp=$(mktemp -d)

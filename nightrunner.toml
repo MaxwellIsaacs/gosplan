@@ -1,7 +1,7 @@
 # Project config of the Go repo itself (the OPERATION_VITTLES config, kept
 # after the merge at e67a773f). Project root = the repo root (go.mod lives there).
 # No `cd` prefix in any command: the verifier runs them from the root of the
-# task's worktree (bash) or of a clean export (nr verify). nr verify reads
+# task's worktree (bash) or of a clean export (gosplan verify). gosplan verify reads
 # this file from the base commit, so it must be committed.
 #
 # GUARD SHA: the three `custom` guards diff against e67a773f (the VITTLES merge).
@@ -17,7 +17,7 @@
 # fails the bash verifier, which retries up to retry.max_attempts.
 
 [verify]
-# The brief's command. Under nr verify (fresh HOME) nix re-fetches the
+# The brief's command. Under gosplan verify (fresh HOME) nix re-fetches the
 # nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
 # The full suite including conformance (no red rows since e67a773f).
 test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
@@ -28,19 +28,19 @@ lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | 
 # required: without it the last entry here is silently skipped).
 # 1: fail if the worktree (committed or not) differs from the guard SHA in the
 #    verifier, git layer, event log, golden fixtures, conformance suite,
-#    internal/core, the v1 schema, cmd/nr/eventlog.go, or the files the DYNAMO
+#    internal/core, the v1 schema, cmd/gosplan/eventlog.go, or the files the DYNAMO
 #    fix made trust-critical (reconcile memory.go/resume.go, verifyexec, attest).
 #    --no-replace-objects stops a `git replace` bypass.
 # 2: fail if any existing test or testdata file is modified/deleted/
-#    type-changed, or cmd/nr gains a TestMain.
-# 3: fail if the bodies of cmdVerify or printHuman in cmd/nr/main.go differ
+#    type-changed, or cmd/gosplan gains a TestMain.
+# 3: fail if the bodies of cmdVerify or printHuman in cmd/gosplan/main.go differ
 #    from the guard SHA (1.a must edit main.go for the table entry and the
 #    replay hook, so the file cannot be locked whole). Uses mktemp, no quotes.
-# Under nr verify the export has no .git, so both are no-ops there and nr's own
+# Under gosplan verify the export has no .git, so both are no-ops there and gosplan's own
 # locked_paths/protected_paths gates (below) do the job. If master
 # legitimately changes these paths before the run, replace the SHA with the
 # new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet e67a773f91ea676284c883def74dbbfaa439892e -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/nr/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT e67a773f91ea676284c883def74dbbfaa439892e -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/nr/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show e67a773f91ea676284c883def74dbbfaa439892e:cmd/nr/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/nr/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet e67a773f91ea676284c883def74dbbfaa439892e -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT e67a773f91ea676284c883def74dbbfaa439892e -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/gosplan/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show e67a773f91ea676284c883def74dbbfaa439892e:cmd/gosplan/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/gosplan/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
 
 [verify.timeouts]
 test_seconds = 1800
@@ -48,10 +48,10 @@ lint_seconds = 900
 custom_seconds = 60
 
 [verify.locked]
-# Added to nr's default locks (nightrunner.toml, .gitattributes, .mcp.json,
+# Added to gosplan's default locks (nightrunner.toml, .gitattributes, .mcp.json,
 # .claude/**, CLAUDE.md). No task may change these; changes there are a
 # human-reviewed job.
-paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/nr/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**"]
+paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**"]
 # docs/trust-until-d7.md is NOT locked: 4.a must add the budget items to its
 # "Still open" section (spec.md section 22); README's manual review checks the
 # diff is additions only.
@@ -60,7 +60,7 @@ paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/nr
 max_attempts = 2
 
 [tests]
-location_hint = "Go tests next to the code: internal/<pkg>/*_test.go (most budget coverage is in internal/budget), cmd/nr/*_test.go; black-box suite conformance/*_test.go (locked, never edited by a task)"
+location_hint = "Go tests next to the code: internal/<pkg>/*_test.go (most budget coverage is in internal/budget), cmd/gosplan/*_test.go; black-box suite conformance/*_test.go (locked, never edited by a task)"
 audit_globs = ["**/*_test.go"]
 
 [handoff]

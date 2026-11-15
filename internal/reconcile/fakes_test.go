@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // step scripts one fake worker process.
@@ -190,7 +190,7 @@ type fakeVerifier struct {
 var passOutcome = core.VerifyOutcome{Exit: 0, Result: "pass"}
 
 // verdictFor fills VerdictJSON (when the script left it empty) the way
-// nr verify would: it names the base and head it was asked about.
+// gosplan verify would: it names the base and head it was asked about.
 func verdictFor(o core.VerifyOutcome, req core.VerifyRequest) core.VerifyOutcome {
 	if o.VerdictJSON == nil && o.Exit != 2 {
 		b, _ := json.Marshal(map[string]any{"result": o.Result, "base_sha": req.Base, "head_sha": req.Head})
@@ -269,7 +269,7 @@ func (w *fakeWorkspace) Prepare(ctx context.Context, req core.PrepareRequest) (c
 		return core.Prepared{}, err
 	}
 	base, _ := w.ComputeBase(ctx, req.Project, req.BaseSHA, req.DepHeads)
-	return core.Prepared{Dir: dir, Branch: "nr/" + req.Run + "/" + req.Task, BaseSHA: base}, nil
+	return core.Prepared{Dir: dir, Branch: "gosplan/" + req.Run + "/" + req.Task, BaseSHA: base}, nil
 }
 
 func (w *fakeWorkspace) Head(ctx context.Context, project, branch string) (string, error) {
@@ -361,7 +361,7 @@ func newHarness(t *testing.T, tasks ...spec.Task) *harness {
 		}
 		sp.Tasks = append(sp.Tasks, tk)
 	}
-	dbPath := filepath.Join(dir, "state", "nr.db")
+	dbPath := filepath.Join(dir, "state", "gosplan.db")
 	store, err := state.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -433,7 +433,7 @@ func (h *harness) runOutcome() Outcome {
 
 func openSecond(h *harness) (*state.Store, error) { return state.Open(h.dbPath) }
 
-// exec runs SQL on nr.db through a second connection, as a worker could.
+// exec runs SQL on gosplan.db through a second connection, as a worker could.
 func (h *harness) exec(q string, args ...any) {
 	h.t.Helper()
 	s, err := state.Open(h.dbPath)

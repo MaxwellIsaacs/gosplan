@@ -1,4 +1,4 @@
-// Package reconcile is the level-triggered reconciler behind `nr run`
+// Package reconcile is the level-triggered reconciler behind `gosplan run`
 // (spec.md §7). Each Reconcile call reads the current SQLite rows plus the
 // in-memory table of live worker handles and in-flight verifies, and takes at
 // most one step toward "every task passed". Process exits, verifier
@@ -28,14 +28,14 @@ import (
 
 	"k8s.io/client-go/util/workqueue"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/driver"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/streamjson"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/driver"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/streamjson"
 )
 
 // Config wires a Reconciler. Zero durations and counts take the defaults
@@ -45,15 +45,15 @@ type Config struct {
 	Project           string                    // absolute
 	WorktreeRoot      string                    // <state>/worktrees
 	RunDir            string                    // <state>/runs/<run>
-	IntegrationBranch string                    // default nr/<run>/integration
+	IntegrationBranch string                    // default gosplan/<run>/integration
 	Resume            bool                      // the run existed before this process: treat the DB as untrusted
 	Spec              *spec.Spec                // the loaded spec; required with Resume (the static task columns are checked against it)
-	MaxParallel       int                       // required (runner.Defaults has nr run's)
+	MaxParallel       int                       // required (runner.Defaults has gosplan run's)
 	MaxAttempts       int                       // required
 	StallTimeout      time.Duration             // required
 	LeaseCheck        time.Duration             // default 15s
 	VerifyRetryDelay  time.Duration             // default 30s
-	LockTimeout       time.Duration             // default 1m: nr.db busy this long halts state_locked
+	LockTimeout       time.Duration             // default 1m: gosplan.db busy this long halts state_locked
 	ProgressTimeout   time.Duration             // default 2m: a task stuck this long halts no_progress
 	MaxInfraFailures  int                       // default 10: this many in a row (no launch between) halt infrastructure
 	WriteFailTimeout  time.Duration             // default 1m: a step whose write keeps failing (not busy) this long halts state_write_failed
@@ -226,7 +226,7 @@ func New(cfg Config) (*Reconciler, error) {
 	case cfg.BuildLaunch == nil:
 		return nil, errors.New("reconcile: Config.BuildLaunch is required")
 	case cfg.MaxParallel <= 0, cfg.MaxAttempts <= 0, cfg.StallTimeout <= 0, cfg.Model == nil, cfg.RetryDelay == nil:
-		// nr run's defaults live in runner.Defaults only.
+		// gosplan run's defaults live in runner.Defaults only.
 		return nil, errors.New("reconcile: Config.MaxParallel, MaxAttempts, StallTimeout, Model and RetryDelay are required")
 	}
 	if cfg.Resume && cfg.Spec == nil {
@@ -237,7 +237,7 @@ func New(cfg Config) (*Reconciler, error) {
 		return nil, errors.New("reconcile: Config.Workspace must implement BaseComputer")
 	}
 	if cfg.IntegrationBranch == "" {
-		cfg.IntegrationBranch = "nr/" + cfg.Run + "/integration"
+		cfg.IntegrationBranch = "gosplan/" + cfg.Run + "/integration"
 	}
 	if cfg.LeaseCheck <= 0 {
 		cfg.LeaseCheck = 15 * time.Second
@@ -337,7 +337,7 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 
 	if r.cfg.Resume {
 		// A run that already ended (complete or halted) has nothing left
-		// to decide: report what nr.db records and write nothing. (An old
+		// to decide: report what gosplan.db records and write nothing. (An old
 		// binary's log, without integration_sha=, would otherwise fail the
 		// checks below and the run would be rewritten halted.)
 		if err := r.load(ctx); err != nil {
@@ -529,7 +529,7 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 }
 
 // waitBG waits for supervisor and verify goroutines, at most AbortWait: a
-// handle that never returns must not keep nr run from exiting.
+// handle that never returns must not keep gosplan run from exiting.
 func (r *Reconciler) waitBG() {
 	done := make(chan struct{})
 	go func() { r.bg.Wait(); close(done) }()
@@ -723,7 +723,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 			return core.ErrConflict
 		}
 		// Refunded attempts are bounded too, across restarts: a worker
-		// that kills nr run (its attempt then ends lost on resume) or
+		// that kills gosplan run (its attempt then ends lost on resume) or
 		// sabotages its own launch must not get a fresh quota every time.
 		lost, err := state.CountInfraAttempts(x.tx, r.cfg.Run, t.ID)
 		if err != nil {
@@ -1128,7 +1128,7 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		}
 		switch {
 		case blocked:
-			reason := truncate("NR_BLOCKED: " + blockedReason)
+			reason := truncate("GOSPLAN_BLOCKED: " + blockedReason)
 			if err := x.transition(t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
 				return err
 			}
@@ -1193,7 +1193,7 @@ func (r *Reconciler) newNonce() (string, error) {
 	return r.cfg.Run + "." + hex.EncodeToString(b[:]), nil
 }
 
-// withNonce is env with NR_ATTEMPT_NONCE set to nonce (any other value
+// withNonce is env with GOSPLAN_ATTEMPT_NONCE set to nonce (any other value
 // removed).
 func withNonce(env []string, nonce string) []string {
 	out := make([]string, 0, len(env)+1)
@@ -1226,11 +1226,11 @@ func (r *Reconciler) killLeaseGroups(ctx context.Context) error {
 // sweepOrphans kills live processes of this run that carry an attempt
 // nonce while this process has no workers yet (resume): workers of a
 // crashed orchestrator, including any started between Launch and
-// SetLeaseProcess that no lease row names a pid for, and its `nr verify`
+// SetLeaseProcess that no lease row names a pid for, and its `gosplan verify`
 // runs (nonce "<run>.verify.<task>.<n>"). A verify gets SIGTERM first:
-// nr verify turns it into a cancel and kills its gate commands' groups,
+// gosplan verify turns it into a cancel and kills its gate commands' groups,
 // which run with a scrubbed environment (no nonce) and would survive a
-// SIGKILL of nr verify alone. Whatever is left after stragglerGrace is
+// SIGKILL of gosplan verify alone. Whatever is left after stragglerGrace is
 // SIGKILLed. It returns once every holder is gone or killed.
 func (r *Reconciler) sweepOrphans() {
 	var verifies []int
@@ -1265,8 +1265,8 @@ func (r *Reconciler) sweepOrphans() {
 	}
 }
 
-// stragglerGrace is how long a crashed run's nr verify gets after SIGTERM
-// to cancel its gates (verifyexec.KillGrace, the same bound nr run itself
+// stragglerGrace is how long a crashed run's gosplan verify gets after SIGTERM
+// to cancel its gates (verifyexec.KillGrace, the same bound gosplan run itself
 // gives a verify it stops).
 const stragglerGrace = 10 * time.Second
 
@@ -1680,7 +1680,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	var parked []string
 	if bhalt.Kind != "" {
 		// Budget halt: pending tasks that are not abandoned stay pending
-		// (parked) so a later `nr run --run ID` can resume them.
+		// (parked) so a later `gosplan run --run ID` can resume them.
 		for _, t := range tasks {
 			if t.Status == core.StatusPending && !seen[t.ID] {
 				parked = append(parked, t.ID)

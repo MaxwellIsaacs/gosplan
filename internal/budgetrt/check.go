@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // Memory cross-checks (spec §16 items 1–4; item 5, own usage, holds because

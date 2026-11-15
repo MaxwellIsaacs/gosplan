@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 // AppendBudgetEvent inserts one budget_events outbox row (OPERATION_VITTLES

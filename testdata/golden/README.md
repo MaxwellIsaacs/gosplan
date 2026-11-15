@@ -1,6 +1,6 @@
 # Golden verifier fixtures
 
-Four small repos that pin what `nr verify` must say. No repo or other
+Four small repos that pin what `gosplan verify` must say. No repo or other
 binary is committed: everything here is text. At test time
 `internal/verify` runs `build.sh` once into a temp dir, checks every
 fixture's base and head SHA against `shas.txt` (any drift fails the tests),
@@ -48,5 +48,5 @@ Commit SHAs (fixed dates and identity, so they are stable) are in
    `shas.txt`, if a fixture lacks a line there, or if a `*.bundle` is
    committed here.
 
-Note: in a project verified by nightrunner, `**/testdata/**` is protected by
+Note: in a project verified by gosplan, `**/testdata/**` is protected by
 default, so a task branch cannot edit these files.

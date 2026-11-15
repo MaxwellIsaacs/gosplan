@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
-// cmdBudget implements `nr budget` (OPERATION_VITTLES spec §15): no
+// cmdBudget implements `gosplan budget` (OPERATION_VITTLES spec §15): no
 // subcommand (or only flags) shows the budget, `explain TASK` says why a
 // task would or would not be admitted now, `calibrate` checks whether the
 // budget model is working. Token and USD numbers are estimates; every
@@ -25,19 +25,19 @@ func cmdBudget(args []string) int {
 	case "calibrate":
 		return cmdBudgetCalibrate(args[1:]) // cmd_budget_calibrate.go
 	}
-	fmt.Fprintf(os.Stderr, "nr budget: unknown subcommand %q\n", args[0])
+	fmt.Fprintf(os.Stderr, "gosplan budget: unknown subcommand %q\n", args[0])
 	budgetUsage()
 	return exitError
 }
 
 func budgetUsage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  nr budget [--project DIR | --state-dir DIR] [--json]
-  nr budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]
-  nr budget calibrate [--since DUR] [--project DIR | --state-dir DIR] [--json]`)
+  gosplan budget [--project DIR | --state-dir DIR] [--json]
+  gosplan budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]
+  gosplan budget calibrate [--since DUR] [--project DIR | --state-dir DIR] [--json]`)
 }
 
-// budgetCommon holds the flags every `nr budget` subcommand shares.
+// budgetCommon holds the flags every `gosplan budget` subcommand shares.
 type budgetCommon struct {
 	project, stateDir *string
 	json              *bool
@@ -76,7 +76,7 @@ func parseBudgetArgs(fs *flag.FlagSet, args []string) (pos []string, ok bool) {
 }
 
 // openBudgetStore resolves the state dir (--state-dir, else the project's
-// default) and opens nr.db read-only. done=true means the caller returns
+// default) and opens gosplan.db read-only. done=true means the caller returns
 // code: exit 2 when there is no state database, exit 0 after printing
 // "no budget tables (schema version 1)" for a DYNAMO-era file.
 func openBudgetStore(cmd string, c budgetCommon) (s *state.Store, dir string, code int, done bool) {
@@ -93,7 +93,7 @@ func openBudgetStore(cmd string, c budgetCommon) (s *state.Store, dir string, co
 		}
 		dir = d
 	}
-	db := filepath.Join(dir, "nr.db")
+	db := filepath.Join(dir, "gosplan.db")
 	if _, err := os.Stat(db); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: no state database at %s (pass --state-dir or --project)\n", cmd, db)
 		return nil, "", exitError, true

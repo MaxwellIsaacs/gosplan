@@ -10,7 +10,7 @@ import (
 )
 
 // DefaultDir returns spec.md §15's default state dir for a project:
-// $XDG_STATE_HOME/nightrunner/<basename>-<first 12 hex of sha256(abs path)>,
+// $XDG_STATE_HOME/gosplan/<basename>-<first 12 hex of sha256(abs path)>,
 // falling back to $HOME/.local/state when XDG_STATE_HOME is unset.
 // A relative XDG_STATE_HOME is ignored, as the XDG spec requires. It is an
 // error for the result to fall inside the project tree.
@@ -28,7 +28,7 @@ func DefaultDir(project string) (string, error) {
 		root = filepath.Join(home, ".local", "state")
 	}
 	sum := sha256.Sum256([]byte(abs))
-	dir := filepath.Join(root, "nightrunner", filepath.Base(abs)+"-"+hex.EncodeToString(sum[:])[:12])
+	dir := filepath.Join(root, "gosplan", filepath.Base(abs)+"-"+hex.EncodeToString(sum[:])[:12])
 	if rel, err := filepath.Rel(abs, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("state: default dir %s is inside project %s; pass --state-dir", dir, abs)
 	}

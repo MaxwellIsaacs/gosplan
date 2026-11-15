@@ -1,10 +1,10 @@
-// Package runner is the assembly behind `nr run` (spec.md §4): it imports a
+// Package runner is the assembly behind `gosplan run` (spec.md §4): it imports a
 // spec into the SQLite state, wires the reconciler to the real launcher
-// (claude subprocesses), workspace (git worktrees), verifier (`nr verify` as
+// (claude subprocesses), workspace (git worktrees), verifier (`gosplan verify` as
 // a subprocess), window parsing, verdict signing and the advisory mutation
 // run, then integrates the passed heads and writes the run report.
 //
-// The verdict comes only from `nr verify`. Mutation results and observed
+// The verdict comes only from `gosplan verify`. Mutation results and observed
 // windows are recorded, never used to decide anything. Workers run
 // unsandboxed as the same OS user; the attest key is kept out of their argv,
 // prompt and environment, but a worker can still read the key file.
@@ -27,18 +27,18 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/attest"
-	"forgejo.local/max/nightrunner/internal/budgetrt"
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/driver"
-	"forgejo.local/max/nightrunner/internal/mutation"
-	"forgejo.local/max/nightrunner/internal/reconcile"
-	"forgejo.local/max/nightrunner/internal/report"
-	"forgejo.local/max/nightrunner/internal/spec"
-	"forgejo.local/max/nightrunner/internal/state"
-	"forgejo.local/max/nightrunner/internal/verifyexec"
-	"forgejo.local/max/nightrunner/internal/window"
-	"forgejo.local/max/nightrunner/internal/wt"
+	"github.com/MaxwellIsaacs/gosplan/internal/attest"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetrt"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/driver"
+	"github.com/MaxwellIsaacs/gosplan/internal/mutation"
+	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
+	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/verifyexec"
+	"github.com/MaxwellIsaacs/gosplan/internal/window"
+	"github.com/MaxwellIsaacs/gosplan/internal/wt"
 )
 
 // Mutation modes.
@@ -62,14 +62,14 @@ type Options struct {
 	Claude                     string        // "claude"
 	Model, RetryModel          string        // "sonnet", "opus"
 	MaxTurns                   int           // 200
-	NRBin                      string        // default os.Executable()
+	GosplanBin                 string        // default os.Executable()
 	VerifyTimeout              time.Duration // 2h
 	AttestKey                  string        // "" = unsigned; a missing file = unsigned + warning
 	RequireAttest              bool          // no usable key -> error before any task runs
 	Mutation                   string        // "advisory" | "off"; default "advisory"
 	Gremlins                   string        // "gremlins"
 	UsageProbe                 bool          // run the $0 /usage probe when due
-	NRVersion                  string        // recorded in signed statements; default "dev"
+	GosplanVersion             string        // recorded in signed statements; default "dev"
 	Stdout, Stderr             io.Writer     // default io.Discard
 
 	// Budget gate (OPERATION_VITTLES). Budget is the --budget mode flag
@@ -91,25 +91,25 @@ type Options struct {
 }
 
 // Outcome is how a run ended. Reason is the halt reason (see
-// docs/nr-run.md, "Halt reasons").
+// docs/gosplan-run.md, "Halt reasons").
 type Outcome struct{ Run, Status, Reason, ReportPath, IntegrationBranch, IntegrationSHA string }
 
-// Defaults are nr run's defaults, in one place: cmd/nr shows them as flag
+// Defaults are gosplan run's defaults, in one place: cmd/gosplan shows them as flag
 // defaults and withDefaults fills any zero field from them.
 var Defaults = Options{
-	BaseRef:       "HEAD",
-	MaxParallel:   3,
-	MaxAttempts:   3,
-	StallTimeout:  core.StallTimeout,
-	RetryBase:     core.BaseRetryDelay,
-	Claude:        "claude",
-	Model:         "sonnet",
-	RetryModel:    "opus",
-	MaxTurns:      200,
-	VerifyTimeout: 2 * time.Hour,
-	Mutation:      MutationAdvisory,
-	Gremlins:      "gremlins",
-	NRVersion:     "dev",
+	BaseRef:        "HEAD",
+	MaxParallel:    3,
+	MaxAttempts:    3,
+	StallTimeout:   core.StallTimeout,
+	RetryBase:      core.BaseRetryDelay,
+	Claude:         "claude",
+	Model:          "sonnet",
+	RetryModel:     "opus",
+	MaxTurns:       200,
+	VerifyTimeout:  2 * time.Hour,
+	Mutation:       MutationAdvisory,
+	Gremlins:       "gremlins",
+	GosplanVersion: "dev",
 
 	MaxVerifyErrors: 3,                           // policy (spec §12.3)
 	StallQuietMax:   driver.DefaultStallQuietMax, // policy (spec §12.5)
@@ -146,7 +146,7 @@ func (o Options) withDefaults() (Options, error) {
 	dur(&o.StallQuietMax, d.StallQuietMax)
 	str(&o.Mutation, d.Mutation)
 	str(&o.Gremlins, d.Gremlins)
-	str(&o.NRVersion, d.NRVersion)
+	str(&o.GosplanVersion, d.GosplanVersion)
 	if o.Mutation != MutationAdvisory && o.Mutation != MutationOff {
 		return o, fmt.Errorf("--mutation must be %q or %q, got %q", MutationAdvisory, MutationOff, o.Mutation)
 	}
@@ -174,9 +174,9 @@ func (o Options) withDefaults() (Options, error) {
 	if o.StateDir, err = filepath.Abs(o.StateDir); err != nil {
 		return o, err
 	}
-	if o.NRBin == "" {
-		if o.NRBin, err = os.Executable(); err != nil {
-			return o, fmt.Errorf("locate nr binary: %w", err)
+	if o.GosplanBin == "" {
+		if o.GosplanBin, err = os.Executable(); err != nil {
+			return o, fmt.Errorf("locate gosplan binary: %w", err)
 		}
 	}
 	return o, nil
@@ -214,18 +214,18 @@ func workerArgv(claude, prompt, sessionID, model string, maxTurns int) []string 
 }
 
 // secretEnv reports whether an environment variable must not reach a worker.
-// NR_RUN/NR_TASK/NR_ATTEMPT/NR_ATTEMPT_NONCE are dropped too, so the
+// GOSPLAN_RUN/GOSPLAN_TASK/GOSPLAN_ATTEMPT/GOSPLAN_ATTEMPT_NONCE are dropped too, so the
 // per-attempt values the orchestrator adds are the only ones.
 func secretEnv(name string) bool {
 	switch name {
-	case "NR_RUN", "NR_TASK", "NR_ATTEMPT", driver.EnvNonce:
+	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce:
 		return true
 	}
-	return strings.HasPrefix(name, "NR_ATTEST") || strings.HasPrefix(name, "NIGHTRUNNER_")
+	return strings.HasPrefix(name, "GOSPLAN_ATTEST") || strings.HasPrefix(name, "NIGHTRUNNER_")
 }
 
-// filterEnv returns base without any NR_ATTEST* or NIGHTRUNNER_* variable
-// (and without NR_RUN, NR_TASK, NR_ATTEMPT).
+// filterEnv returns base without any GOSPLAN_ATTEST* or NIGHTRUNNER_* variable
+// (and without GOSPLAN_RUN, GOSPLAN_TASK, GOSPLAN_ATTEMPT).
 func filterEnv(base []string) []string {
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
@@ -238,9 +238,9 @@ func filterEnv(base []string) []string {
 	return out
 }
 
-// workerEnv is filterEnv(base) plus NR_RUN, NR_TASK and NR_ATTEMPT.
+// workerEnv is filterEnv(base) plus GOSPLAN_RUN, GOSPLAN_TASK and GOSPLAN_ATTEMPT.
 func workerEnv(base []string, run, task string, attempt int) []string {
-	return append(filterEnv(base), "NR_RUN="+run, "NR_TASK="+task, "NR_ATTEMPT="+strconv.Itoa(attempt))
+	return append(filterEnv(base), "GOSPLAN_RUN="+run, "GOSPLAN_TASK="+task, "GOSPLAN_ATTEMPT="+strconv.Itoa(attempt))
 }
 
 // newRunID returns a run id in the events schema form YYYYMMDD-HHMMSS-<rand4>.
@@ -278,7 +278,7 @@ func runDirs(stateDir, run string) []string {
 }
 
 // lockRun takes an exclusive flock on <runDir>/lock for the life of this
-// nr run, so a second `nr run --run ID` on the same run fails at once
+// gosplan run, so a second `gosplan run --run ID` on the same run fails at once
 // instead of stealing leases. The lock dies with the process (crash
 // included). A worker, same uid, could take it too; that only stops the
 // next resume.
@@ -298,7 +298,7 @@ func lockRun(runDir, run string, create bool) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("run %s is in use by another nr run (lock %s is held)", run, path)
+			return nil, fmt.Errorf("run %s is in use by another gosplan run (lock %s is held)", run, path)
 		}
 		return nil, fmt.Errorf("run lock %s: %w", path, err)
 	}
@@ -317,7 +317,7 @@ func loadKey(opt Options) (ed25519.PrivateKey, []string, error) {
 		if opt.RequireAttest {
 			return nil, nil, fmt.Errorf("--require-attest: attest key %s does not exist", opt.AttestKey)
 		}
-		fmt.Fprintf(opt.Stderr, "nr run: warning: attest key %s does not exist; verdicts will be unsigned\n", opt.AttestKey)
+		fmt.Fprintf(opt.Stderr, "gosplan run: warning: attest key %s does not exist; verdicts will be unsigned\n", opt.AttestKey)
 		return nil, []string{noteUnsigned, "The attest key given with --attest-key was missing; verdicts are unsigned."}, nil
 	}
 	key, err := attest.LoadPrivateKey(opt.AttestKey)
@@ -344,7 +344,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return Outcome{}, err
 	}
 	for _, w := range sp.Warnings {
-		fmt.Fprintf(opt.Stderr, "nr run: warning: %s\n", w)
+		fmt.Fprintf(opt.Stderr, "gosplan run: warning: %s\n", w)
 	}
 	// The budget config is read once, here, before anything is written
 	// (spec §6.2): an invalid one stops the run before any task runs.
@@ -359,7 +359,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		}
 	}
 
-	store, err := state.Open(filepath.Join(opt.StateDir, "nr.db"))
+	store, err := state.Open(filepath.Join(opt.StateDir, "gosplan.db"))
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -390,7 +390,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, fmt.Errorf("run %s belongs to project %s, not %s", run, rr.Project, opt.Project)
 		}
 		if reconcile.Ended(rr.Status) {
-			// Still refuse while another nr run holds the run; an existing
+			// Still refuse while another gosplan run holds the run; an existing
 			// lock file is only opened, never created.
 			unlock, err := lockRun(filepath.Join(opt.StateDir, "runs", run), run, false)
 			if err != nil {
@@ -411,7 +411,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return Outcome{}, err
 	}
 	defer unlock()
-	fmt.Fprintf(opt.Stderr, "nr run: run %s, state %s\n", run, opt.StateDir)
+	fmt.Fprintf(opt.Stderr, "gosplan run: run %s, state %s\n", run, opt.StateDir)
 
 	gate, bnotes, err := newBudgetGate(opt, store, run, runDir)
 	if err != nil {
@@ -434,7 +434,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		if bgate != nil {
 			bgate.Wait()
 			if err := bgate.Flush(context.WithoutCancel(ctx)); err != nil {
-				fmt.Fprintf(opt.Stderr, "nr run: warning: budget: flush: %v\n", err)
+				fmt.Fprintf(opt.Stderr, "gosplan run: warning: budget: flush: %v\n", err)
 			}
 		}
 	}()
@@ -443,11 +443,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Now: store.Now}
 		due, err := p.Due(ctx, store)
 		if err != nil {
-			fmt.Fprintf(opt.Stderr, "nr run: warning: usage probe: %v\n", err)
+			fmt.Fprintf(opt.Stderr, "gosplan run: warning: usage probe: %v\n", err)
 		} else if due {
 			obs, err := p.Probe(ctx, store)
 			if err != nil {
-				fmt.Fprintf(opt.Stderr, "nr run: warning: usage probe: %v\n", err)
+				fmt.Fprintf(opt.Stderr, "gosplan run: warning: usage probe: %v\n", err)
 			} else {
 				observed(obs)
 			}
@@ -455,7 +455,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}
 
 	// Window observations are written off the stdout read path: a locked
-	// nr.db must not stall reading a worker.
+	// gosplan.db must not stall reading a worker.
 	win := make(chan []state.WindowObservation, 64)
 	var winDone sync.WaitGroup
 	winDone.Add(1)
@@ -463,7 +463,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		defer winDone.Done()
 		for obs := range win {
 			if err := store.RecordWindows(context.WithoutCancel(ctx), obs); err != nil {
-				fmt.Fprintf(opt.Stderr, "nr run: warning: record windows: %v\n", err)
+				fmt.Fprintf(opt.Stderr, "gosplan run: warning: record windows: %v\n", err)
 				continue
 			}
 			observed(obs)
@@ -486,7 +486,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	if bgate != nil {
 		bgate.Wait()
 		if ferr := bgate.Flush(context.WithoutCancel(ctx)); ferr != nil {
-			fmt.Fprintf(opt.Stderr, "nr run: warning: budget: flush: %v\n", ferr)
+			fmt.Fprintf(opt.Stderr, "gosplan run: warning: budget: flush: %v\n", ferr)
 		}
 	}
 	if err != nil {
@@ -519,7 +519,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 }
 
 // reportEnded is a resume of a run that already ended: it prints the
-// report rebuilt from nr.db and returns the recorded status. Nothing is
+// report rebuilt from gosplan.db and returns the recorded status. Nothing is
 // written: no DB row, log line, state.json or report.json.
 func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.RunRow, notes []string) (Outcome, error) {
 	runDir := filepath.Join(opt.StateDir, "runs", rr.ID)
@@ -527,7 +527,7 @@ func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.
 	if _, err := os.Stat(filepath.Join(runDir, "report.json")); err == nil {
 		out.ReportPath = filepath.Join(runDir, "report.json")
 	}
-	fmt.Fprintf(opt.Stderr, "nr run: run %s already ended %s; reporting it, nothing written\n", rr.ID, rr.Status)
+	fmt.Fprintf(opt.Stderr, "gosplan run: run %s already ended %s; reporting it, nothing written\n", rr.ID, rr.Status)
 	now := store.Now()
 	rep, err := report.Build(ctx, store, rr.ID, now)
 	if err != nil {
@@ -559,7 +559,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 		RetryDelay:        RetryDelay(opt.RetryBase),
 		Store:             store,
 		Launcher:          attemptLauncher{next: driver.Exec{}},
-		Verifier:          verifyexec.Exec{NRBin: opt.NRBin, Timeout: opt.VerifyTimeout, OutDir: filepath.Join(runDir, "verify")},
+		Verifier:          verifyexec.Exec{GosplanBin: opt.GosplanBin, Timeout: opt.VerifyTimeout, OutDir: filepath.Join(runDir, "verify")},
 		Workspace:         wt.Git{},
 		// Before every launch: back to the recomputed base, so a retry starts
 		// fresh with only the failure summary in its prompt (spec.md §8, D5).
@@ -592,13 +592,13 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			select {
 			case win <- obs:
 			default:
-				fmt.Fprintf(opt.Stderr, "nr run: warning: window observations dropped (writer busy)\n")
+				fmt.Fprintf(opt.Stderr, "gosplan run: warning: window observations dropped (writer busy)\n")
 			}
 		},
 		OnVerdict: func(ctx context.Context, ref core.AttemptRef, req core.VerifyRequest, out core.VerifyOutcome) {
 			if key != nil && len(out.VerdictJSON) > 0 {
-				if err := sign(ctx, store, key, opt.NRVersion, runDir, ref, out.VerdictJSON); err != nil {
-					fmt.Fprintf(opt.Stderr, "nr run: warning: sign %s attempt %d: %v\n", ref.Task, ref.Attempt, err)
+				if err := sign(ctx, store, key, opt.GosplanVersion, runDir, ref, out.VerdictJSON); err != nil {
+					fmt.Fprintf(opt.Stderr, "gosplan run: warning: sign %s attempt %d: %v\n", ref.Task, ref.Attempt, err)
 				}
 			}
 			if out.Exit == 0 && out.Result == "pass" && opt.Mutation == MutationAdvisory {
@@ -614,7 +614,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 						err = store.SetMutation(context.WithoutCancel(ctx), ref, b)
 					}
 					if err != nil {
-						fmt.Fprintf(opt.Stderr, "nr run: warning: mutation %s attempt %d: %v\n", ref.Task, ref.Attempt, err)
+						fmt.Fprintf(opt.Stderr, "gosplan run: warning: mutation %s attempt %d: %v\n", ref.Task, ref.Attempt, err)
 					}
 				}()
 			}
@@ -625,7 +625,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 // sign writes the DSSE envelope for one verdict and records its path.
 func sign(ctx context.Context, store *state.Store, key ed25519.PrivateKey, version, runDir string, ref core.AttemptRef, verdictJSON []byte) error {
 	path := filepath.Join(runDir, "attest", fmt.Sprintf("%s.%d.dsse.json", ref.Task, ref.Attempt))
-	in := attest.Input{Run: ref.Run, Attempt: ref.Attempt, NRVersion: version, Time: store.Now()}
+	in := attest.Input{Run: ref.Run, Attempt: ref.Attempt, GosplanVersion: version, Time: store.Now()}
 	if err := attest.SignVerdictJSON(ctx, key, verdictJSON, in, path); err != nil {
 		return err
 	}
@@ -633,7 +633,7 @@ func sign(ctx context.Context, store *state.Store, key ed25519.PrivateKey, versi
 }
 
 // IntegrationBranch is the branch passed heads are merged into.
-func IntegrationBranch(run string) string { return "nr/" + run + "/integration" }
+func IntegrationBranch(run string) string { return "gosplan/" + run + "/integration" }
 
 func short(sha string) string {
 	if len(sha) > 12 {

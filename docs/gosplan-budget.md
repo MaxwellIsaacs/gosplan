@@ -1,6 +1,6 @@
-# nr budget: operator guide
+# gosplan budget: operator guide
 
-`nr` can hold back an attempt when the plan's rate-limit windows look too
+`gosplan` can hold back an attempt when the plan's rate-limit windows look too
 full for it. This is the budget gate. It decides from numbers the plan
 reports about itself and from this machine's own history, and several of
 those numbers are undocumented, so read everything here as "what the gate
@@ -24,7 +24,7 @@ not a measurement.
 - Class fractions and every `budget.*` default are policy.
 - Admission is not "conservative by construction": the projection can be
   over- or understated (see headroom below).
-- `nr replay --check` is not proof that the recorded inputs were true (see
+- `gosplan replay --check` is not proof that the recorded inputs were true (see
   "What replay proves").
 
 ## Modes and the observe → enforce ladder
@@ -42,7 +42,7 @@ enforced when given, in observe and enforce mode; `--budget off` rejects
 them (exit 2). Two rules are not budget code and stay on in every mode, with
 or without a gate: the `verifier_error` halt (`--max-verify-errors`, default
 3) and the api_retry quiet allowance (`--stall-quiet-max`, default 15m). See
-[nr-run.md](nr-run.md#budget).
+[gosplan-run.md](gosplan-run.md#budget).
 
 The config is read **once** at run start, hashed (`config_sha256`, recorded
 in `budget_runs` and in every decision) and never re-read mid-run.
@@ -51,7 +51,7 @@ The ladder is the point of observe mode:
 
 1. Run in `observe` for about a week of real runs. Nothing changes for the
    runs; the gate collects observations, estimates and decisions.
-2. Run `nr budget calibrate` and read the one-week check below.
+2. Run `gosplan budget calibrate` and read the one-week check below.
 3. If every check passes (or is `n too small` only because you ran little),
    set `budget.mode = "enforce"` **and** `budget.cold.unit_fraction`
    explicitly (enforce refuses a defaulted unit fraction).
@@ -76,16 +76,16 @@ are an error. All of these are policy unless the key says otherwise:
 the class table (`class.<name>.rank`, `.reserve_fraction`).
 
 `reset_epsilon` is the one with an observed basis (utilisation is reported
-in whole percents, so a drop under one point is rounding). `nr budget` ends
+in whole percents, so a drop under one point is rounding). `gosplan budget` ends
 with `policy defaults in effect: <keys>` so you can see which values you
 chose and which you inherited.
 
 ## Reading the surfaces
 
-- `nr budget [--json]`: each pool with its level, age, source (marked
+- `gosplan budget [--json]`: each pool with its level, age, source (marked
   undocumented), burn rate and its basis, projected level and **headroom at
   the horizon**, the open reservations and breakers, and the estimates.
-- `nr budget explain TASK [--run ID]`: builds the snapshot the gate would use
+- `gosplan budget explain TASK [--run ID]`: builds the snapshot the gate would use
   now and says why the task would or would not be admitted, per pool, plus
   the last recorded decision for it. `admit_at` is when it would fit if
   nothing else changes. It decides with the run's **recorded** mode and
@@ -94,12 +94,12 @@ chose and which you inherited.
   explicit `--budget-config` overrides both. It has no in-process
   observation floor, so a running gate may see a slightly higher level. It
   never writes.
-- `nr status` prints one `budget:` line; `report.json` has a `budget` block
+- `gosplan status` prints one `budget:` line; `report.json` has a `budget` block
   (mode, pools, this run's reservations, breakers, estimates, decision
   counts by rule, `halt` with its `parked` tasks, notes). `halt.parked` is
   every task the halt left `pending`, including tasks that were never
   refused (for example a dependent of a task the deadline killed).
-- `nr budget calibrate [--since DUR] [--json]`: the checks below.
+- `gosplan budget calibrate [--since DUR] [--json]`: the checks below.
 
 ### Reading a decision
 
@@ -159,9 +159,9 @@ is judged two hours out, not at its reset. Every surface prints the
 `horizon_basis` (`reset` or `max_horizon`); call it "headroom at the
 reset" only when it says `reset`.
 
-## `nr budget calibrate` and the one-week check
+## `gosplan budget calibrate` and the one-week check
 
-`calibrate` reads `nr.db` read-only and every run's `budget.jsonl` and
+`calibrate` reads `gosplan.db` read-only and every run's `budget.jsonl` and
 prints, for each number, what it is and how much data is behind it.
 
 - **estimates**: per model, n samples, p50/p90/p99 of attempt tokens, and the
@@ -207,7 +207,7 @@ segment, so one agreeing pair is not a case for aliasing.
 
 ## Sharing a state dir (§11.1)
 
-Several `nr run` processes may share one state dir (one SQLite file, one
+Several `gosplan run` processes may share one state dir (one SQLite file, one
 writer at a time). They see each other's reservations, breakers and parks,
 because the snapshot is read inside the dispatch transaction. The limit: the
 default state dir is per project (`<project>-<hash>`). Runs of different
@@ -221,7 +221,7 @@ Budget events go to `<state>/runs/<run>/budget.jsonl`, not `events.jsonl`.
 Inputs are logged once per file (`budget_input`) and each `budget_decision`
 names them by id.
 
-`nr replay --log events.jsonl --state state.json --check [--budget-log FILE]`
+`gosplan replay --log events.jsonl --state state.json --check [--budget-log FILE]`
 keeps its M1 behaviour. When `--budget-log` is given, or a `budget.jsonl`
 sits next to `--log`, it also rebuilds each decision's snapshot from the
 `budget_input` lines **before** it, recomputes `budget.Decide`, recomputes
@@ -234,7 +234,7 @@ names an input id with no earlier `budget_input` is drift.
 
 Replay shows that each recorded decision **follows from its recorded
 inputs**. It does not show that the inputs were true. The inputs come from
-`nr.db` rows a worker can write, and the log is writable by the same user, so
+`gosplan.db` rows a worker can write, and the log is writable by the same user, so
 an edit of an input line **and** of the decision that used it replays clean.
 The test suite asserts exactly that, to keep the limit visible. Within one
 run the end-of-run self-check compares `budget.jsonl` with the decisions the

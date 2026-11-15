@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 var runIDPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{4}$`)
@@ -228,7 +228,7 @@ func TestVerifyLogFlagErrors(t *testing.T) {
 }
 
 // A crash mid-append leaves an unterminated last line. The next
-// `nr verify --log` run must not wedge on it (it used to exit 2 forever):
+// `gosplan verify --log` run must not wedge on it (it used to exit 2 forever):
 // it moves the torn bytes to <log>.torn-<ts> and appends after them.
 func TestVerifyLogRecoversFromTornWrite(t *testing.T) {
 	dir, base, head := project(t, "src/feature.txt")
@@ -266,7 +266,7 @@ func TestVerifyLogRecoversFromTornWrite(t *testing.T) {
 	}
 }
 
-// A log written by `nr verify` replays cleanly: it has no task_state events,
+// A log written by `gosplan verify` replays cleanly: it has no task_state events,
 // so it matches an empty state and mismatches any recorded task status.
 func TestReplayCheckOnVerifyLog(t *testing.T) {
 	dir, base, head := project(t, "src/feature.txt")

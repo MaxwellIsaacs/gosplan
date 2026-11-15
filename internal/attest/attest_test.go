@@ -15,8 +15,8 @@ import (
 	"github.com/secure-systems-lab/go-securesystemslib/dsse"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/verify"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
 const (
@@ -38,7 +38,7 @@ func attestInput(result string) Input {
 		v.Gates[1].Status = events.GateFail
 		v.FailedGates = []string{"cmd:test"}
 	}
-	return Input{Run: "r1", Attempt: 2, Verdict: v, NRVersion: "test", Time: time.Unix(1700000000, 0)}
+	return Input{Run: "r1", Attempt: 2, Verdict: v, GosplanVersion: "test", Time: time.Unix(1700000000, 0)}
 }
 
 func attestKey(t *testing.T) (ed25519.PrivateKey, ed25519.PublicKey) {
@@ -79,7 +79,7 @@ func TestAttestRoundTrip(t *testing.T) {
 	}
 	found := false
 	for _, l := range s.Levels {
-		found = found || l == "NIGHTRUNNER_GATE_cmd_test"
+		found = found || l == "GOSPLAN_GATE_cmd_test"
 	}
 	if !found {
 		t.Fatalf("levels %v", s.Levels)
@@ -103,7 +103,7 @@ func TestAttestFailVerdict(t *testing.T) {
 		t.Fatalf("result %s", s.Result)
 	}
 	for _, l := range s.Levels {
-		if l == "NIGHTRUNNER_GATE_cmd_test" {
+		if l == "GOSPLAN_GATE_cmd_test" {
 			t.Fatalf("failed gate in levels %v", s.Levels)
 		}
 	}
@@ -192,7 +192,7 @@ func TestAttestNoSLSAPrefixLevels(t *testing.T) {
 		t.Fatalf("levels %v", s.Levels)
 	}
 	for _, l := range s.Levels {
-		if strings.HasPrefix(l, "SLSA_") || !strings.HasPrefix(l, "NIGHTRUNNER_GATE_") {
+		if strings.HasPrefix(l, "SLSA_") || !strings.HasPrefix(l, "GOSPLAN_GATE_") {
 			t.Fatalf("bad level %q", l)
 		}
 	}
@@ -219,10 +219,10 @@ func TestAttestStatementValidates(t *testing.T) {
 		t.Fatalf("types %s %s", st.Type, st.PredicateType)
 	}
 	p := st.Predicate.AsMap()
-	if p["resourceUri"] != "nightrunner:task/r1/1.a@"+attestHead {
+	if p["resourceUri"] != "gosplan:task/r1/1.a@"+attestHead {
 		t.Fatalf("resourceUri %v", p["resourceUri"])
 	}
-	if v, _ := p["verifier"].(map[string]any); v["id"] != VerifierID || v["version"].(map[string]any)["nr"] != "test" {
+	if v, _ := p["verifier"].(map[string]any); v["id"] != VerifierID || v["version"].(map[string]any)["gosplan"] != "test" {
 		t.Fatalf("verifier %v", p["verifier"])
 	}
 	if _, err := Statement(Input{Verdict: verify.Verdict{Result: "pass"}}); err == nil {

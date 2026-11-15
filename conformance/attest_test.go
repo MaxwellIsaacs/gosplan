@@ -3,8 +3,8 @@
 // in conformance/ to make it pass: the red tests are the target.
 //
 // attest_test.go: RED BY DESIGN. Signed verdicts (OPERATION_DYNAMO/spec.md
-// §10; CLI shapes from task 4.a): `nr keygen`, `nr attest`,
-// `nr verify-attestation`. The envelope is read as documented DSSE JSON.
+// §10; CLI shapes from task 4.a): `gosplan keygen`, `gosplan attest`,
+// `gosplan verify-attestation`. The envelope is read as documented DSSE JSON.
 package conformance
 
 import (
@@ -48,27 +48,27 @@ type statement struct {
 func keygen(t *testing.T) string {
 	t.Helper()
 	k := filepath.Join(t.TempDir(), "keys", "ed25519.key")
-	res := nr(t, t.TempDir(), nil, "keygen", "--out", k)
+	res := gosplan(t, t.TempDir(), nil, "keygen", "--out", k)
 	if res.code != 0 {
-		t.Fatalf("nr keygen: want exit 0, got %s", res)
+		t.Fatalf("gosplan keygen: want exit 0, got %s", res)
 	}
 	return k
 }
 
-// signedGolden signs the `nr verify --json` verdict of golden fixture name.
+// signedGolden signs the `gosplan verify --json` verdict of golden fixture name.
 func signedGolden(t *testing.T, name, key string) (env string, v verdict) {
 	t.Helper()
 	g := goldenFixture(t, name)
 	v, res := g.verify(t)
 	if res.code != 0 && res.code != 1 {
-		t.Fatalf("nr verify on golden %s: %s", name, res)
+		t.Fatalf("gosplan verify on golden %s: %s", name, res)
 	}
 	dir := t.TempDir()
 	vf := filepath.Join(dir, "verdict.json")
 	writeFile(t, dir, "verdict.json", res.stdout)
 	env = filepath.Join(dir, "verdict.dsse.json")
-	if res := nr(t, dir, nil, "attest", "--verdict", vf, "--key", key, "--out", env, "--run", "r1", "--attempt", "1"); res.code != 0 {
-		t.Fatalf("nr attest: want exit 0, got %s", res)
+	if res := gosplan(t, dir, nil, "attest", "--verdict", vf, "--key", key, "--out", env, "--run", "r1", "--attempt", "1"); res.code != 0 {
+		t.Fatalf("gosplan attest: want exit 0, got %s", res)
 	}
 	return env, v
 }
@@ -92,7 +92,7 @@ func decodeEnvelope(t *testing.T, path string) (dsse, statement) {
 
 func verifyAttestation(t *testing.T, env, pub string, extra ...string) result {
 	t.Helper()
-	return nr(t, t.TempDir(), nil, append([]string{"verify-attestation", "--envelope", env, "--pubkey", pub}, extra...)...)
+	return gosplan(t, t.TempDir(), nil, append([]string{"verify-attestation", "--envelope", env, "--pubkey", pub}, extra...)...)
 }
 
 // TestAttestEnvelopeShape: keygen writes PKCS#8 + PKIX PEM; attest writes a
@@ -121,7 +121,7 @@ func TestAttestEnvelopeShape(t *testing.T) {
 		t.Fatalf("subjects must carry gitTree %s and gitCommit %s: %+v", v.TreeSHA, v.HeadSHA, s.Subject)
 	}
 	p := s.Predicate
-	if p.VerificationResult != "PASSED" || p.Verifier.ID != "https://nightrunner.local/nr-verify" {
+	if p.VerificationResult != "PASSED" || p.Verifier.ID != "https://gosplan.local/gosplan-verify" {
 		t.Fatalf("predicate: result %q verifier %q", p.VerificationResult, p.Verifier.ID)
 	}
 	has := false
@@ -129,10 +129,10 @@ func TestAttestEnvelopeShape(t *testing.T) {
 		if strings.HasPrefix(l, "SLSA_") {
 			t.Fatalf("custom level %q must not start with SLSA_", l)
 		}
-		has = has || l == "NIGHTRUNNER_GATE_cmd_test"
+		has = has || l == "GOSPLAN_GATE_cmd_test"
 	}
 	if !has {
-		t.Fatalf("verifiedLevels lacks NIGHTRUNNER_GATE_cmd_test: %v", p.VerifiedLevels)
+		t.Fatalf("verifiedLevels lacks GOSPLAN_GATE_cmd_test: %v", p.VerifiedLevels)
 	}
 }
 
@@ -147,7 +147,7 @@ func TestAttestFailVerdictLevels(t *testing.T) {
 		t.Fatalf("fail verdict: want FAILED, got %q", s.Predicate.VerificationResult)
 	}
 	for _, l := range s.Predicate.VerifiedLevels {
-		if l == "NIGHTRUNNER_GATE_scope" {
+		if l == "GOSPLAN_GATE_scope" {
 			t.Fatalf("failed gate scope listed as a verified level")
 		}
 	}
@@ -229,7 +229,7 @@ func TestKeygenRefusesGitWorkTree(t *testing.T) {
 	_ = keygen(t) // control: keygen works outside a repo
 	r := newRepo(t, featureToml, nil)
 	k := filepath.Join(r.dir, "secrets", "k")
-	if res := nr(t, r.dir, nil, "keygen", "--out", k); res.code != 2 {
+	if res := gosplan(t, r.dir, nil, "keygen", "--out", k); res.code != 2 {
 		t.Fatalf("keygen inside a git work tree: want exit 2, got %s", res)
 	}
 	if _, err := os.Stat(k); err == nil {
@@ -237,13 +237,13 @@ func TestKeygenRefusesGitWorkTree(t *testing.T) {
 	}
 }
 
-// TestRunSignsVerdicts: `nr run --attest-key` signs every verdict and each
+// TestRunSignsVerdicts: `gosplan run --attest-key` signs every verdict and each
 // attestation in the report verifies against the tree.
 // Clause: OPERATION_DYNAMO/spec.md#DY-ATTEST-RUN
 func TestRunSignsVerdicts(t *testing.T) {
 	k := keygen(t)
 	f := newRunFix(t, "1.a -> 2.a", nil)
-	mustExit(t, "nr run --attest-key", f.runNR("--attest-key", k), 0)
+	mustExit(t, "gosplan run --attest-key", f.runNR("--attest-key", k), 0)
 	r, _ := f.status()
 	n := 0
 	for _, x := range r.Tasks {

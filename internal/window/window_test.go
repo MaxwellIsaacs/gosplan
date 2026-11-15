@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // fakeBin is the conformance suite's fake claude; fakeDir holds the
@@ -175,7 +175,7 @@ func TestAge(t *testing.T) {
 
 func newStore(t *testing.T) *state.Store {
 	t.Helper()
-	s, err := state.Open(filepath.Join(t.TempDir(), "nr.db"))
+	s, err := state.Open(filepath.Join(t.TempDir(), "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,7 @@ import (
 // EnvNonce is the per-attempt nonce in every worker's environment. The
 // lease row holds the same value, so a restarted orchestrator can tell its
 // own orphaned workers from unrelated processes that reused the pid.
-const EnvNonce = "NR_ATTEMPT_NONCE"
+const EnvNonce = "GOSPLAN_ATTEMPT_NONCE"
 
 // procStat returns the fields of /proc/<pid>/stat after the comm field
 // (index 0 is field 3, "state").
@@ -62,7 +62,7 @@ func procEnvHas(pid int, kv string) bool {
 
 // Owns reports whether pid is the worker a lease describes: its start time
 // equals startTime (when recorded), or its environment carries
-// NR_ATTEMPT_NONCE=nonce (when recorded). Anything unreadable is not ours.
+// GOSPLAN_ATTEMPT_NONCE=nonce (when recorded). Anything unreadable is not ours.
 func Owns(pid int, startTime uint64, nonce string) bool {
 	if pid <= 1 {
 		return false
@@ -76,7 +76,7 @@ func Owns(pid int, startTime uint64, nonce string) bool {
 }
 
 // NonceHolders returns the live processes of this user whose environment
-// has an NR_ATTEMPT_NONCE entry starting with prefix, mapped to the entry's
+// has an GOSPLAN_ATTEMPT_NONCE entry starting with prefix, mapped to the entry's
 // value. Processes it cannot read are skipped.
 func NonceHolders(prefix string) map[int]string {
 	out := map[int]string{}
@@ -111,7 +111,7 @@ func procPgrp(pid int) (int, error) {
 }
 
 // carriesRun reports whether pid's environment marks it as one of run's:
-// an NR_ATTEMPT_NONCE with the run's prefix, or NR_RUN=<run>.
+// an GOSPLAN_ATTEMPT_NONCE with the run's prefix, or GOSPLAN_RUN=<run>.
 func carriesRun(pid int, run string) bool {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 	if err != nil {
@@ -121,7 +121,7 @@ func carriesRun(pid int, run string) bool {
 		if v, ok := bytes.CutPrefix(e, []byte(EnvNonce+"=")); ok && strings.HasPrefix(string(v), run+".") {
 			return true
 		}
-		if string(e) == "NR_RUN="+run {
+		if string(e) == "GOSPLAN_RUN="+run {
 			return true
 		}
 	}
@@ -189,7 +189,7 @@ func KillHolder(pid int) error {
 // only if the lease's pgid is its pid, and the leader is still ours (Owns)
 // and its /proc pgrp is that group, or, once the leader has exited,
 // if some live member of the group still carries the run (an attempt nonce
-// of the run, or NR_RUN=<run>): a child that dropped only the nonce dies
+// of the run, or GOSPLAN_RUN=<run>): a child that dropped only the nonce dies
 // with its group. It never returns an error: EPERM or ESRCH mean the
 // process is not ours or gone, and the caller ends the attempt `lost`
 // either way. It reports what it killed.

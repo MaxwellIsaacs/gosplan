@@ -9,16 +9,16 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/report"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // budgetNow is the clock of the budget surfaces; tests replace it.
 var budgetNow = time.Now
 
-// budgetShowSchema is the schema id of `nr budget --json`.
-const budgetShowSchema = "nightrunner.budget/v1"
+// budgetShowSchema is the schema id of `gosplan budget --json`.
+const budgetShowSchema = "gosplan.budget/v1"
 
 // budgetView is the §15.1 JSON.
 type budgetView struct {
@@ -62,27 +62,27 @@ func loadBudgetConfig(file, stateDir string) (budget.Config, error) {
 	return cfg, nil
 }
 
-// cmdBudgetShow implements `nr budget [--json]` (spec §15.1).
+// cmdBudgetShow implements `gosplan budget [--json]` (spec §15.1).
 func cmdBudgetShow(args []string) int {
 	fs, c := newBudgetFlags("")
 	cfgFile := fs.String("budget-config", "", "budget config file (default: <state>/budget.toml; absent = defaults, mode observe)")
 	if _, ok := parseBudgetArgs(fs, args); !ok {
 		return exitError
 	}
-	s, dir, code, done := openBudgetStore("nr budget", c)
+	s, dir, code, done := openBudgetStore("gosplan budget", c)
 	if done {
 		return code
 	}
 	defer s.Close()
 	cfg, err := loadBudgetConfig(*cfgFile, dir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nr budget: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gosplan budget: %v\n", err)
 		return exitError
 	}
 	now := budgetNow()
 	snap, err := state.LoadSnapshot(s.DB(), state.SnapshotRequest{Mode: cfg.Mode, Config: cfg, Now: now})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nr budget: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gosplan budget: %v\n", err)
 		return exitError
 	}
 	v := budgetView{
@@ -96,13 +96,13 @@ func cmdBudgetShow(args []string) int {
 		v.Breakers, err = report.BudgetBreakers(s.DB(), now)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nr budget: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gosplan budget: %v\n", err)
 		return exitError
 	}
 	if *c.json {
 		b, err := json.MarshalIndent(v, "", "  ")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "nr budget: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gosplan budget: %v\n", err)
 			return exitError
 		}
 		fmt.Println(string(b))

@@ -5,7 +5,7 @@
 // windows_test.go: RED BY DESIGN. Observed rate-limit windows
 // (OPERATION_DYNAMO/spec.md §12) from the recorded claude 2.1.305 samples in
 // testdata/samples (copied from ~/bunter/drop/j261027-03cd/samples/).
-// Rows are read from nr.db's window_observations (documented DDL).
+// Rows are read from gosplan.db's window_observations (documented DDL).
 package conformance
 
 import (
@@ -36,7 +36,7 @@ func TestWindowsFromRateLimitEvent(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.sample("rate_limit_event.jsonl", "rl.jsonl")
 	f.scenario(map[string][]map[string]any{"1.a": {{"op": "emit_file", "path": "rl.jsonl"}, {"op": "commit"}}})
-	mustExit(t, "nr run (worker emits rate_limit_event)", f.runNR(), 0)
+	mustExit(t, "gosplan run (worker emits rate_limit_event)", f.runNR(), 0)
 	rows := winRows(t, f)
 	for _, want := range []string{
 		"five_hour|rate_limit_event|0|-|1793154000|allowed",
@@ -62,7 +62,7 @@ func TestWindowsFallbackFields(t *testing.T) {
 		`not json at all`,
 	}, "\n")+"\n")
 	f.scenario(map[string][]map[string]any{"1.a": {{"op": "emit_file", "path": "lines.jsonl"}, {"op": "commit"}}})
-	mustExit(t, "nr run (worker emits partial/junk lines)", f.runNR(), 0)
+	mustExit(t, "gosplan run (worker emits partial/junk lines)", f.runNR(), 0)
 	r, _ := f.status()
 	if s := r.task(t, "1.a").Status; s != "passed" {
 		t.Fatalf("1.a: junk stream lines must not fail the task, got %s", s)
@@ -86,7 +86,7 @@ func TestWindowsFallbackFields(t *testing.T) {
 func TestWindowsUsageProbe(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.sample("usage.json", "usage.json")
-	mustExit(t, "nr run --usage-probe=true", f.runNR("--usage-probe=true"), 0)
+	mustExit(t, "gosplan run --usage-probe=true", f.runNR("--usage-probe=true"), 0)
 	probed := false
 	for _, r := range f.ledger() {
 		probed = probed || r.Event == "usage"
@@ -112,7 +112,7 @@ func TestWindowsUsageProbe(t *testing.T) {
 func TestWindowsUsageParseFailed(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	writeFile(t, f.fake, "usage.json", `{"type":"result","subtype":"success","is_error":false,"result":"Usage is shown on the web now."}`)
-	mustExit(t, "nr run --usage-probe=true", f.runNR("--usage-probe=true"), 0)
+	mustExit(t, "gosplan run --usage-probe=true", f.runNR("--usage-probe=true"), 0)
 	rows := winRows(t, f)
 	if !hasRow(rows, "_probe|") || !strings.Contains(rows, "|parse_failed") {
 		t.Fatalf("want a _probe row with status parse_failed; rows:\n%s", rows)
@@ -124,7 +124,7 @@ func TestWindowsUsageParseFailed(t *testing.T) {
 func TestWindowsProbeOff(t *testing.T) {
 	f := newRunFix(t, "1.a", nil)
 	f.sample("usage.json", "usage.json")
-	mustExit(t, "nr run --usage-probe=false", f.runNR("--usage-probe=false"), 0)
+	mustExit(t, "gosplan run --usage-probe=false", f.runNR("--usage-probe=false"), 0)
 	for _, r := range f.ledger() {
 		if r.Event == "usage" {
 			t.Fatalf("--usage-probe=false still called claude -p /usage")

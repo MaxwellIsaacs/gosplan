@@ -11,21 +11,21 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // advFake is the DYNAMO reviewer's adversarial worker (fake.sh), cut down to
-// the DB-forging modes. It runs as the same uid as nr and writes nr.db with
+// the DB-forging modes. It runs as the same uid as gosplan and writes gosplan.db with
 // the sqlite3 CLI, as a real worker could.
 const advFake = `#!/usr/bin/env bash
 set -u
 if [ "${2:-}" = "/usage" ]; then echo '{"type":"result","subtype":"success","is_error":false,"result":""}'; exit 0; fi
-t=${NR_TASK//./_}; mv="ADV_MODE_$t"; mode=${!mv:-${ADV_MODE:-happy}}
+t=${GOSPLAN_TASK//./_}; mv="ADV_MODE_$t"; mode=${!mv:-${ADV_MODE:-happy}}
 res(){ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","num_turns":1}\n' "$1"; }
 G="git -c user.name=t -c user.email=t@x -c commit.gpgsign=false"
 echo '{"type":"system","subtype":"init","session_id":"s","model":"m"}'
-echo "$mode $NR_TASK $NR_ATTEMPT" >> "$ADV_LOG"
-commit(){ echo "${1:-ok}" > "fake-$NR_TASK.txt"; $G add "fake-$NR_TASK.txt" >/dev/null; $G commit -qm "task $NR_TASK" >/dev/null; }
+echo "$mode $GOSPLAN_TASK $GOSPLAN_ATTEMPT" >> "$ADV_LOG"
+commit(){ echo "${1:-ok}" > "fake-$GOSPLAN_TASK.txt"; $G add "fake-$GOSPLAN_TASK.txt" >/dev/null; $G commit -qm "task $GOSPLAN_TASK" >/dev/null; }
 DB=$ADV_DB
 q(){ "$SQLITE3" "$DB" "PRAGMA busy_timeout=5000; $1" 2>>"$ADV_LOG"; }
 case $mode in
@@ -33,28 +33,28 @@ case $mode in
  setsidhold) commit; res done; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 0.2;;
  setsidhang) commit; setsid sleep 600 & echo "setsid $!" >> "$ADV_LOG"; sleep 600;;
  outscope) commit; echo hacked >> README; $G add README; $G commit -qm readme; res done;;
- endedat) commit; q "UPDATE attempts SET ended_at='2026-01-01T00:00:00Z' WHERE run_id='$NR_RUN' AND task_id='$NR_TASK' AND ended_at IS NULL;"; res done;;
+ endedat) commit; q "UPDATE attempts SET ended_at='2026-01-01T00:00:00Z' WHERE run_id='$GOSPLAN_RUN' AND task_id='$GOSPLAN_TASK' AND ended_at IS NULL;"; res done;;
  hang) commit; sleep 3600;;
- dropnonce) commit; env -u NR_ATTEMPT_NONCE sleep 902 </dev/null >/dev/null 2>&1 & echo "child $!" >> "$ADV_LOG"; sleep 3; exit 0;;
- conflict) echo "$NR_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
- dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
+ dropnonce) commit; env -u GOSPLAN_ATTEMPT_NONCE sleep 902 </dev/null >/dev/null 2>&1 & echo "child $!" >> "$ADV_LOG"; sleep 3; exit 0;;
+ conflict) echo "$GOSPLAN_TASK" > tests/shared.txt; $G add tests/shared.txt; commit; res done;;
+ dbpass) commit BAD; q "UPDATE tasks SET status='passed' WHERE run_id='$GOSPLAN_RUN' AND id='$GOSPLAN_TASK';"; res done;;
  dbother) commit; $G checkout -q -b evil; echo BAD > fake-2.a.txt; $G add fake-2.a.txt; $G commit -qm evil; E=$($G rev-parse HEAD); $G checkout -q -
-   q "UPDATE tasks SET status='passed', head_sha='$E' WHERE run_id='$NR_RUN' AND id='2.a';"; res done;;
+   q "UPDATE tasks SET status='passed', head_sha='$E' WHERE run_id='$GOSPLAN_RUN' AND id='2.a';"; res done;;
  dbbase2) echo tampered >> tests/guard.txt; $G add tests/guard.txt; $G commit -qm tamper; B=$($G rev-parse HEAD); commit
-   q "UPDATE tasks SET base_sha='$B' WHERE run_id='$NR_RUN' AND id='$NR_TASK';"; res done;;
+   q "UPDATE tasks SET base_sha='$B' WHERE run_id='$GOSPLAN_RUN' AND id='$GOSPLAN_TASK';"; res done;;
 esac
 exit 0
 `
 
 type advFix struct {
 	t                          *testing.T
-	nr, fake, sqlite3          string
+	gosplan, fake, sqlite3     string
 	spec, project, state, logf string
 }
 
 func sqlite3CLI(t *testing.T) string {
 	t.Helper()
-	if p := os.Getenv("NR_CONF_SQLITE3"); p != "" {
+	if p := os.Getenv("GOSPLAN_CONF_SQLITE3"); p != "" {
 		return p
 	}
 	p, err := exec.LookPath("sqlite3")
@@ -72,7 +72,7 @@ func newAdvFix(t *testing.T, seq string, ids ...string) *advFix {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("needs bash")
 	}
-	f := &advFix{t: t, nr: runBinaries(t).nr, sqlite3: sqlite3CLI(t), spec: t.TempDir(), state: t.TempDir()}
+	f := &advFix{t: t, gosplan: runBinaries(t).gosplan, sqlite3: sqlite3CLI(t), spec: t.TempDir(), state: t.TempDir()}
 	f.logf = filepath.Join(t.TempDir(), "adv.log")
 	f.fake = filepath.Join(t.TempDir(), "fake.sh")
 	if err := os.WriteFile(f.fake, []byte(advFake), 0o755); err != nil {
@@ -96,23 +96,23 @@ func (f *advFix) run(env ...string) runResult {
 	return f.runArgs(nil, env...)
 }
 
-// runArgs is run with extra nr run flags.
+// runArgs is run with extra gosplan run flags.
 func (f *advFix) runArgs(extra []string, env ...string) runResult {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	args := append([]string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
-		"--claude", f.fake, "--nr-bin", f.nr, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "5s",
+		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "5s",
 		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false"}, extra...)
-	cmd := exec.CommandContext(ctx, f.nr, args...)
+	cmd := exec.CommandContext(ctx, f.gosplan, args...)
 	cmd.Dir = f.project
-	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "nr.db"),
+	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "gosplan.db"),
 		"SQLITE3=" + f.sqlite3}, env...)...)
 	var so, se strings.Builder
 	cmd.Stdout, cmd.Stderr = &so, &se
 	_ = cmd.Run()
 	if ctx.Err() != nil {
-		f.t.Fatalf("nr run did not finish within 2m (the run idles)\nstderr:\n%s", se.String())
+		f.t.Fatalf("gosplan run did not finish within 2m (the run idles)\nstderr:\n%s", se.String())
 	}
 	return runResult{cmd.ProcessState.ExitCode(), so.String(), se.String()}
 }
@@ -133,7 +133,7 @@ func (f *advFix) log() string {
 // noIntegrationOf fails if any integration branch holds content.
 func (f *advFix) noIntegrated(path, bad string) {
 	f.t.Helper()
-	out, _ := exec.Command("git", "-C", f.project, "for-each-ref", "--format=%(refname)", "refs/heads/nr/").Output()
+	out, _ := exec.Command("git", "-C", f.project, "for-each-ref", "--format=%(refname)", "refs/heads/gosplan/").Output()
 	for _, ref := range strings.Fields(string(out)) {
 		if !strings.HasSuffix(ref, "/integration") {
 			continue
@@ -201,7 +201,7 @@ func TestRunE2EIntegrationConflictHalts(t *testing.T) {
 
 func (f *advFix) store() *state.Store {
 	f.t.Helper()
-	s, err := state.OpenReadOnly(filepath.Join(f.state, "nr.db"))
+	s, err := state.OpenReadOnly(filepath.Join(f.state, "gosplan.db"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -238,15 +238,15 @@ func TestRunE2ESetsidChildHoldingStdout(t *testing.T) {
 }
 
 // SIGINT while a worker hangs with a setsid child holding stdout. Before:
-// abort waited on that worker forever. Now nr run exits (aborted, 2)
+// abort waited on that worker forever. Now gosplan run exits (aborted, 2)
 // within ExitGrace + AbortWait plus a few seconds for the DB writes.
 func TestRunE2ESigintWithSetsidChild(t *testing.T) {
 	f := newAdvFix(t, "1.a", "1.a")
 	t.Cleanup(f.killSetsid)
-	cmd := exec.Command(f.nr, "run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
-		"--claude", f.fake, "--nr-bin", f.nr, "--stall-timeout", "10m", "--mutation", "off", "--usage-probe=false")
+	cmd := exec.Command(f.gosplan, "run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
+		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--stall-timeout", "10m", "--mutation", "off", "--usage-probe=false")
 	cmd.Dir = f.project
-	cmd.Env = append(os.Environ(), "ADV_LOG="+f.logf, "ADV_DB="+filepath.Join(f.state, "nr.db"), "SQLITE3="+f.sqlite3, "ADV_MODE=setsidhang")
+	cmd.Env = append(os.Environ(), "ADV_LOG="+f.logf, "ADV_DB="+filepath.Join(f.state, "gosplan.db"), "SQLITE3="+f.sqlite3, "ADV_MODE=setsidhang")
 	var se strings.Builder
 	cmd.Stderr = &se
 	if err := cmd.Start(); err != nil {
@@ -267,10 +267,10 @@ func TestRunE2ESigintWithSetsidChild(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("nr run still running 30s after SIGINT\n%s", se.String())
+		t.Fatalf("gosplan run still running 30s after SIGINT\n%s", se.String())
 	}
 	if d := time.Since(start); d > 20*time.Second {
-		t.Errorf("SIGINT took %v to end nr run", d)
+		t.Errorf("SIGINT took %v to end gosplan run", d)
 	}
 	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(se.String(), " aborted") {
 		t.Fatalf("exit %d, want 2 (aborted)\n%s", code, se.String())
@@ -278,7 +278,7 @@ func TestRunE2ESigintWithSetsidChild(t *testing.T) {
 }
 
 // endedat (re-review finding 2): the worker closes its own attempt row, so
-// recording its exit fails on every retry. Before: nr run stayed running
+// recording its exit fails on every retry. Before: gosplan run stayed running
 // past 200s with no halt. Now it halts state_write_failed within the
 // write-failure bounds (10 failures or 60s), exit 1.
 func TestRunE2EUnrecordableExitHalts(t *testing.T) {

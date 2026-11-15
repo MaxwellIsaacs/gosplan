@@ -14,10 +14,9 @@ plan's usage window.
 The original Gosplan failed because the factories padded their figures and
 nobody could check. This one checks.
 
-> **Renaming in progress.** The project was called nightrunner. The binary
-> is still `nr` and the Go module path is still
-> `forgejo.local/max/nightrunner`. Both change in one commit after the
-> budget work merges.
+> Formerly nightrunner (`nr`). State directories and attestations written
+> by `nr` are not read by `gosplan`. The project config file is still
+> `nightrunner.toml`, shared with the bash harness until that retires.
 
 ## What it does
 
@@ -40,9 +39,9 @@ nobody could check. This one checks.
 
 | Part | State |
 |---|---|
-| Verifier (`nr verify`, `nr replay`, attestations) | On `master` |
-| Orchestrator (`nr run`, `nr status`) | On `master` |
-| Budget governor (`nr budget`, `--budget`) | Built on `vittles/final`, not merged; 5 conformance rows open |
+| Verifier (`gosplan verify`, `gosplan replay`, attestations) | On `main` |
+| Orchestrator (`gosplan run`, `gosplan status`) | On `main` |
+| Budget governor (`gosplan budget`, `--budget`) | On `main`; observe-only by default |
 | Nix flake and module | Not started |
 | Worker sandbox | Not started; workers share the orchestrator's uid, see [docs/trust-until-d7.md](docs/trust-until-d7.md) |
 
@@ -55,22 +54,22 @@ like it for about a year.
 
 | command | what it does |
 |---|---|
-| `nr run` | schedule a spec's tasks by dependency, supervise the workers, verify each task |
-| `nr status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
-| `nr verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
-| `nr replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
-| `nr budget show`, `explain`, `calibrate` | inspect budget decisions and fit estimates from past runs |
-| `nr keygen`, `nr attest`, `nr verify-attestation` | ed25519 DSSE envelopes over verdicts and their offline check |
-| `nr version` | print the version |
+| `gosplan run` | schedule a spec's tasks by dependency, supervise the workers, verify each task |
+| `gosplan status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
+| `gosplan verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
+| `gosplan replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
+| `gosplan budget show`, `explain`, `calibrate` | inspect budget decisions and fit estimates from past runs |
+| `gosplan keygen`, `gosplan attest`, `gosplan verify-attestation` | ed25519 DSSE envelopes over verdicts and their offline check |
+| `gosplan version` | print the version |
 
-Operator guides: [docs/nr-run.md](docs/nr-run.md),
-[docs/nr-budget.md](docs/nr-budget.md).
+Operator guides: [docs/gosplan-run.md](docs/gosplan-run.md),
+[docs/gosplan-budget.md](docs/gosplan-budget.md).
 
 ## Build and test
 
 ```
 nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'
-CGO_ENABLED=0 go build -o nr ./cmd/nr
+CGO_ENABLED=0 go build -o gosplan ./cmd/gosplan
 ```
 
 The SQLite store uses `modernc.org/sqlite`, so the binary builds with
@@ -78,7 +77,7 @@ The SQLite store uses `modernc.org/sqlite`, so the binary builds with
 
 ## Trust boundary
 
-Workers run as the same uid as `nr run` until the sandbox is built.
+Workers run as the same uid as `gosplan run` until the sandbox is built.
 [docs/trust-until-d7.md](docs/trust-until-d7.md) lists what is defended,
 what is detected and what is still open.
 
@@ -87,7 +86,7 @@ human-reviewed commits.
 
 ## Roadmap
 
-1. Merge the budget governor.
+1. ~~Merge the budget governor.~~ Done.
 2. Nix: one flake, one pinned `claude`, the project's dev shell as the
    worker and verifier environment.
 3. Sandbox: systemd scope, bwrap, credentials and keys out of the worker's

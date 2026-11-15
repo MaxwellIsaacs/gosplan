@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
 )
 
 // Event payloads the gate writes to budget.jsonl (spec §16). FlushBudgetEvents

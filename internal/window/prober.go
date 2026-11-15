@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // Prober runs the $0 `/usage` fallback (no model call). The text layout it

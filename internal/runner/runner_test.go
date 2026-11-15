@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/attest"
-	"forgejo.local/max/nightrunner/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/attest"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 )
 
 func TestWorkerArgv(t *testing.T) {
-	key := "/home/u/.config/nightrunner/attest/ed25519.key"
+	key := "/home/u/.config/gosplan/attest/ed25519.key"
 	argv := workerArgv("claude", "do the task", "11111111-2222-4333-8444-555555555555", "opus", 7)
 	want := []string{"claude", "-p", "do the task",
 		"--output-format", "stream-json", "--verbose",
@@ -31,19 +31,19 @@ func TestWorkerArgv(t *testing.T) {
 func TestWorkerEnvFilter(t *testing.T) {
 	base := []string{
 		"HOME=/home/u", "PATH=/bin",
-		"NR_ATTEST_KEY=/k", "NR_ATTEST=x", "NR_ATTESTATION_DIR=/d",
+		"GOSPLAN_ATTEST_KEY=/k", "GOSPLAN_ATTEST=x", "GOSPLAN_ATTESTATION_DIR=/d",
 		"NIGHTRUNNER_X=1", "NIGHTRUNNER_STATE=/s",
-		"NR_TASK=stale", "NR_RUN=stale", "NR_ATTEMPT=9",
-		"NR_OTHER=keep", "MY_NIGHTRUNNER_X=keep",
+		"GOSPLAN_TASK=stale", "GOSPLAN_RUN=stale", "GOSPLAN_ATTEMPT=9",
+		"GOSPLAN_OTHER=keep", "MY_NIGHTRUNNER_X=keep",
 	}
 	got := workerEnv(base, "r1", "2.b", 3)
-	want := []string{"HOME=/home/u", "PATH=/bin", "NR_OTHER=keep", "MY_NIGHTRUNNER_X=keep",
-		"NR_RUN=r1", "NR_TASK=2.b", "NR_ATTEMPT=3"}
+	want := []string{"HOME=/home/u", "PATH=/bin", "GOSPLAN_OTHER=keep", "MY_NIGHTRUNNER_X=keep",
+		"GOSPLAN_RUN=r1", "GOSPLAN_TASK=2.b", "GOSPLAN_ATTEMPT=3"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("worker env:\n got %q\nwant %q", got, want)
 	}
 	if f := filterEnv(base); slices.ContainsFunc(f, func(kv string) bool {
-		return strings.HasPrefix(kv, "NR_ATTEST") || strings.HasPrefix(kv, "NIGHTRUNNER_")
+		return strings.HasPrefix(kv, "GOSPLAN_ATTEST") || strings.HasPrefix(kv, "NIGHTRUNNER_")
 	}) {
 		t.Fatalf("filterEnv kept a secret: %q", f)
 	}

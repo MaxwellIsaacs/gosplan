@@ -10,7 +10,7 @@ import (
 // newTestStore opens a fresh store in t.TempDir() and closes it at cleanup.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "nr.db"))
+	s, err := Open(filepath.Join(t.TempDir(), "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/core"
-	"forgejo.local/max/nightrunner/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
 )
 
 // AttemptStart is the input of StartAttempt. BaseSHA and Branch go into the
@@ -17,7 +17,7 @@ import (
 type AttemptStart struct {
 	Run, Task, SessionID, Model, Owner, StreamPath string
 	BaseSHA, Branch                                string
-	Nonce                                          string // NR_ATTEMPT_NONCE, recorded in the lease before launch
+	Nonce                                          string // GOSPLAN_ATTEMPT_NONCE, recorded in the lease before launch
 }
 
 // NextAttempt is the number the task's next attempt gets: one more than

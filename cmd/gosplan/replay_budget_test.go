@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"forgejo.local/max/nightrunner/internal/budget"
-	"forgejo.local/max/nightrunner/internal/budgetlog"
-	"forgejo.local/max/nightrunner/internal/events"
-	"forgejo.local/max/nightrunner/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/budget"
+	"github.com/MaxwellIsaacs/gosplan/internal/budgetlog"
+	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
 // replayFixture writes an M1 events.jsonl (one task_state), its state.json,
@@ -74,7 +74,7 @@ func replayCheck(t *testing.T, args ...string) (int, string, string) {
 	return budgetCLICapture(t, func() int { return cmdReplay(args) })
 }
 
-// TestBudgetReplayCLIM1Only: with no budget.jsonl, `nr replay --check`
+// TestBudgetReplayCLIM1Only: with no budget.jsonl, `gosplan replay --check`
 // prints exactly the M1 line and nothing about budgets.
 func TestBudgetReplayCLIM1Only(t *testing.T) {
 	_, logPath, statePath := replayFixture(t)
@@ -185,7 +185,7 @@ func TestBudgetCalibrateTextFixture(t *testing.T) {
 // exits 0, and --json carries the schema name and the §15.3 keys.
 func TestBudgetCalibrateCLIEmptyState(t *testing.T) {
 	dir := t.TempDir()
-	s, err := state.Open(filepath.Join(dir, "nr.db"))
+	s, err := state.Open(filepath.Join(dir, "gosplan.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestBudgetCalibrateCLIEmptyState(t *testing.T) {
 	if code != exitPass {
 		t.Fatalf("code %d stderr %q", code, errOut)
 	}
-	for _, k := range []string{`"schema": "nightrunner.budget-calibrate/v1"`, `"fits"`, `"estimates"`, `"refusals"`, `"projection_error"`, `"alias_evidence"`, `"segments"`, `"notes"`} {
+	for _, k := range []string{`"schema": "gosplan.budget-calibrate/v1"`, `"fits"`, `"estimates"`, `"refusals"`, `"projection_error"`, `"alias_evidence"`, `"segments"`, `"notes"`} {
 		if !strings.Contains(out, k) {
 			t.Errorf("json lacks %s:\n%s", k, out)
 		}

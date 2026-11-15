@@ -24,7 +24,7 @@ var schemaSQL string
 //go:embed schema_v2.sql
 var schemaV2SQL string
 
-// schemaVersion is the user_version schema_v2.sql sets: the newest this nr
+// schemaVersion is the user_version schema_v2.sql sets: the newest this gosplan
 // writes and reads. schema.sql alone is version 1.
 const schemaVersion = 2
 
@@ -140,7 +140,7 @@ func (s *Store) init(ctx context.Context) error {
 			}
 			return nil
 		case v > schemaVersion:
-			return fmt.Errorf("state: %s has schema version %d, this nr supports up to %d", s.path, v, schemaVersion)
+			return fmt.Errorf("state: %s has schema version %d, this gosplan supports up to %d", s.path, v, schemaVersion)
 		case v != 0:
 			return fmt.Errorf("state: %s has unknown schema version %d", s.path, v)
 		}
@@ -182,7 +182,7 @@ func migrateLeases(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// OpenReadOnly opens path with mode=ro for readers such as `nr status`.
+// OpenReadOnly opens path with mode=ro for readers such as `gosplan status`.
 // Write calls on it return an error. It accepts user_version 1 (a DYNAMO
 // file not yet migrated: no budget tables) and 2; SchemaVersion says which.
 func OpenReadOnly(path string) (*Store, error) {

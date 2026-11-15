@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"forgejo.local/max/nightrunner/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/core"
 )
 
 // budgetDynamoColumns are master's (ef27864) columns of the 8 DYNAMO tables,
@@ -72,7 +72,7 @@ INSERT INTO window_observations (window, utilization, status, source, documented
 // connection (no Open), and returns the path.
 func budgetRawDB(t *testing.T, ddl string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "nr.db")
+	path := filepath.Join(t.TempDir(), "gosplan.db")
 	raw, err := sql.Open("sqlite", writerDSN(path))
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestBudgetMigrateRefusesNewer(t *testing.T) {
 	if s, err := Open(path); err == nil {
 		s.Close()
 		t.Fatal("Open accepted user_version 3")
-	} else if !strings.Contains(err.Error(), "schema version 3, this nr supports up to 2") {
+	} else if !strings.Contains(err.Error(), "schema version 3, this gosplan supports up to 2") {
 		t.Fatalf("Open error: %v", err)
 	}
 	if s, err := OpenReadOnly(path); err == nil {

@@ -9,7 +9,7 @@
 // Environment:
 //
 //	CONF_FAKE_DIR  directory for scenario.json, usage.json and the ledger
-//	NR_TASK, NR_ATTEMPT  set by the orchestrator (spec.md §8)
+//	GOSPLAN_TASK, GOSPLAN_ATTEMPT  set by the orchestrator (spec.md §8)
 //
 // `claude -p /usage ...` prints $CONF_FAKE_DIR/usage.json (the recorded
 // /usage result) and exits 0.
@@ -100,8 +100,8 @@ var final = struct {
 
 var (
 	dir     = os.Getenv("CONF_FAKE_DIR")
-	task    = os.Getenv("NR_TASK")
-	attempt = os.Getenv("NR_ATTEMPT")
+	task    = os.Getenv("GOSPLAN_TASK")
+	attempt = os.Getenv("GOSPLAN_ATTEMPT")
 	out     = bufio.NewWriter(os.Stdout)
 	argv    = os.Args[1:]
 	prompt  string

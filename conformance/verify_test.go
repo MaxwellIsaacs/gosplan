@@ -2,9 +2,9 @@
 // by hand. Later operations must not edit, weaken, skip or delete any test
 // in conformance/ to make it pass: the red tests are the target.
 //
-// verify_test.go: GREEN NOW. One test per `nr verify` gate (the golden
+// verify_test.go: GREEN NOW. One test per `gosplan verify` gate (the golden
 // fixtures in testdata/golden where one exists), plus gate order, refs and
-// the config-from-base rule. Black box: the `nr verify --json` CLI only.
+// the config-from-base rule. Black box: the `gosplan verify --json` CLI only.
 package conformance
 
 import (

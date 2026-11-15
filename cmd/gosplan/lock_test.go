@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// While one nr run holds a run, a second `nr run --run ID` exits 2 at once
+// While one gosplan run holds a run, a second `gosplan run --run ID` exits 2 at once
 // with a clear message and changes nothing.
 func TestRunSecondOrchestratorRefused(t *testing.T) {
 	f := newAdvFix(t, "1.a", "1.a")
@@ -29,7 +29,7 @@ func TestRunSecondOrchestratorRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := f.runArgs([]string{"--run", run}, "ADV_MODE=happy")
-	if res.code != 2 || !strings.Contains(res.stderr, "run "+run+" is in use by another nr run") {
+	if res.code != 2 || !strings.Contains(res.stderr, "run "+run+" is in use by another gosplan run") {
 		t.Fatalf("second orchestrator: want exit 2 'in use', got %d\n%s", res.code, res.stderr)
 	}
 }

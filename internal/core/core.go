@@ -105,7 +105,7 @@ type Launcher interface {
 	Launch(ctx context.Context, req LaunchRequest) (Handle, error)
 }
 
-// VerifyRequest is one `nr verify` invocation.
+// VerifyRequest is one `gosplan verify` invocation.
 type VerifyRequest struct {
 	Project           string
 	Run               string
@@ -119,13 +119,13 @@ type VerifyRequest struct {
 	LogsDir           string // passed as --logs
 }
 
-// VerifyOutcome is what the orchestrator learns from `nr verify`.
+// VerifyOutcome is what the orchestrator learns from `gosplan verify`.
 type VerifyOutcome struct {
 	Exit        int      // 0 pass, 1 fail, 2 could not verify (any other failure maps to 2)
 	Result      string   // "pass" | "fail" | "" when Exit == 2
 	FailedGates []string // from the verdict JSON
 	TreeSHA     string
-	VerdictJSON []byte // raw stdout of `nr verify --json`; nil when Exit == 2
+	VerdictJSON []byte // raw stdout of `gosplan verify --json`; nil when Exit == 2
 	Detail      string // short human reason (failed gate details or the exit-2 cause)
 }
 
@@ -148,8 +148,8 @@ type PrepareRequest struct {
 // Prepared is a ready worktree.
 type Prepared struct {
 	Dir     string
-	Branch  string // nr/<run>/<task>
-	BaseSHA string // HEAD after merging DepHeads: the --base for nr verify
+	Branch  string // gosplan/<run>/<task>
+	BaseSHA string // HEAD after merging DepHeads: the --base for gosplan verify
 }
 
 // Workspace owns git worktrees and branches. It never touches the project's
