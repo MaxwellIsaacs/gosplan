@@ -134,6 +134,12 @@
           installPhase = "touch $out";
         });
 
+        # The Go tests run inside bubblewrap: cmd/gosplan's fake worker
+        # scripts start with `#!/usr/bin/env bash`, and the Nix build
+        # sandbox has no /usr/bin/env. bwrap gives the tests a view with
+        # coreutils' env bound read-only at /usr/bin/env. That needs
+        # unprivileged user namespaces in the builder; the probe below
+        # fails the check with one clear line when they are missing.
         test = gosplan-unwrapped.overrideAttrs (old: {
           pname = "gosplan-test";
           doCheck = true;
@@ -142,11 +148,28 @@
             sqlite
             bash
             coreutils
+            bubblewrap
           ];
           checkPhase = ''
             runHook preCheck
             export HOME=$TMPDIR
-            go test -count=1 ./...
+            sandbox=(
+              bwrap
+              --ro-bind /nix /nix
+              --bind "$NIX_BUILD_TOP" "$NIX_BUILD_TOP"
+              --bind /tmp /tmp
+              --ro-bind /bin /bin
+              --ro-bind /etc /etc
+              --dev /dev
+              --proc /proc
+              --ro-bind ${pkgs.coreutils}/bin/env /usr/bin/env
+              --chdir "$PWD"
+            )
+            if ! "''${sandbox[@]}" true; then
+              echo "checks.test needs unprivileged user namespaces in the Nix build sandbox" >&2
+              exit 1
+            fi
+            "''${sandbox[@]}" go test -count=1 -timeout 30m ./...
             runHook postCheck
           '';
         });
