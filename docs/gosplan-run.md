@@ -84,7 +84,7 @@ gosplan run --spec DIR --project DIR [flags]
   --max-attempts N       attempts per task (3)
   --stall-timeout D      kill a worker silent on stdout this long (5m)
   --retry-base D         backoff base: delay = min(base*2^(n-1), 5m) (10s)
-  --claude BIN           worker binary (claude)
+  --claude BIN           worker binary (default $GOSPLAN_CLAUDE, else claude on PATH)
   --model M              model for attempt 1 (sonnet)
   --retry-model M        model for later attempts (opus)
   --max-turns N          claude --max-turns (200)
@@ -96,7 +96,7 @@ gosplan run --spec DIR --project DIR [flags]
   --gremlins BIN         gremlins binary (gremlins)
   --usage-probe=true|false  allow the /usage probe (true; on/off accepted)
   --budget off|observe|enforce  budget gate mode (default: budget.mode of the config; observe without one)
-  --budget-config FILE   budget config TOML (default <state>/budget.toml)
+  --budget-config FILE   budget config TOML (default $GOSPLAN_BUDGET_CONFIG, else <state>/budget.toml)
   --deadline TIME        no attempt starts after TIME; live workers stop at it (RFC 3339 or HH:MM)
   --cap-window POOL=F    this run may use at most fraction F of POOL's window (repeatable)
   --cap-usd-estimate X   drain once the run's client-side USD estimate reaches X
@@ -161,8 +161,10 @@ Argv: `<claude> -p <prompt> --output-format stream-json --verbose
 attempt gets a fresh session id. Attempt 1 runs on `--model`, later attempts on
 `--retry-model`.
 
-Environment: the orchestrator's environment minus every variable whose name
-starts with `GOSPLAN_ATTEST` or `NIGHTRUNNER_`, plus `GOSPLAN_RUN`, `GOSPLAN_TASK`,
+Environment: the orchestrator's environment minus `GOSPLAN_CLAUDE`,
+`GOSPLAN_BUDGET_CONFIG` (operator settings for gosplan itself) and every variable whose name
+starts with `GOSPLAN_ATTEST` or `NIGHTRUNNER_` (`GOSPLAN_RUN`, `GOSPLAN_TASK`, `GOSPLAN_ATTEMPT` and
+`GOSPLAN_ATTEMPT_NONCE` are dropped from the inherited environment too, so only the values below reach the worker), plus `GOSPLAN_RUN`, `GOSPLAN_TASK`,
 `GOSPLAN_ATTEMPT`, plus `GOSPLAN_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
 uses to recognise its own orphaned workers after a restart). The attest key path is never in the argv, prompt or environment.
 
