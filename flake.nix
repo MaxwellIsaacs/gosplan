@@ -44,12 +44,12 @@
       gosplan = mkWrapper claude "gosplan";
       gosplan-canary = mkWrapper claude-canary "gosplan-canary";
 
-      # Expects a JSON object on stdin from `version --json`; asserts the pin.
+      # Runs the wrapped `version --json` and asserts the claude pin.
       assertPin = wrapped: claudePackage: ''
-        out=$(${lib.getExe wrapped} version --json)
-        echo "$out"
-        got=$(echo "$out" | jq -r .claude)
-        src=$(echo "$out" | jq -r .claude_source)
+        json=$(${lib.getExe wrapped} version --json)
+        echo "$json"
+        got=$(echo "$json" | jq -r .claude)
+        src=$(echo "$json" | jq -r .claude_source)
         want=${lib.getExe claudePackage}
         if [ "$got" != "$want" ]; then
           echo "${wrapped.name}: claude is $got, want $want" >&2
@@ -119,7 +119,9 @@
           # instead of compiling.
           buildPhase = ''
             runHook preBuild
-            unformatted=$(gofmt -l .)
+            # gofmt -l . over the repo's own sources; vendor/ is the
+            # module cache buildGoModule put in place, not ours.
+            unformatted=$(find . -path ./vendor -prune -o -name '*.go' -print | xargs gofmt -l)
             if [ -n "$unformatted" ]; then
               echo "gofmt -l reports unformatted files:" >&2
               echo "$unformatted" >&2
