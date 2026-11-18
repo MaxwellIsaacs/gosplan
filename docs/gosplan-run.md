@@ -7,11 +7,11 @@ verifier), optionally signs each verdict, records an advisory mutation result
 and the rate-limit windows it observed, merges the passed work into an
 integration branch and writes a run report.
 
-**Status: tested only with the fake claude.** `gosplan run` has been exercised
-end to end only with fake `claude` workers: the conformance suite's
-`conformance/fakeclaude` (also used by `cmd/gosplan/run_test.go`) and the
-adversarial shell fakes in `cmd/gosplan/tamper_test.go`. It has never run real
-work. The **bash orchestrator remains the launcher** for real runs. Until
+**Status: the launcher for real runs.** `gosplan run` replaced the bash
+orchestrator. It is tested end to end with fake `claude` workers (the
+conformance suite's `conformance/fakeclaude`, also used by
+`cmd/gosplan/run_test.go`, and the adversarial shell fakes in
+`cmd/gosplan/tamper_test.go`) and has run real specs since 2026-11-10. Until
 D7, workers share this user's uid: read
 [trust-until-d7.md](trust-until-d7.md) for what that leaves open.
 

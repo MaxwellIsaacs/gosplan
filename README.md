@@ -65,6 +65,20 @@ like it for about a year.
 Operator guides: [docs/gosplan-run.md](docs/gosplan-run.md),
 [docs/gosplan-budget.md](docs/gosplan-budget.md).
 
+## Workflow
+
+Two Claude Code skills cover the parts the binary does not:
+
+- [skills/gosplan-spec](skills/gosplan-spec/SKILL.md) turns a spec document
+  into a spec directory: tasks, dependencies, scopes, and verify commands a
+  worker can pass honestly.
+- [skills/gosplan-drive](skills/gosplan-drive/SKILL.md) preflights,
+  launches, watches, debugs, re-runs and ships a run.
+
+Symlink them into `~/.claude/skills/`. Machine-specific notes (which host
+runs gosplan, resource policy) go in `~/.config/gosplan/operator.md`, which
+gosplan-drive reads first.
+
 ## Build and test
 
 ```
