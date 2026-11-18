@@ -39,11 +39,24 @@ All of these, every time:
 4. **The verify commands pass at the base**, run by hand the way the
    verifier will (clean checkout, no `.git`, fresh `HOME`). A gate that
    fails at the base fails every task.
-5. **Headroom.** Each task gets a full worktree plus cold build caches, and
+5. **The launch environment is the one the run will see.** Check from the
+   same shell (or tmux session) you launch from, because a tmux or cron PATH
+   differs from your login shell's:
+   - `command -v claude && claude --version`: the `claude` gosplan will
+     exec must accept `--permission-mode bypassPermissions` and
+     `--output-format stream-json`. An old one (a PLUNDER run found 0.2.109
+     on PATH) dies on the flags in every attempt.
+   - The first word of every `[verify]` command resolves: `command -v nix`,
+     `command -v go`, and so on. Gosplan does not tell exit 127 apart from a
+     real failure: a missing `nix` fails every gate, spends every attempt,
+     and trips the same-failure breaker. A PLUNDER run lost about 3 hours
+     this way.
+6. **Headroom.** Each task gets a full worktree plus cold build caches, and
    `budget.jsonl`/`events.jsonl` keep growing. Check free disk and RAM for
-   `--max-parallel` workers plus their verifies. Running out of disk mid-run
-   produces torn logs and a halt.
-6. **Usage window.** `gosplan budget --project <proj>` (or `gosplan status`)
+   `--max-parallel` workers plus their verifies. Gosplan has no disk floor:
+   it notices a full disk only when state writes fail, after the log tails
+   are already torn (`*.torn-*` files), and then halts `state_write_failed`.
+7. **Usage window.** `gosplan budget --project <proj>` (or `gosplan status`)
    shows the observed five-hour and weekly windows. Launching into a nearly
    full window means workers stalling on rate limits.
 
