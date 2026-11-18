@@ -191,6 +191,20 @@ is verified as usual.
 - A non-zero exit, a stall or a `fail` verdict takes the retry path: back to
   `pending` with `not_before = now + min(retry-base*2^(n-1), 5m)` while
   attempts remain, else `failed`.
+- **A usage limit does not use up an attempt.** When the worker's final
+  `result` line is an error with `api_error` `usage_limit_reached` (or
+  status 429 with type `rate_limit_error`) and the exit is non-zero, the
+  plan's window refused the session; the task did not fail. The attempt is
+  refunded (its row still ends `exited`), the task goes back to `pending`
+  with reason `usage limit: waiting for reset at <time>`, and `not_before`
+  is set to the latest `resetsAt` of a `rejected` `rate_limit_event` in the
+  stream plus 2 minutes (5 minutes from now if the stream names no future
+  reset). Every other pending task that would be ready sooner gets the same
+  `not_before`, so the run does not spend one refused launch per task. No
+  backoff growth, no same-failure breaker, `last_failure` unchanged. The run
+  waits for the reset however far away it is; `--deadline` bounds that. Both
+  waits are policy (`reconcile.Config.UsageResetSlack`, `UsageLimitBackoff`;
+  no flag). The fields are undocumented claude output.
 - **Infrastructure failures do not use up attempts.** An attempt whose
   worker never started (`start_failed`: worktree, prompt, launch, or
   `events.jsonl` not writable) or was lost with a crashed orchestrator
