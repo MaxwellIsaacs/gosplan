@@ -49,6 +49,11 @@ type Result struct {
 	CostUSDEstimate                                        float64
 	Usage                                                  events.Usage
 	PermissionDenials                                      int
+	// Undocumented: api_error_status, api_error_type and api_error are not in
+	// the claude docs. They are what a usage-limit refusal carries.
+	APIErrorStatus int
+	APIErrorType   string
+	APIError       string
 }
 
 // ParseResult parses a `result` line. It errors if l.Type != "result".
@@ -73,6 +78,9 @@ func ParseResult(l Line) (Result, error) {
 			CacheCreate int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 		PermissionDenials []json.RawMessage `json:"permission_denials"`
+		APIErrorStatus    int               `json:"api_error_status"`
+		APIErrorType      string            `json:"api_error_type"`
+		APIError          string            `json:"api_error"`
 	}
 	if err := json.Unmarshal(l.Raw, &w); err != nil {
 		return Result{}, fmt.Errorf("streamjson: parse result: %w", err)
@@ -94,7 +102,22 @@ func ParseResult(l Line) (Result, error) {
 			CacheCreate: w.Usage.CacheCreate,
 		},
 		PermissionDenials: len(w.PermissionDenials),
+		APIErrorStatus:    w.APIErrorStatus,
+		APIErrorType:      w.APIErrorType,
+		APIError:          w.APIError,
 	}, nil
+}
+
+// UsageLimited reports whether the session ended because the plan's usage
+// limit refused it (a five-hour or weekly window is full), not because of
+// anything the worker did. Claude reports that as an error result with
+// api_error "usage_limit_reached", or a 429 rate_limit_error.
+func (r Result) UsageLimited() bool {
+	if !r.IsError {
+		return false
+	}
+	return r.APIError == "usage_limit_reached" ||
+		(r.APIErrorStatus == 429 && r.APIErrorType == "rate_limit_error")
 }
 
 const blockedPrefix = "GOSPLAN_BLOCKED:"
@@ -240,6 +263,34 @@ func ParseAPIRetry(l Line) (APIRetry, bool, error) {
 		return APIRetry{}, false, fmt.Errorf("streamjson: parse api_retry: %w", err)
 	}
 	return APIRetry{w.Attempt, w.MaxRetries, w.RetryDelayMS, w.ErrorStatus, w.Error}, true, nil
+}
+
+// LastRejectedReset scans a captured stream file for rate_limit_event lines
+// with status "rejected" and returns the latest resetsAt among them (unix
+// seconds). ok is false if no rejected event carries a reset time.
+func LastRejectedReset(path string) (resetsAt int64, ok bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false, err
+	}
+	defer f.Close()
+	r := bufio.NewReader(f)
+	for {
+		b, rerr := r.ReadBytes('\n')
+		if len(strings.TrimSpace(string(b))) > 0 {
+			if l, derr := Decode(b); derr == nil && l.Type == "rate_limit_event" {
+				if rl, perr := ParseRateLimit(l); perr == nil && rl.Status == "rejected" && rl.ResetsAt != nil && *rl.ResetsAt > resetsAt {
+					resetsAt, ok = *rl.ResetsAt, true
+				}
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return 0, false, rerr
+			}
+			return resetsAt, ok, nil
+		}
+	}
 }
 
 // LastResult scans a captured stream file and returns the last result line.

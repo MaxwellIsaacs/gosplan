@@ -58,6 +58,8 @@ type Config struct {
 	MaxInfraFailures  int                       // default 10: this many in a row (no launch between) halt infrastructure
 	WriteFailTimeout  time.Duration             // default 1m: a step whose write keeps failing (not busy) this long halts state_write_failed
 	MaxWriteFailures  int                       // default 10: this many consecutive failed writes of one step halt state_write_failed
+	UsageResetSlack   time.Duration             // default 2m: added to a usage limit's reset before the run dispatches again
+	UsageLimitBackoff time.Duration             // default 5m: the wait after a usage limit whose stream names no future reset
 	RetryDelay        func(n int) time.Duration // required: runner.RetryDelay(base)
 	Workers           int                       // queue workers, default 2
 
@@ -259,6 +261,12 @@ func New(cfg Config) (*Reconciler, error) {
 	}
 	if cfg.MaxWriteFailures <= 0 {
 		cfg.MaxWriteFailures = 10
+	}
+	if cfg.UsageResetSlack <= 0 {
+		cfg.UsageResetSlack = 2 * time.Minute
+	}
+	if cfg.UsageLimitBackoff <= 0 {
+		cfg.UsageLimitBackoff = 5 * time.Minute
 	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 2
@@ -988,6 +996,33 @@ func (r *Reconciler) noteInfra(ctx context.Context, task, what string) bool {
 	return true
 }
 
+// usageLimitPark (inside a tx): the worker was refused by the plan's usage
+// limit. The attempt is refunded (it says nothing about the task), the task
+// goes back to pending until the reset, and every other pending task that
+// would be ready sooner waits for the same reset, so the run does not spend
+// one refused launch per task. No retryPath: no backoff growth, no
+// same-failure breaker, last_failure unchanged. --deadline bounds the wait.
+func (r *Reconciler) usageLimitPark(x *txn, id string, until time.Time, why string) error {
+	if err := x.refund(id); err != nil {
+		return err
+	}
+	reason := truncate(fmt.Sprintf("usage limit: waiting for reset at %s (%s)", until.Format(time.RFC3339), why))
+	if err := x.transition(id, core.StatusRunning, core.StatusPending, reason); err != nil {
+		return err
+	}
+	for _, t := range x.m.rows() {
+		if t.ID != id && (t.Status != core.StatusPending || (t.NotBefore != nil && !t.NotBefore.Before(until))) {
+			continue
+		}
+		nb := until
+		p := &nb
+		if err := x.update(t.ID, state.TaskUpdate{NotBefore: &p}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // retryPath (inside a tx): back to pending with backoff while attempts
 // remain, else failed. Memory's attempts_used counts the attempt just ended.
 func (r *Reconciler) retryPath(x *txn, id, from, failure string) error {
@@ -1085,6 +1120,18 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		blockedReason, blocked = res.BlockedRequest()
 	}
 	code := exit.Code
+	// A usage-limit refusal is the plan's window, not the worker: the attempt
+	// is given back and the task waits for the reset (usageLimitPark).
+	usageLimited := found && res.UsageLimited() && code != 0
+	var usageUntil time.Time
+	if usageLimited {
+		usageUntil = r.cfg.Now().Add(r.cfg.UsageLimitBackoff)
+		if at, ok, _ := streamjson.LastRejectedReset(lt.streamPath); ok {
+			if t := time.Unix(at, 0).Add(r.cfg.UsageResetSlack); t.After(r.cfg.Now()) {
+				usageUntil = t
+			}
+		}
+	}
 	end := state.AttemptEnd{
 		Outcome: outcome, ExitCode: &code, BlockedRequest: blockedReason, HeadSHA: head,
 	}
@@ -1127,6 +1174,8 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 			}
 		}
 		switch {
+		case usageLimited:
+			return r.usageLimitPark(x, t.ID, usageUntil, firstLine(res.Result))
 		case blocked:
 			reason := truncate("GOSPLAN_BLOCKED: " + blockedReason)
 			if err := x.transition(t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {

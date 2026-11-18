@@ -175,14 +175,15 @@ audit; it is small next to the worktrees.
 
 ## Gotchas
 
-- **A usage limit burns attempts.** When the five-hour or weekly limit is
-  hit, `claude` exits 1 in under a second with `"api_error":
-  "usage_limit_reached"` in the final `result` line. Gosplan counts that as
-  an ordinary failed attempt, so a task can spend all its attempts in
-  seconds and end `failed`. In observe mode nothing parks it. Pattern: every
-  attempt `exit_code 1`, `num_turns 1`, ~1s. The fix is a re-run after the
-  reset. To avoid it: launch after a reset, set `--deadline` before the
-  window runs out, or `--cap-window five_hour=0.9`.
+- **A usage limit parks the run; it does not fail it.** When the five-hour
+  or weekly limit refuses a worker (`"api_error": "usage_limit_reached"` in
+  the final `result` line, exit 1 within a second), gosplan refunds the
+  attempt and holds every pending task until the reset plus 2 minutes. The
+  task's transition reason reads `usage limit: waiting for reset at <time>`.
+  The run waits however long that is: a weekly limit can park it for days,
+  so set `--deadline` on overnight runs. Builds before this fix spent all
+  attempts in seconds instead (every attempt `exit_code 1`, `num_turns 1`,
+  ~1s); re-run those tasks after the reset.
 - Workers run as your uid, unsandboxed. Do not run a spec you would not
   run `claude --permission-mode bypassPermissions` on.
 - One `gosplan run` per state dir. A second one fails "database is locked".
