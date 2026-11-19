@@ -1123,6 +1123,10 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 	// A usage-limit refusal is the plan's window, not the worker: the attempt
 	// is given back and the task waits for the reset (usageLimitPark).
 	usageLimited := found && res.UsageLimited() && code != 0
+	envWhy := ""
+	if !found && code != 0 && !exit.Stalled && !stallKill && !exit.Killed {
+		envWhy = envWorkerFailure(code, strings.TrimSuffix(lt.streamPath, ".stream.jsonl")+".stderr")
+	}
 	var usageUntil time.Time
 	if usageLimited {
 		usageUntil = r.cfg.Now().Add(r.cfg.UsageLimitBackoff)
@@ -1176,6 +1180,8 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		switch {
 		case usageLimited:
 			return r.usageLimitPark(x, t.ID, usageUntil, firstLine(res.Result))
+		case envWhy != "":
+			return r.envPark(x, t.ID, core.StatusRunning, envWhy)
 		case blocked:
 			reason := truncate("GOSPLAN_BLOCKED: " + blockedReason)
 			if err := x.transition(t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
@@ -1206,6 +1212,10 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 	r.mu.Lock()
 	delete(r.live, t.ID)
 	r.mu.Unlock()
+	if envWhy != "" {
+		r.halt(ctx, ReasonEnvironment+": task "+t.ID+": "+envWhy)
+		return Result{}, errHalted
+	}
 	if toVerify {
 		r.queue.Add(taskKey(t.ID)) // start the verify at once
 	} else {
@@ -1489,6 +1499,10 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 		detail = fmt.Sprintf("verifier exit %d, result %q", out.Exit, out.Result)
 	}
 	retryVerify := false
+	envWhy := ""
+	if kind == verdictFail {
+		envWhy = envGateFailure(out.VerdictJSON)
+	}
 	verrs, prevVerrs := 0, 0
 	err := r.apply(ctx, func(x *txn) error {
 		rec := state.VerdictRecord{VerdictJSON: out.VerdictJSON, FailedGates: out.FailedGates, HeadSHA: vt.req.Head}
@@ -1524,6 +1538,9 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			}
 			return x.update(t.ID, state.TaskUpdate{VerifyErrors: &zero})
 		case verdictFail:
+			if envWhy != "" {
+				return r.envPark(x, t.ID, core.StatusVerifying, envWhy)
+			}
 			failure := fmt.Sprintf("attempt %d failed verification.\nfailed gates: %s\n%s",
 				vt.ref.Attempt, strings.Join(out.FailedGates, ", "), detail)
 			return r.retryPath(x, t.ID, core.StatusVerifying, failure)
@@ -1572,6 +1589,10 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 	r.mu.Unlock()
 	if r.cfg.OnVerdict != nil {
 		r.cfg.OnVerdict(ctx, vt.ref, vt.req, out)
+	}
+	if envWhy != "" {
+		r.halt(ctx, ReasonEnvironment+": task "+t.ID+": "+envWhy)
+		return Result{}, errHalted
 	}
 	if verrs >= r.cfg.MaxVerifyErrors {
 		// Nothing is trustworthy when the verifier cannot run (spec §12.3).
