@@ -4,6 +4,8 @@
 
 <h1><img src="assets/logo.svg" alt="" width="40" align="top"> Gosplan</h1>
 
+[![CI](https://github.com/MaxwellIsaacs/gosplan/actions/workflows/ci.yml/badge.svg)](https://github.com/MaxwellIsaacs/gosplan/actions/workflows/ci.yml)
+
 Central planning for coding agents, written in Go.
 
 Gosplan takes a spec that has been broken into tasks, runs one `claude`
@@ -78,6 +80,16 @@ Two Claude Code skills cover the parts the binary does not:
 Symlink them into `~/.claude/skills/`. Machine-specific notes (which host
 runs gosplan, resource policy) go in `~/.config/gosplan/operator.md`, which
 gosplan-drive reads first.
+
+## Install
+
+```
+go install github.com/MaxwellIsaacs/gosplan/cmd/gosplan@latest
+gosplan version
+```
+
+Needs Go 1.26 or newer, `git`, and the `claude` CLI on PATH for real runs.
+No cgo: the SQLite store is pure Go.
 
 ## Build and test
 

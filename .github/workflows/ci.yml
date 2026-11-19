@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install the sqlite3 CLI (the conformance suite reads gosplan.db through it)
+        run: sudo apt-get update -q && sudo apt-get install -y -q sqlite3
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: vet
+        run: go vet ./...
+      - name: build (static)
+        run: CGO_ENABLED=0 go build -o /dev/null ./cmd/...
+      - name: test (race, conformance included)
+        run: go test -race -count=1 -timeout 35m ./...
