@@ -42,22 +42,27 @@ import (
 // documented on each field.
 type Config struct {
 	Run               string
-	Project           string                    // absolute
-	WorktreeRoot      string                    // <state>/worktrees
-	RunDir            string                    // <state>/runs/<run>
-	IntegrationBranch string                    // default gosplan/<run>/integration
-	Resume            bool                      // the run existed before this process: treat the DB as untrusted
-	Spec              *spec.Spec                // the loaded spec; required with Resume (the static task columns are checked against it)
-	MaxParallel       int                       // required (runner.Defaults has gosplan run's)
-	MaxAttempts       int                       // required
-	StallTimeout      time.Duration             // required
-	LeaseCheck        time.Duration             // default 15s
-	VerifyRetryDelay  time.Duration             // default 30s
-	LockTimeout       time.Duration             // default 1m: gosplan.db busy this long halts state_locked
-	ProgressTimeout   time.Duration             // default 2m: a task stuck this long halts no_progress
-	MaxInfraFailures  int                       // default 10: this many in a row (no launch between) halt infrastructure
-	WriteFailTimeout  time.Duration             // default 1m: a step whose write keeps failing (not busy) this long halts state_write_failed
-	MaxWriteFailures  int                       // default 10: this many consecutive failed writes of one step halt state_write_failed
+	Project           string        // absolute
+	WorktreeRoot      string        // <state>/worktrees
+	RunDir            string        // <state>/runs/<run>
+	IntegrationBranch string        // default gosplan/<run>/integration
+	Resume            bool          // the run existed before this process: treat the DB as untrusted
+	Spec              *spec.Spec    // the loaded spec; required with Resume (the static task columns are checked against it)
+	MaxParallel       int           // required (runner.Defaults has gosplan run's)
+	MaxAttempts       int           // required
+	StallTimeout      time.Duration // required
+	LeaseCheck        time.Duration // default 15s
+	VerifyRetryDelay  time.Duration // default 30s
+	LockTimeout       time.Duration // default 1m: gosplan.db busy this long halts state_locked
+	ProgressTimeout   time.Duration // default 2m: a task stuck this long halts no_progress
+	MaxInfraFailures  int           // default 10: this many in a row (no launch between) halt infrastructure
+	WriteFailTimeout  time.Duration // default 1m: a step whose write keeps failing (not busy) this long halts state_write_failed
+	MaxWriteFailures  int           // default 10: this many consecutive failed writes of one step halt state_write_failed
+	// DiskFree reports the free bytes (and where) on the filesystem holding
+	// the state dir and worktrees; nil turns the disk floor off. Below
+	// MinFreeDisk the run halts disk_low before state writes start failing.
+	DiskFree          func() (int64, string, error)
+	MinFreeDisk       int64
 	UsageResetSlack   time.Duration             // default 2m: added to a usage limit's reset before the run dispatches again
 	UsageLimitBackoff time.Duration             // default 5m: the wait after a usage limit whose stream names no future reset
 	RetryDelay        func(n int) time.Duration // required: runner.RetryDelay(base)
@@ -1694,6 +1699,10 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	r.cfg.bst.mu.Unlock()
 	snap := r.snapshot()
 	if reason := r.liveness(snap); reason != "" {
+		r.halt(ctx, reason)
+		return Result{}, nil
+	}
+	if reason := r.diskLow(); reason != "" {
 		r.halt(ctx, reason)
 		return Result{}, nil
 	}

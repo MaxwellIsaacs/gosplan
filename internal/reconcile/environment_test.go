@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
 	"github.com/MaxwellIsaacs/gosplan/internal/events"
@@ -91,5 +92,18 @@ func TestEnvWorkerFailureFlagError(t *testing.T) {
 	}
 	if got := envWorkerFailure(1, p+".missing"); got != "" {
 		t.Errorf("missing stderr: %q", got)
+	}
+}
+
+// TestReconcileDiskLowHalts: free space under the floor halts disk_low
+// before anything else goes wrong; nothing is spent.
+func TestReconcileDiskLowHalts(t *testing.T) {
+	h := newHarness(t, task("1.a", 1))
+	h.cfg.MinFreeDisk = 3 << 30
+	h.cfg.DiskFree = func() (int64, string, error) { return 1 << 30, "/state", nil }
+	h.l.script = func(string, int) step { return step{hang: true, heartbeat: 20 * time.Millisecond} }
+	o := h.runOutcome()
+	if o.Status != core.RunHalted || !strings.HasPrefix(o.Reason, ReasonDiskLow+": 1.0 GB free on /state") {
+		t.Fatalf("outcome = %s %q, want halted disk_low", o.Status, o.Reason)
 	}
 }

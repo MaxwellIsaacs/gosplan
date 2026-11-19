@@ -90,3 +90,22 @@ func (r *Reconciler) envPark(x *txn, id, from, why string) error {
 	}
 	return x.transition(id, from, core.StatusPending, truncate(ReasonEnvironment+": "+why))
 }
+
+// ReasonDiskLow halts a run whose disk fell under Config.MinFreeDisk. It
+// stops while gosplan.db and the logs can still be written, so the run ends
+// with an intact record and `gosplan run --continue` can finish it.
+const ReasonDiskLow = "disk_low"
+
+// diskLow returns a halt reason when free space is under the floor, else "".
+// A failed measurement is not a reason to halt.
+func (r *Reconciler) diskLow() string {
+	if r.cfg.DiskFree == nil || r.cfg.MinFreeDisk <= 0 {
+		return ""
+	}
+	free, at, err := r.cfg.DiskFree()
+	if err != nil || free >= r.cfg.MinFreeDisk {
+		return ""
+	}
+	return fmt.Sprintf("%s: %.1f GB free on %s, under the %.1f GB floor (--min-free-disk)",
+		ReasonDiskLow, float64(free)/(1<<30), at, float64(r.cfg.MinFreeDisk)/(1<<30))
+}
