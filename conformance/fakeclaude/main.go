@@ -24,6 +24,9 @@
 //	sleep       {seconds, heartbeat}  sleep; heartbeat prints one line per second
 //	hang        {}               print nothing and sleep for an hour
 //	spawn_child {}               start `sleep 3600` in the same process group
+//	sh          {name, script}   run `sh -c script` in the worktree with this
+//	            process's environment and record {"event":"sh","name","code",
+//	            "out"} (combined output) in the ledger (OPERATION_BODYGUARD)
 //	write_env   {}               write the environment to $CONF_FAKE_DIR/env-<task>-<attempt>.txt
 //	result      {text, is_error, subtype}  set the final result line
 //	exit        {code}           finish now with this exit code
@@ -65,6 +68,10 @@ type step struct {
 	IsError   bool   `json:"is_error"`
 	Subtype   string `json:"subtype"`
 	Code      int    `json:"code"`
+
+	// OPERATION_BODYGUARD ops.
+	Name   string `json:"name"`
+	Script string `json:"script"`
 
 	// OPERATION_VITTLES ops.
 	Window      string                `json:"window"`
@@ -199,6 +206,17 @@ func main() {
 			c := exec.Command("sleep", "3600")
 			must(c.Start())
 			ledger(map[string]any{"event": "child", "child_pid": c.Process.Pid})
+		case "sh":
+			c := exec.Command("sh", "-c", s.Script)
+			b, err := c.CombinedOutput()
+			rc := 0
+			if err != nil {
+				rc = 1
+				if ee, ok := err.(*exec.ExitError); ok {
+					rc = ee.ExitCode()
+				}
+			}
+			ledger(map[string]any{"event": "sh", "name": s.Name, "code": rc, "out": string(b)})
 		case "write_env":
 			must(os.WriteFile(filepath.Join(dir, "env-"+key+".txt"), []byte(strings.Join(os.Environ(), "\n")+"\n"), 0o644))
 		case "result":

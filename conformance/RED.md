@@ -11,7 +11,18 @@ The 45 OPERATION_DYNAMO rows were cleared at a5d0e0a (merge of
 fix/dynamo-review). The 24 OPERATION_VITTLES rows (budget, and the amended
 `TestStoreWALAndSchema`) were cleared at e67a773 (merge of vittles/final with
 the Admit label fix): every one went green, `run.sh` reported "newly green
-24, unexpected 0". There is no row now.
+24, unexpected 0". The 9 rows below are OPERATION_BODYGUARD's (worker
+sandbox, D7a); each fails with its clause id followed by "not met", both
+before the `--sandbox` flag exists and while it exists without the behaviour.
 
 | test | clause | expected failure |
 |---|---|---|
+| `TestSandboxRunE2E` | `OPERATION_BODYGUARD/spec.md#SB-RUN-E2E` | `SB-(RUN-E2E|WS-CLONE) not met` |
+| `TestSandboxHidesOperatorFiles` | `OPERATION_BODYGUARD/spec.md#SB-FS-HIDDEN` | `SB-FS-HIDDEN not met` |
+| `TestSandboxStateNotWritable` | `OPERATION_BODYGUARD/spec.md#SB-FS-STATE` | `SB-FS-STATE not met` |
+| `TestSandboxProjectRepoUntouched` | `OPERATION_BODYGUARD/spec.md#SB-GIT-PROJECT` | `SB-GIT-PROJECT not met` |
+| `TestSandboxKillsEscapedChild` | `OPERATION_BODYGUARD/spec.md#SB-KILL` | `SB-KILL not met` |
+| `TestSandboxNoHostCodeFromWorkspace` | `OPERATION_BODYGUARD/spec.md#SB-GIT-SMUDGE` | `SB-GIT-SMUDGE not met` |
+| `TestSandboxWorkerEnv` | `OPERATION_BODYGUARD/spec.md#SB-ENV` | `SB-ENV not met` |
+| `TestSandboxRefusesWhenUnavailable` | `OPERATION_BODYGUARD/spec.md#SB-PROBE` | `SB-PROBE not met` |
+| `TestSandboxOffIsRecorded` | `OPERATION_BODYGUARD/spec.md#SB-OFF` | `SB-OFF not met` |

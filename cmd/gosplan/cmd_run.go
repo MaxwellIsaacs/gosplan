@@ -119,6 +119,10 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "gosplan run: unexpected arguments %v\n", fs.Args())
 		return exitError
 	}
+	if err := applyRunEnv(fs, &o, os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan run:", err)
+		return exitError
+	}
 	if *dry {
 		if o.SpecDir == "" {
 			fmt.Fprintln(os.Stderr, "gosplan run: --spec is required")

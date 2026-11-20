@@ -44,7 +44,7 @@ nobody could check. This one checks.
 | Verifier (`gosplan verify`, `gosplan replay`, attestations) | On `main` |
 | Orchestrator (`gosplan run`, `gosplan status`) | On `main` |
 | Budget governor (`gosplan budget`, `--budget`) | On `main`; observe-only by default |
-| Nix flake and module | Not started |
+| Nix flake and module | Built on this branch, see [docs/nix.md](docs/nix.md) |
 | Worker sandbox | Not started; workers share the orchestrator's uid, see [docs/trust-until-d7.md](docs/trust-until-d7.md) |
 
 First large real run (2026-11-10, a 21-task web app spec): 13 tasks passed
@@ -65,7 +65,7 @@ like it for about a year.
 | `gosplan version` | print the version |
 
 Operator guides: [docs/gosplan-run.md](docs/gosplan-run.md),
-[docs/gosplan-budget.md](docs/gosplan-budget.md).
+[docs/gosplan-budget.md](docs/gosplan-budget.md), [docs/nix.md](docs/nix.md).
 
 ## Workflow
 
@@ -93,6 +93,16 @@ No cgo: the SQLite store is pure Go.
 
 ## Build and test
 
+With Nix (flake, `x86_64-linux`; details in [docs/nix.md](docs/nix.md)):
+
+```
+nix develop -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'
+nix build
+nix flake check
+```
+
+Without the flake, using a throwaway shell, or plain Go:
+
 ```
 nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'
 CGO_ENABLED=0 go build -o gosplan ./cmd/gosplan
@@ -113,8 +123,8 @@ human-reviewed commits.
 ## Roadmap
 
 1. ~~Merge the budget governor.~~ Done.
-2. Nix: one flake, one pinned `claude`, the project's dev shell as the
-   worker and verifier environment.
+2. ~~Nix: one flake, one pinned `claude`, the project's dev shell as the
+   worker and verifier environment.~~ Done on this branch.
 3. Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
    reach.
 4. Bisecting integration, fresh-context retries, a stall watchdog, an

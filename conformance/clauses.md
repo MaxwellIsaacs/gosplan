@@ -18,8 +18,9 @@ a table row. `<file>` is the contract file the clause is quoted from:
 | `events-writer` | M1 writer guarantees documented in `internal/events/events.go` package and `Log` docs (commits 713e785, fa9a6b1) |
 | `OPERATION_DYNAMO/spec.md` | `~/specs/OPERATION_DYNAMO/spec.md` (and its task 5.a / 4.a / 4.c CLI shapes) |
 | `OPERATION_VITTLES/spec.md` | `~/specs/OPERATION_VITTLES/spec.md` (budget: pools, admission, breakers, surfaces) |
+| `OPERATION_BODYGUARD/spec.md` | `~/specs/OPERATION_BODYGUARD/spec.md` (D7a: worker sandbox, workspace as a repository of its own) |
 
-Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; no clause is R now.
+Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; the 10 OPERATION_BODYGUARD clauses are R.
 
 ## Event log (M1)
 
@@ -153,3 +154,18 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | clause | kind | statement | source |
 |---|---|---|---|
 | `OPERATION_CONFORMANCE/spec.md#CONF-META` | G | Every test names an existing clause; RED.md rows name real tests and a clause the test names; red tests name only R clauses, green tests only G clauses; every clause has a test; every file carries the PROTECTED header; no `t.Skip`. | spec.md §4 |
+
+## Worker sandbox (OPERATION_BODYGUARD; red by design)
+
+| clause | kind | statement | source |
+|---|---|---|---|
+| `OPERATION_BODYGUARD/spec.md#SB-RUN-E2E` | R | `gosplan run --sandbox on` runs a multi-tier spec to `complete`: every task passes, its commits are on the integration branch, and the report has `sandbox.mode` = `on`. | §3, §9 |
+| `OPERATION_BODYGUARD/spec.md#SB-WS-CLONE` | R | A sandboxed task works in a repository of its own, not in a git worktree of the project: the project has no task worktrees and no worker's cwd is inside the project directory. | §5 |
+| `OPERATION_BODYGUARD/spec.md#SB-FS-HIDDEN` | R | For a sandboxed worker the state directory, the spec directory, the operator's `HOME` and the project's working tree do not exist. | §4 |
+| `OPERATION_BODYGUARD/spec.md#SB-FS-STATE` | R | A sandboxed worker cannot write `gosplan.db` or create anything under the state directory, and a run in which it tried completes. | §4 |
+| `OPERATION_BODYGUARD/spec.md#SB-GIT-PROJECT` | R | A sandboxed worker cannot change the project repository: `.git/config`, refs (including `master`), `info/grafts`, `objects/info/alternates` and the object store are as they were. | §5 |
+| `OPERATION_BODYGUARD/spec.md#SB-KILL` | R | When a sandboxed attempt has ended, every process it started is dead, including a child that called `setsid()`. | §3.2 |
+| `OPERATION_BODYGUARD/spec.md#SB-GIT-SMUDGE` | R | Nothing a worker leaves in its repository (config, filters, attributes, hooks) is executed on the host when the orchestrator reads its result or prepares the next attempt. | §5.3, §5.5 |
+| `OPERATION_BODYGUARD/spec.md#SB-ENV` | R | A sandboxed worker's environment is a keep-list: `HOME=/home/worker`, `PATH`, the per-attempt `GOSPLAN_*` values and what `--sandbox-env` names; nothing else of the operator's environment. | §6 |
+| `OPERATION_BODYGUARD/spec.md#SB-PROBE` | R | With `--sandbox on` and no usable sandbox the run refuses to start: exit 2, `sandbox unavailable` and the reason on stderr, no worker launched, nothing written. | §8 |
+| `OPERATION_BODYGUARD/spec.md#SB-OFF` | R | A run without the sandbox says `unsandboxed` on stderr and has `sandbox.mode` = `off` in the report. | §8, §9 |

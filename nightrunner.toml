@@ -1,12 +1,18 @@
-# Copy this to the Gosplan repo root before running OPERATION_HUSKY, commit it
-# (gosplan verify reads it from the base commit), and base the run on that commit:
-#   cp ~/specs/OPERATION_HUSKY/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
+# Copy this to the Gosplan repo root before running OPERATION_BODYGUARD, replace
+# 8f4809624c49664ca9e1a1ed6b0a10ae5307762f everywhere with the full SHA of the
+# commit that installs the BODYGUARD conformance set on main, commit it
+# (gosplan verify reads it from the base commit), and base the run on that:
+#   cp ~/specs/OPERATION_BODYGUARD/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
+#   sed -i "s/8f4809624c49664ca9e1a1ed6b0a10ae5307762f/$(git rev-parse <conformance commit>)/g" nightrunner.toml
 #
-# It is the repo's own nightrunner.toml after the rename, with two changes:
-#   - GUARD SHA = 301dec1 (the rename commit). If the rename was merged as a
-#     different commit, replace 301dec18ced72ccf291fea38838688f19115f1ea
-#     everywhere in this file with that commit.
-#   - a `build` command that runs the flake checks once flake.nix exists.
+# Differences from the HUSKY config:
+#   - test: every package EXCEPT conformance (its nine BODYGUARD tests are red
+#     until 3.a; conformance/run.sh is 3.a's acceptance and the post-run check),
+#     with sqlite, bubblewrap, passt and nftables in the shell (the sandbox
+#     integration tests need them and fail, not skip, without them).
+#   - build: the package only. `nix flake check` would run the red conformance
+#     tests in checks.test and fail every task; 3.a runs the full check itself.
+#   - flake.nix and flake.lock are locked and guarded.
 #
 # Quoting rule (both parsers must read the same string): every command is a
 # double-quoted TOML string with NO double quotes and NO backslashes inside.
@@ -19,13 +25,11 @@
 [verify]
 # The brief's command. Under gosplan verify (fresh HOME) nix re-fetches the
 # nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
-# The full suite including conformance (no red rows since e67a773f).
-test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
+test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git nixpkgs#sqlite nixpkgs#bubblewrap nixpkgs#passt nixpkgs#nftables -c bash -c 'gofmt -l . ; go vet ./... && GOMEMLIMIT=2GiB go test -race -p 2 -count=1 $(go list ./... | grep -v /conformance)'"
 # Strict gofmt plus the static CGO_ENABLED=0 build of every command.
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
-# Flake gate: a no-op until 2.a adds flake.nix (so 1.a passes), then the whole
-# check set. --cores 2 -j 1: the thinkpad has 7.5 GB and runs other jobs.
-build = "if [ -e flake.nix ]; then nix flake check --cores 2 -j 1 --print-build-logs; fi"
+# Flake gate: the package builds. Not the whole check set (see the header).
+build = "if [ -e flake.nix ]; then nix build .#gosplan --no-link --cores 2 -j 1; fi"
 # Three guards for the bash verifier, which enforces no scope, protected or
 # locked paths itself (the pack-runner fix for project_config_get_list is
 # required: without it the last entry here is silently skipped).
@@ -43,20 +47,20 @@ build = "if [ -e flake.nix ]; then nix flake check --cores 2 -j 1 --print-build-
 # locked_paths/protected_paths gates (below) do the job. If master
 # legitimately changes these paths before the run, replace the SHA with the
 # new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 301dec18ced72ccf291fea38838688f19115f1ea -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 301dec18ced72ccf291fea38838688f19115f1ea -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/gosplan/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show 301dec18ced72ccf291fea38838688f19115f1ea:cmd/gosplan/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/gosplan/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
+custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 8f4809624c49664ca9e1a1ed6b0a10ae5307762f -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest flake.nix flake.lock && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest flake.nix flake.lock | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 8f4809624c49664ca9e1a1ed6b0a10ae5307762f -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/gosplan/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show 8f4809624c49664ca9e1a1ed6b0a10ae5307762f:cmd/gosplan/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/gosplan/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
 
 [verify.timeouts]
 test_seconds = 1800
 lint_seconds = 900
-build_seconds = 3600
+build_seconds = 1800
 custom_seconds = 60
 
 [verify.locked]
 # Added to gosplan's default locks (nightrunner.toml, .gitattributes, .mcp.json,
 # .claude/**, CLAUDE.md). No task may change these; changes there are a
 # human-reviewed job.
-paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**"]
-# docs/trust-until-d7.md is NOT locked: 4.a adds one item under "Still open"
+paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**", "flake.nix", "flake.lock"]
+# docs/trust-until-d7.md is NOT locked: 3.a adds one line under each open item
 # (additions only; the README's manual review checks the diff).
 
 [retry]

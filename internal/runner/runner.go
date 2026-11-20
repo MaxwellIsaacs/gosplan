@@ -230,10 +230,12 @@ func workerArgv(claude, prompt, sessionID, model string, maxTurns int) []string 
 
 // secretEnv reports whether an environment variable must not reach a worker.
 // GOSPLAN_RUN/GOSPLAN_TASK/GOSPLAN_ATTEMPT/GOSPLAN_ATTEMPT_NONCE are dropped too, so the
-// per-attempt values the orchestrator adds are the only ones.
+// per-attempt values the orchestrator adds are the only ones. GOSPLAN_CLAUDE and
+// GOSPLAN_BUDGET_CONFIG are operator settings for gosplan itself, not for workers.
 func secretEnv(name string) bool {
 	switch name {
-	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce:
+	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce,
+		"GOSPLAN_CLAUDE", "GOSPLAN_BUDGET_CONFIG":
 		return true
 	}
 	return strings.HasPrefix(name, "GOSPLAN_ATTEST") || strings.HasPrefix(name, "NIGHTRUNNER_")

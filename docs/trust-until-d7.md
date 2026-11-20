@@ -199,6 +199,12 @@ Where things live:
   user can read. A signed verdict means only that the key holder made the
   statement.
 - **Reading other tasks' worktrees and the spec.** Nothing stops it.
+- **The pinned `claude` store path is readable and executable by the worker.**
+  The Nix wrapper's `GOSPLAN_CLAUDE` fixes which `claude` binary the
+  orchestrator launches; the worker runs as the same uid, so it can read and
+  execute that path and every other binary the user can. The pin controls
+  what the orchestrator launches and nothing about what the worker can then
+  run. See [nix.md](nix.md).
 - **Forged budget rows from other runs or from before this run.**
   Observations and reservations this process did not write (other runs
   sharing the state dir, or rows left from before this run) are trusted as
