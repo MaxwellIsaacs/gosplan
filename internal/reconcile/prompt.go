@@ -32,11 +32,23 @@ Rules:
 // header must not claim it was verification.
 const failureHeader = "Previous attempt did not pass:"
 
+// answerHeader introduces the operator's answer to an earlier blocker
+// (`gosplan unblock`).
+const answerHeader = "The operator answered the blocker an earlier run of this task reported."
+
 // DefaultPrompt returns Preamble, then (for attempt > 1 with a non-empty
 // lastFailure) a "Previous attempt did not pass:" section, then the
 // task prompt file read from t.PromptPath (the spec directory, never the
 // worktree).
 func DefaultPrompt(t state.TaskRow, attempt int, lastFailure string) (string, error) {
+	return PromptWithAnswer(t, attempt, lastFailure, "", "")
+}
+
+// PromptWithAnswer is DefaultPrompt plus, when answer is non-empty, the
+// operator's answer to the blocker an earlier run recorded (blockedReason),
+// placed after the preamble and before any failure summary. It is in every
+// attempt, not only the first: a retry still needs it.
+func PromptWithAnswer(t state.TaskRow, attempt int, lastFailure, blockedReason, answer string) (string, error) {
 	body, err := os.ReadFile(t.PromptPath)
 	if err != nil {
 		return "", fmt.Errorf("reconcile: prompt for %s: %w", t.ID, err)
@@ -44,6 +56,13 @@ func DefaultPrompt(t state.TaskRow, attempt int, lastFailure string) (string, er
 	var b strings.Builder
 	b.WriteString(Preamble)
 	b.WriteString("\n")
+	if strings.TrimSpace(answer) != "" {
+		b.WriteString(answerHeader + "\n")
+		if r := strings.TrimSpace(blockedReason); r != "" {
+			fmt.Fprintf(&b, "It blocked with:\n%s\n", r)
+		}
+		fmt.Fprintf(&b, "The operator's answer, which overrides the task text below where they disagree:\n%s\n\n", strings.TrimRight(answer, "\n"))
+	}
 	if attempt > 1 && strings.TrimSpace(lastFailure) != "" {
 		fmt.Fprintf(&b, "%s\n%s\n\n", failureHeader, strings.TrimRight(lastFailure, "\n"))
 	}

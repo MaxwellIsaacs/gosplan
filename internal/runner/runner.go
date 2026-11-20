@@ -455,6 +455,13 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			if err := writeSubset(d, *sub); err != nil {
 				return Outcome{}, err
 			}
+			got, err := copyAnswers(filepath.Join(opt.StateDir, "runs", sub.OnRun), d, sub.Only)
+			if err != nil {
+				return Outcome{}, fmt.Errorf("operator answers from run %s: %w", sub.OnRun, err)
+			}
+			if len(got) > 0 {
+				fmt.Fprintf(opt.Stderr, "gosplan run: operator answers from run %s for %s\n", sub.OnRun, strings.Join(got, " "))
+			}
 		}
 	} else {
 		got, err := store.SpecSHA(ctx, run)
@@ -664,6 +671,18 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 		ResetWorktree: wt.Git{}.Reset,
 		EventLog:      filepath.Join(runDir, "events.jsonl"),
 		Now:           store.Now,
+		// The operator's answer to a blocker (`gosplan unblock`), copied into
+		// this run's dir when a continuation was created; none otherwise.
+		BuildPrompt: func(t state.TaskRow, attempt int, lastFailure string) (string, error) {
+			a, ok, err := ReadAnswer(runDir, t.ID)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return reconcile.DefaultPrompt(t, attempt, lastFailure)
+			}
+			return reconcile.PromptWithAnswer(t, attempt, lastFailure, a.BlockedReason, a.Answer)
+		},
 		Model: func(n int) string {
 			if n <= 1 {
 				return opt.Model

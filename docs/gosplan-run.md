@@ -177,6 +177,36 @@ passed heads are taken as that run recorded and verified them; the
 continuation verifies only its own tasks. `gosplan status` on a halted run
 prints the `--continue` command.
 
+### Answering a blocked task
+
+A worker that ends with `GOSPLAN_BLOCKED: <reason>` is usually asking a
+question the prompt did not answer, or pointing at a contradiction in the
+spec. Instead of editing the prompt, you can answer it:
+
+```
+gosplan unblock --project DIR --run <halted run> --task 2.c --answer "Write the marker under ~/.claude-hop, not ~/.claude."
+gosplan unblock --project DIR --run <halted run> --task 2.c --answer-file answer.md   # or - for stdin
+gosplan run --spec DIR --project DIR --continue <halted run>
+```
+
+`unblock` takes a task that is `blocked` (or `failed`) in a `halted` or
+`aborted` run and writes `<state>/runs/<run>/answers/<task>.json` with the
+answer and the reason the task recorded. A second `unblock` of the same
+task replaces the answer. Nothing else in the ended run changes.
+
+When `--continue` (or `--on-run … --only`) creates the new run, it copies
+the answers for its tasks into the new run's own `answers/` and says so
+(`operator answers from run <id> for 2.c`). Every attempt of those tasks
+then gets, after the preamble and before any failure summary, the blocked
+reason and the answer, introduced as overriding the task text where they
+disagree. A resume of the continuation reads the same files, so it builds
+the same prompt. `gosplan status` prints the `unblock` command under each
+blocked task of a halted run.
+
+An answer is prompt text, not a verdict: the task is still verified like
+any other. The state dir is writable by workers until D7
+([trust-until-d7.md](trust-until-d7.md)), the same as the spec dir.
+
 ## State directory
 
 ```

@@ -36,6 +36,9 @@ func Why(r Report, runDir string, lastFailure map[string]string) string {
 		if line, path := lastGateLine(runDir, t); line != "" {
 			fmt.Fprintf(&b, "  last log line: %s\n  (%s)\n", line, path)
 		}
+		if t.Status == "blocked" && (r.Status == "halted" || r.Status == "aborted") {
+			fmt.Fprintf(&b, "  answer it: gosplan unblock --project %s --run %s --task %s --answer \"...\"  (then --continue)\n", r.Project, r.Run, t.ID)
+		}
 	}
 	return b.String()
 }

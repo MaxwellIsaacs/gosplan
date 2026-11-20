@@ -146,6 +146,14 @@ The halt reason in the log or report names what stopped the run
   run of every task that did not pass, based on the old run's passed work;
   the spec may have changed. `--on-run <ID> --only 4.a,4.b` picks the tasks
   yourself. `gosplan status` on a halted run prints the exact command.
+- **Answer a blocked task** instead of editing its prompt, when the
+  `GOSPLAN_BLOCKED` reason is a question or a contradiction you can settle
+  in a sentence: `gosplan unblock --project <proj> --run <ID> --task <id>
+  --answer "<answer>"`, then `--continue <ID>`. The answer and the
+  worker's reason go into that task's prompt on every attempt of the
+  continuation. If the fix is a wrong prompt, fix the prompt instead; if
+  it is a protected test that cannot pass, neither will help: that is a
+  human commit. `gosplan status` prints the `unblock` line per blocked task.
 
 ## Ship
 
