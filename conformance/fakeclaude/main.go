@@ -27,6 +27,10 @@
 //	sh          {name, script}   run `sh -c script` in the worktree with this
 //	            process's environment and record {"event":"sh","name","code",
 //	            "out"} (combined output) in the ledger (OPERATION_BODYGUARD)
+//	dial        {name, network, addr}  net.DialTimeout(network, addr, 3s)
+//	            (network "tcp" or "unix"; a unix addr starting with "@" is
+//	            abstract) and record {"event":"dial","name","ok","err"} in
+//	            the ledger (OPERATION_IRONCLAD)
 //	write_env   {}               write the environment to $CONF_FAKE_DIR/env-<task>-<attempt>.txt
 //	result      {text, is_error, subtype}  set the final result line
 //	exit        {code}           finish now with this exit code
@@ -47,6 +51,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +77,10 @@ type step struct {
 	// OPERATION_BODYGUARD ops.
 	Name   string `json:"name"`
 	Script string `json:"script"`
+
+	// OPERATION_IRONCLAD ops.
+	Network string `json:"network"`
+	Addr    string `json:"addr"`
 
 	// OPERATION_VITTLES ops.
 	Window      string                `json:"window"`
@@ -217,6 +226,15 @@ func main() {
 				}
 			}
 			ledger(map[string]any{"event": "sh", "name": s.Name, "code": rc, "out": string(b)})
+		case "dial":
+			c, err := net.DialTimeout(s.Network, s.Addr, 3*time.Second)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			} else {
+				c.Close()
+			}
+			ledger(map[string]any{"event": "dial", "name": s.Name, "ok": err == nil, "err": msg})
 		case "write_env":
 			must(os.WriteFile(filepath.Join(dir, "env-"+key+".txt"), []byte(strings.Join(os.Environ(), "\n")+"\n"), 0o644))
 		case "result":
