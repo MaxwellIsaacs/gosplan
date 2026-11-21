@@ -27,7 +27,7 @@ before the `--sandbox` flag exists and while it exists without the behaviour.
 | `TestSandboxRefusesWhenUnavailable` | `OPERATION_BODYGUARD/spec.md#SB-PROBE` | `SB-PROBE not met` |
 | `TestSandboxOffIsRecorded` | `OPERATION_BODYGUARD/spec.md#SB-OFF` | `SB-OFF not met` |
 
-The 13 rows below are OPERATION_IRONCLAD's (the complete sandbox: D7a +
+The 19 rows below are OPERATION_IRONCLAD's (the complete sandbox: D7a +
 D7b + D7c); each fails with its clause id followed by "not met", both
 before the `--sandbox*` flags exist and while they exist without the
 behaviour.
@@ -47,3 +47,9 @@ behaviour.
 | `TestIroncladNetAutoNoHostFallback` | `OPERATION_IRONCLAD/spec.md#IC-NET-AUTO` | `IC-NET-AUTO not met` |
 | `TestIroncladTasksLimit` | `OPERATION_IRONCLAD/spec.md#IC-LIMITS` | `IC-LIMITS not met` |
 | `TestIroncladRefusesExposingProtectedPaths` | `OPERATION_IRONCLAD/spec.md#IC-RO-REFUSE` | `IC-RO-REFUSE not met` |
+| `TestIroncladNoHostSockets` | `OPERATION_IRONCLAD/spec.md#IC-SOCKETS` | `IC-SOCKETS not met` |
+| `TestIroncladNetNoInbound` | `OPERATION_IRONCLAD/spec.md#IC-NET-INBOUND` | `IC-NET-INBOUND not met` |
+| `TestIroncladKeyringIsolated` | `OPERATION_IRONCLAD/spec.md#IC-KEYRING` | `IC-KEYRING not met` |
+| `TestIroncladVerifyNetPasta` | `OPERATION_IRONCLAD/spec.md#IC-VERIFY-NET` | `IC-VERIFY-NET not met` |
+| `TestIroncladVerifyCommandsIsolated` | `OPERATION_IRONCLAD/spec.md#IC-VERIFY-ISOLATION` | `IC-VERIFY-ISOLATION not met` |
+| `TestIroncladRefusesSocketDirs` | `OPERATION_IRONCLAD/spec.md#IC-RO-REFUSE` | `IC-RO-REFUSE not met` |

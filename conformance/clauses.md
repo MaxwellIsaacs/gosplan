@@ -21,7 +21,7 @@ a table row. `<file>` is the contract file the clause is quoted from:
 | `OPERATION_BODYGUARD/spec.md` | `~/specs/OPERATION_BODYGUARD/spec.md` (D7a: worker sandbox, workspace as a repository of its own) |
 | `OPERATION_IRONCLAD/spec.md` | `~/specs/OPERATION_IRONCLAD/spec.md` (D7a + D7b + D7c: the complete sandbox, default on, verify commands sandboxed) |
 
-Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; the 10 OPERATION_BODYGUARD clauses and the 12 OPERATION_IRONCLAD clauses are R.
+Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; the 10 OPERATION_BODYGUARD clauses and the 17 OPERATION_IRONCLAD clauses are R.
 
 ## Event log (M1)
 
@@ -186,4 +186,9 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | `OPERATION_IRONCLAD/spec.md#IC-NET-ABSTRACT` | R | A sandboxed worker outside the host network namespace cannot reach the host's abstract unix sockets. | §7 |
 | `OPERATION_IRONCLAD/spec.md#IC-NET-AUTO` | R | `--sandbox-net auto` without a usable pasta refuses the run (exit 2, `sandbox unavailable`, no worker, no `gosplan.db`); it never falls back to `host`. | §7, §8 |
 | `OPERATION_IRONCLAD/spec.md#IC-LIMITS` | R | With `--sandbox-tasks-max N` a worker cannot have more than the limit's processes at once (a fork loop stops short), and its attempt still completes. | §3.4 |
-| `OPERATION_IRONCLAD/spec.md#IC-RO-REFUSE` | R | `--sandbox-ro`/`--sandbox-rw` of the state directory, the operator's `HOME` or the operator's Claude directory refuses the run at start (exit 2, `sandbox unavailable`, nothing written). | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-RO-REFUSE` | R | `--sandbox-ro`/`--sandbox-rw` of the state directory, the operator's `HOME`, the operator's Claude directory, a directory holding a unix socket or `/tmp`, and `--sandbox-rw` of a directory on the orchestrator's `PATH`, refuse the run at start (exit 2, `sandbox unavailable`, nothing written); a path that is itself a socket is allowed. | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-SOCKETS` | R | No unix socket of the host is in a sandboxed worker's view; in particular not the Nix daemon socket `/nix/var/nix/daemon-socket/socket`. | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-NET-INBOUND` | R | Under `--sandbox-net pasta` a listener the worker opens inside its namespace (on loopback or on all addresses) is not reachable from the host: no port is forwarded in. | §7 |
+| `OPERATION_IRONCLAD/spec.md#IC-KEYRING` | R | A sandboxed worker cannot add keys to the operator's session or user kernel keyring. | §3.2 |
+| `OPERATION_IRONCLAD/spec.md#IC-VERIFY-NET` | R | With `--sandbox-net pasta` and `--sandbox-verify-net same` a verify command cannot reach host loopback. | §12, §7 |
+| `OPERATION_IRONCLAD/spec.md#IC-VERIFY-ISOLATION` | R | Each sandboxed verify command runs in its own fresh export and home, with the locked and protected paths read-only: a command cannot write `nightrunner.toml` or leave anything for the next command in the tree or home; the run completes. | §12 |

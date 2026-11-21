@@ -26,7 +26,6 @@ package conformance
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -66,32 +65,47 @@ func envWithout(env []string, keys ...string) []string {
 	return out
 }
 
-// icExec is run() with exactly env: run() adds os.Environ(), which may hold
-// a variable a test needs absent.
-func icExec(t *testing.T, timeout time.Duration, dir string, env []string, argv ...string) result {
+// icProc is a started `gosplan` (or any argv) with exactly env.
+type icProc struct {
+	cmd    *exec.Cmd
+	so, se bytes.Buffer
+	done   chan struct{} // closed when the process has been waited for
+}
+
+// icStart starts argv in dir with exactly env (run() adds os.Environ(),
+// which may hold a variable a test needs absent), in its own process group.
+func icStart(t *testing.T, dir string, env []string, argv ...string) *icProc {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = dir
-	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var so, se bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &so, &se
-	if err := cmd.Start(); err != nil {
+	p := &icProc{cmd: exec.Command(argv[0], argv[1:]...), done: make(chan struct{})}
+	p.cmd.Dir = dir
+	p.cmd.Env = env
+	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	p.cmd.Stdout, p.cmd.Stderr = &p.so, &p.se
+	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start %v: %v", argv, err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() { _ = p.cmd.Wait(); close(p.done) }()
+	return p
+}
+
+// wait waits for the process, killing its process group after timeout (a
+// generous bound, never a behaviour under test).
+func (p *icProc) wait(timeout time.Duration) result {
 	timedOut := false
 	select {
-	case <-done:
-	case <-ctx.Done():
+	case <-p.done:
+	case <-time.After(timeout):
 		timedOut = true
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-done
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		<-p.done
 	}
-	return result{code: cmd.ProcessState.ExitCode(), stdout: so.String(), stderr: se.String(), timedOut: timedOut}
+	return result{code: p.cmd.ProcessState.ExitCode(), stdout: p.so.String(), stderr: p.se.String(), timedOut: timedOut}
+}
+
+// icExec is run() with exactly env.
+func icExec(t *testing.T, timeout time.Duration, dir string, env []string, argv ...string) result {
+	t.Helper()
+	return icStart(t, dir, env, argv...).wait(timeout)
 }
 
 // icEnv is the developer's environment without icDrop, then sbEnv() (which
@@ -450,9 +464,19 @@ func TestIroncladSiblingWorkspacesHidden(t *testing.T) {
 // so the probe carries absolute paths.
 func newIcVerifyFix(t *testing.T, script func(f *sbFix) string) *sbFix {
 	t.Helper()
+	return newIcVerifyFixFiles(t, "[verify]\ntest = \"sh check.sh && sh probe.sh\"\n",
+		func(f *sbFix) map[string]string { return map[string]string{"probe.sh": script(f)} })
+}
+
+// newIcVerifyFixFiles is a sbFix whose project has nightrunner.toml = toml
+// and the files of files(f), committed on master.
+func newIcVerifyFixFiles(t *testing.T, toml string, files func(f *sbFix) map[string]string) *sbFix {
+	t.Helper()
 	f := newSbFix(t, "1.a")
-	writeFile(t, f.project, "nightrunner.toml", "[verify]\ntest = \"sh check.sh && sh probe.sh\"\n")
-	writeFile(t, f.project, "probe.sh", script(f))
+	writeFile(t, f.project, "nightrunner.toml", toml)
+	for name, content := range files(f) {
+		writeFile(t, f.project, name, content)
+	}
 	gitc(t, f.project, "add", "-A")
 	gitc(t, f.project, "commit", "-q", "-m", "verify probe")
 	f.masterSHA = gitc(t, f.project, "rev-parse", "master")
