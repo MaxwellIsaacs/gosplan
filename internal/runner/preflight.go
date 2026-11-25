@@ -316,12 +316,22 @@ func (e *PreflightError) Error() string {
 // preflight. It runs before anything is written for a new run, and before
 // a resume takes the run lock.
 func prepareEnv(ctx context.Context, opt *Options, base string) error {
-	e, err := LoadEnvConfig(opt.Project, base)
-	if err != nil {
-		return err
+	if !opt.envApplied {
+		e, err := LoadEnvConfig(opt.Project, base)
+		if err != nil {
+			return err
+		}
+		for _, n := range applyEnv(opt, e) {
+			fmt.Fprintf(opt.Stderr, "gosplan run: env: %s\n", n)
+		}
+		opt.envApplied = true
 	}
-	for _, n := range applyEnv(opt, e) {
-		fmt.Fprintf(opt.Stderr, "gosplan run: env: %s\n", n)
+	// A sandboxed resume or continuation decides here, after [env] of its
+	// base and before anything of the run is written.
+	if opt.sandboxMode() == SandboxOn && opt.sb == nil {
+		if err := decideSandbox(ctx, opt); err != nil {
+			return err
+		}
 	}
 	if opt.SkipPreflight {
 		fmt.Fprintln(opt.Stderr, "gosplan run: preflight skipped (--skip-preflight)")

@@ -96,7 +96,12 @@ func cmdRun(args []string) int {
 	fs.StringVar(&o.OnRun, "on-run", "", "new run on this ended run's passed work (with --only)")
 	only := fs.String("only", "", "comma-separated task ids to run (with --on-run)")
 	budgetFlags(fs, &o)
+	sandboxMode := sandboxFlags(fs, &o)
 	if err := fs.Parse(args); err != nil {
+		return exitError
+	}
+	if err := resolveSandboxFlags(fs, &o, *sandboxMode, os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan run:", err)
 		return exitError
 	}
 	o.MinFreeDisk = int64(minFree)
@@ -138,6 +143,12 @@ func cmdRun(args []string) int {
 				fmt.Fprintln(os.Stderr, "gosplan run:", err)
 				return exitError
 			}
+			if o.Sandbox == runner.SandboxOn {
+				if err := runner.DryRunSandbox(context.Background(), o, os.Stdout); err != nil {
+					fmt.Fprintln(os.Stderr, "gosplan run:", err)
+					return exitError
+				}
+			}
 		}
 		return exitPass
 	}
@@ -153,6 +164,12 @@ func cmdRun(args []string) int {
 	defer stop()
 	context.AfterFunc(ctx, stop)
 	out, err := runner.Run(ctx, o)
+	var unavailable *runner.SandboxUnavailable
+	if errors.As(err, &unavailable) {
+		// Refused before anything was written (spec §8): no downgrade.
+		fmt.Fprintln(os.Stderr, "gosplan run:", err)
+		return exitError
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gosplan run:", err)
 		if out.Status != core.RunHalted {
@@ -251,4 +268,89 @@ func parseDeadline(v string, now time.Time) (time.Time, error) {
 		}
 	}
 	return time.Time{}, errors.New("want RFC 3339 (2026-11-05T23:00:00Z) or HH:MM (00:00-23:59), got " + strconv.Quote(v))
+}
+
+// defaultSandbox is the built-in default of --sandbox when neither the flag
+// nor GOSPLAN_SANDBOX is given. OPERATION_IRONCLAD task 3.a flips it to
+// runner.SandboxOn; the -sandbox help shows it as the flag's default.
+const defaultSandbox = runner.SandboxOff
+
+// envSandbox sets the --sandbox default when the flag is absent.
+const envSandbox = "GOSPLAN_SANDBOX"
+
+// sandboxFlagPrefix names every flag that needs --sandbox on.
+const sandboxFlagPrefix = "sandbox-"
+
+// sandboxMulti is a repeatable string flag.
+type sandboxMulti []string
+
+func (m *sandboxMulti) String() string { return strings.Join(*m, ",") }
+func (m *sandboxMulti) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+// sandboxFlags registers the OPERATION_IRONCLAD flags of gosplan run on fs
+// (spec §8) and returns the --sandbox value.
+func sandboxFlags(fs *flag.FlagSet, o *runner.Options) *string {
+	d := runner.SandboxDefaults
+	s := &o.SandboxOpts
+	mode := fs.String("sandbox", defaultSandbox, "on|off: run every worker, verify command and mutation run in a bubblewrap sandbox; "+
+		"when the flag is absent "+envSandbox+"=on|off sets it")
+	fs.StringVar(&s.Bwrap, "sandbox-bwrap", d.Bwrap, "bubblewrap binary")
+	fs.Var((*sandboxMulti)(&s.RO), "sandbox-ro", "PATH: also visible read-only inside the sandbox, at its host path (repeatable)")
+	fs.Var((*sandboxMulti)(&s.RW), "sandbox-rw", "PATH: also visible read-write inside the sandbox, at its host path (repeatable)")
+	fs.Var((*sandboxMulti)(&s.Env), "sandbox-env", "NAME: pass this variable of gosplan's environment to workers, when set (repeatable)")
+	fs.StringVar(&s.Credential, "sandbox-credential", d.Credential, "token|none: the one inference credential a worker gets")
+	fs.DurationVar(&s.TokenMinLife, "sandbox-token-min-life", d.TokenMinLife, "a credentials-file token must be valid this long at launch (policy)")
+	fs.StringVar(&s.Net, "sandbox-net", d.Net, "auto|pasta|none|host: worker network (auto never falls back to host)")
+	fs.StringVar(&s.VerifyNet, "sandbox-verify-net", d.VerifyNet, "same|pasta|none|host: network of verify commands and mutation runs")
+	fs.Var((*sandboxMulti)(&s.NetDeny), "sandbox-net-deny", "CIDR: also unreachable from the sandbox network (repeatable)")
+	fs.StringVar(&s.Pasta, "sandbox-pasta", d.Pasta, "pasta binary")
+	fs.StringVar(&s.Nft, "sandbox-nft", d.Nft, "nft binary")
+	fs.StringVar(&s.SystemdRun, "sandbox-systemd-run", d.SystemdRun, "systemd-run binary (with limits)")
+	fs.StringVar(&s.MemoryMax, "sandbox-memory-max", "", "SIZE: MemoryMax of each sandboxed launch's systemd scope (systemd syntax, e.g. 3G; default unset)")
+	fs.StringVar(&s.TasksMax, "sandbox-tasks-max", "", "N: TasksMax of each sandboxed launch's systemd scope (default unset)")
+	fs.DurationVar(&s.ExtractTimeout, "sandbox-extract-timeout", 0, "bound on extracting a worker's commits (default: the --stall-timeout value)")
+	return mode
+}
+
+// resolveSandbox picks the mode: the flag when given, else GOSPLAN_SANDBOX
+// when non-empty (on|off, anything else is an error), else defaultSandbox.
+func resolveSandbox(flagValue string, flagSet bool, getenv func(string) string) (string, error) {
+	v, from := flagValue, "--sandbox"
+	if !flagSet {
+		v, from = getenv(envSandbox), envSandbox
+		if v == "" {
+			return defaultSandbox, nil
+		}
+	}
+	switch v {
+	case runner.SandboxOn, runner.SandboxOff:
+		return v, nil
+	}
+	return "", fmt.Errorf("%s must be on or off, got %q", from, v)
+}
+
+// resolveSandboxFlags sets o.Sandbox and refuses --sandbox-* flags with the
+// sandbox off.
+func resolveSandboxFlags(fs *flag.FlagSet, o *runner.Options, flagValue string, getenv func(string) string) error {
+	mode, err := resolveSandbox(flagValue, flagWasSet(fs, "sandbox"), getenv)
+	if err != nil {
+		return err
+	}
+	o.Sandbox = mode
+	if mode == runner.SandboxOn {
+		return nil
+	}
+	var bad []string
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, sandboxFlagPrefix) {
+			bad = append(bad, f.Name)
+		}
+	})
+	if len(bad) > 0 {
+		return fmt.Errorf("--%s needs --sandbox on", bad[0])
+	}
+	return nil
 }
