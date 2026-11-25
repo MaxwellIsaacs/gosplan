@@ -357,21 +357,7 @@ func runCleanCheckout(ctx context.Context, opt Options, owned gitx.Owned, headSH
 	if ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("verify: interrupted before checkout: %w", ctx.Err())
 	}
-	tree, err := os.MkdirTemp(workParent, "gosplan-export-*")
-	if err != nil {
-		return nil, nil, fmt.Errorf("verify: export dir: %w", err)
-	}
-	defer os.RemoveAll(tree)
-	home, err := os.MkdirTemp(workParent, "gosplan-home-*")
-	if err != nil {
-		return nil, nil, fmt.Errorf("verify: home dir: %w", err)
-	}
-	defer os.RemoveAll(home)
-
-	if err := owned.Export(headSHA, tree); err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("verify: interrupted during export: %w", ctx.Err())
-		}
+	exportFailed := func(err error) []events.GateData {
 		// A tree that cannot be materialised is a failure, never a skip.
 		gates := []events.GateData{{Name: GateCleanCheckout, Status: events.GateFail,
 			Detail: "export failed: " + err.Error()}}
@@ -379,7 +365,39 @@ func runCleanCheckout(ctx context.Context, opt Options, owned gitx.Owned, headSH
 			gates = append(gates, events.GateData{Name: "cmd:" + c.Name, Status: events.GateSkip,
 				Detail: "not run: clean checkout failed"})
 		}
-		return gates, nil, nil
+		return gates
+	}
+
+	// With a sandbox every command gets its own export and home (below);
+	// without one there is a single export and home for all of them.
+	sandboxed := sandboxTemplate.Load() != nil
+	var tree, home string
+	var roGlobs []string
+	if sandboxed {
+		cfg, err := LoadConfig(owned.Repo, opt.Base)
+		if err != nil {
+			return nil, nil, err
+		}
+		roGlobs = append(append([]string{}, cfg.Protected()...), cfg.LockedPaths()...)
+	} else {
+		var err error
+		tree, err = os.MkdirTemp(workParent, "gosplan-export-*")
+		if err != nil {
+			return nil, nil, fmt.Errorf("verify: export dir: %w", err)
+		}
+		defer os.RemoveAll(tree)
+		home, err = os.MkdirTemp(workParent, "gosplan-home-*")
+		if err != nil {
+			return nil, nil, fmt.Errorf("verify: home dir: %w", err)
+		}
+		defer os.RemoveAll(home)
+
+		if err := owned.Export(headSHA, tree); err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, fmt.Errorf("verify: interrupted during export: %w", ctx.Err())
+			}
+			return exportFailed(err), nil, nil
+		}
 	}
 
 	gates := []events.GateData{{Name: GateCleanCheckout, Status: events.GatePass}}
@@ -390,9 +408,28 @@ func runCleanCheckout(ctx context.Context, opt Options, owned gitx.Owned, headSH
 			return nil, nil, fmt.Errorf("verify: interrupted: %w", ctx.Err())
 		}
 		outPath := logPathFor(logDir, opt.Task, c.Name)
-		out := runCommand(ctx, tree, env, c.Shell, c.Timeout, outPath)
+		var roBinds []string
+		cleanup := func() {}
+		if sandboxed {
+			var exportErr, infra error
+			tree, home, exportErr, infra = freshExport(ctx, owned, headSHA, workParent)
+			if infra != nil {
+				return nil, nil, infra
+			}
+			if exportErr != nil {
+				return exportFailed(exportErr), nil, nil
+			}
+			cleanup = func() { os.RemoveAll(tree); os.RemoveAll(home) }
+			env = commandEnv(home)
+			roBinds = readOnlyPaths(tree, roGlobs)
+		}
+		out := runCommand(ctx, tree, env, c.Shell, c.Timeout, outPath, roBinds)
+		cleanup()
 		if out.Interrupted {
 			return nil, nil, fmt.Errorf("verify: interrupted while running %s", c.Name)
+		}
+		if out.SandboxErr != nil {
+			return nil, nil, fmt.Errorf("verify: sandbox for %s did not start: %w", c.Name, out.SandboxErr)
 		}
 		results = append(results, events.CommandResult{
 			Name: c.Name, Argv: []string{"bash", "-c", c.Shell},

@@ -94,7 +94,7 @@ func cmdVersion(args []string) int {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
+  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--sandbox-profile FILE] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
   gosplan replay --log FILE --state FILE --check [--budget-log FILE]
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
@@ -128,6 +128,7 @@ func cmdVerify(args []string) int {
 	runID := fs.String("run", "", "run id for the event envelope (default: generated); needs --log")
 	taskBase := fs.String("task-base", "", "base SHA the attempt launched from; writes a launch event; needs --log")
 	attempt := fs.Int("attempt", 0, "attempt number; writes a launch event; needs --log")
+	sandboxProfile := fs.String("sandbox-profile", "", "run every gate command inside the sandbox this profile JSON (written by gosplan run) describes")
 	var scope multiFlag
 	fs.Var(&scope, "scope", "writable path glob for the task (repeatable; omit for unrestricted)")
 	if err := fs.Parse(args); err != nil {
@@ -182,6 +183,14 @@ func cmdVerify(args []string) int {
 	var scopeArg []string
 	if len(scope) > 0 {
 		scopeArg = scope
+	}
+	if *sandboxProfile != "" {
+		p, err := verify.LoadSandboxProfile(*sandboxProfile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gosplan verify: could not verify:", err)
+			return exitError
+		}
+		verify.UseSandbox(p)
 	}
 	repo := gitx.Repo{Dir: *project}
 	// SIGINT/SIGTERM cancel the run; deferred cleanup (export dir, HOME, and
