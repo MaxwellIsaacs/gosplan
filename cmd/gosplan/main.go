@@ -40,6 +40,7 @@ var commands = map[string]func(args []string) int{
 	"attest":             cmdAttest,            // cmd_attest.go
 	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go
 	"budget":             cmdBudget,            // cmd_budget.go
+	"sandbox-exec":       cmdSandboxExec,       // cmd_sandbox_exec.go
 }
 
 func main() {
