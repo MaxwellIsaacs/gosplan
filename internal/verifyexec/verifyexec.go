@@ -26,7 +26,9 @@ import (
 type Exec struct {
 	GosplanBin string        // path to gosplan (required; runner resolves os.Executable)
 	Timeout    time.Duration // required
-	OutDir     string        // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
+	// SandboxProfile is passed as --sandbox-profile when set.
+	SandboxProfile string
+	OutDir         string // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
 }
 
 var _ core.Verifier = Exec{}
@@ -161,7 +163,11 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 	}
 	defer stderr.Close()
 
-	cmd := exec.Command(bin, Args(req)...)
+	argv := Args(req)
+	if e.SandboxProfile != "" {
+		argv = append(argv, "--sandbox-profile", e.SandboxProfile)
+	}
+	cmd := exec.Command(bin, argv...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.Env = verifyEnv(os.Environ(), req)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
