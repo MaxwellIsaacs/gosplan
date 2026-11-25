@@ -23,6 +23,7 @@ type Prober struct {
 	MaxAge      time.Duration // probe only if the newest observation is older; default 30m
 	MinInterval time.Duration // and the last probe is older; default 15m
 	Env         []string      // environment for the child; default os.Environ()
+	Dir         string        // working directory for the claude child; "" = inherit
 	Now         func() time.Time
 }
 
@@ -87,6 +88,7 @@ func (p Prober) run(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, orDur(p.Timeout, 60*time.Second))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json", "--no-session-persistence")
+	cmd.Dir = p.Dir
 	cmd.Env = p.Env
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
