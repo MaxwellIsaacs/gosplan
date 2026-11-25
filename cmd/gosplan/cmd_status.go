@@ -66,6 +66,11 @@ func cmdStatus(args []string) int {
 		fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
 		return exitError
 	}
+	// The sandbox record is a file of the run directory, not a DB row.
+	if r.Sandbox, err = report.ReadSandbox(filepath.Join(dir, "runs", run)); err != nil {
+		fmt.Fprintf(os.Stderr, "gosplan status: %v\n", err)
+		return exitError
+	}
 	if *write {
 		if err := report.Write(filepath.Join(dir, "runs", run, "report.json"), r); err != nil {
 			fmt.Fprintf(os.Stderr, "gosplan status: write report: %v\n", err)

@@ -98,8 +98,15 @@ type Options struct {
 	OnRun, Continue string
 	Only            []string
 
-	budget *budgetSetup // resolved once by Run
-	spec   *spec.Spec   // the spec in memory (sidecar budget keys)
+	// Sandbox (OPERATION_IRONCLAD): "on", "off", or "" = off without the
+	// stderr line (library callers). SandboxOpts are the --sandbox-* values.
+	Sandbox     string
+	SandboxOpts SandboxOptions
+
+	budget     *budgetSetup  // resolved once by Run
+	sb         *sandboxSetup // the sandbox decision, set when the sandbox is on
+	envApplied bool          // [env] already applied (a sandboxed new run applies it before state.Open)
+	spec       *spec.Spec    // the spec in memory (sidecar budget keys)
 }
 
 // Outcome is how a run ended. Reason is the halt reason (see
@@ -125,6 +132,8 @@ var Defaults = Options{
 
 	MaxVerifyErrors: 3,                           // policy (spec §12.3)
 	StallQuietMax:   driver.DefaultStallQuietMax, // policy (spec §12.5)
+
+	SandboxOpts: SandboxDefaults,
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -164,6 +173,17 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.Mutation != MutationAdvisory && o.Mutation != MutationOff {
 		return o, fmt.Errorf("--mutation must be %q or %q, got %q", MutationAdvisory, MutationOff, o.Mutation)
+	}
+	switch o.Sandbox {
+	case "", SandboxOn, SandboxOff:
+	default:
+		return o, fmt.Errorf("--sandbox must be on or off, got %q", o.Sandbox)
+	}
+	o.SandboxOpts = o.SandboxOpts.withDefaults(o.StallTimeout)
+	if o.Sandbox == SandboxOn {
+		if err := o.SandboxOpts.validate(); err != nil {
+			return o, err
+		}
 	}
 	if o.Stdout == nil {
 		o.Stdout = io.Discard
@@ -379,6 +399,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return Outcome{}, errors.New("--only needs --on-run RUN (the run whose passed work it builds on)")
 	}
 
+	// The sandbox decision comes before anything is written (spec §8).
+	if err := startSandbox(ctx, &opt); err != nil {
+		return Outcome{}, err
+	}
+
 	store, err := state.Open(filepath.Join(opt.StateDir, "gosplan.db"))
 	if err != nil {
 		return Outcome{}, err
@@ -502,6 +527,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return Outcome{}, err
 	}
 	defer unlock()
+	if err := writeSandboxRecord(runDir, newSandboxRecord(opt)); err != nil {
+		return Outcome{}, fmt.Errorf("sandbox record: %w", err)
+	}
 	fmt.Fprintf(opt.Stderr, "gosplan run: run %s, state %s\n", run, opt.StateDir)
 
 	gate, bnotes, err := newBudgetGate(opt, store, run, runDir)
@@ -601,6 +629,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return out, err
 	}
 	rep.Notes = append(rep.Notes, notes...)
+	if err := fillSandbox(&rep, runDir); err != nil {
+		return out, err
+	}
 	out.ReportPath = filepath.Join(runDir, "report.json")
 	if err := report.Write(out.ReportPath, rep); err != nil {
 		return out, err
@@ -625,6 +656,9 @@ func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.
 		return out, err
 	}
 	rep.Notes = append(rep.Notes, notes...)
+	if err := fillSandbox(&rep, runDir); err != nil {
+		return out, err
+	}
 	fmt.Fprint(opt.Stdout, report.Text(rep, now))
 	return out, nil
 }
@@ -634,7 +668,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 	win chan<- []state.WindowObservation) reconcile.Config {
 	base := os.Environ()
 	turns := sidecarMaxTurns(sp)
-	return reconcile.Config{
+	cfg := reconcile.Config{
 		Run:               run,
 		Project:           opt.Project,
 		WorktreeRoot:      filepath.Join(opt.StateDir, "worktrees"),
@@ -720,6 +754,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			}
 		},
 	}
+	return sandboxConfig(opt, cfg, run, runDir) // the sandbox's one hook (3.a wires it)
 }
 
 // sign writes the DSSE envelope for one verdict and records its path.
