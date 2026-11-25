@@ -193,9 +193,10 @@ they are missing the check fails with one line saying so.
 
 - No service. The module installs wrappers and a config file; it does not
   run `gosplan run` for you.
-- No sandbox. Workers run as the orchestrator's uid; see
-  [trust-until-d7.md](trust-until-d7.md). Pinning `claude` does not restrict
-  what the worker can run.
+- The worker sandbox needs `bwrap`, `pasta` and `nft` on `PATH`, which the
+  wrappers do not add; see [sandbox.md](sandbox.md) (on NixOS:
+  `nix shell nixpkgs#bubblewrap nixpkgs#passt nixpkgs#nftables`). Pinning
+  `claude` does not restrict what the worker can run; the sandbox does.
 - `x86_64-linux` only.
 - The bash harness (nightrunner) keeps its own package and its own `claude`
   pin; this flake does not touch them.

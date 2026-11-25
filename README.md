@@ -45,7 +45,7 @@ nobody could check. This one checks.
 | Orchestrator (`gosplan run`, `gosplan status`) | On `main` |
 | Budget governor (`gosplan budget`, `--budget`) | On `main`; observe-only by default |
 | Nix flake and module | Built on this branch, see [docs/nix.md](docs/nix.md) |
-| Worker sandbox | Not started; workers share the orchestrator's uid, see [docs/trust-until-d7.md](docs/trust-until-d7.md) |
+| Worker sandbox | On by default (bubblewrap); see [docs/sandbox.md](docs/sandbox.md). `--sandbox off` runs are described in [docs/trust-until-d7.md](docs/trust-until-d7.md) |
 
 First large real run (2026-11-10, a 21-task web app spec): 13 tasks passed
 and integrated, 12 of them on the first attempt, then one task failed three
@@ -113,9 +113,20 @@ The SQLite store uses `modernc.org/sqlite`, so the binary builds with
 
 ## Trust boundary
 
-Workers run as the same uid as `gosplan run` until the sandbox is built.
+Workers run in the sandbox below unless you pass `--sandbox off`.
 [docs/trust-until-d7.md](docs/trust-until-d7.md) lists what is defended,
-what is detected and what is still open.
+what is detected and what is still open for `--sandbox off` runs.
+
+## Sandbox
+
+`gosplan run` runs workers, the verify commands on their code and mutation
+runs inside bubblewrap by default, and refuses to start rather than run
+unsandboxed. `--sandbox off` (or `GOSPLAN_SANDBOX=off`) opts out. Set up the
+credential once: run `claude setup-token`, then
+`export CLAUDE_CODE_OAUTH_TOKEN=...` (keep it in a file only you can read,
+sourced by your shell). Needs `bwrap`, and `pasta` and `nft` for the default
+network mode. Everything else, including what the sandbox does not protect, is
+in [docs/sandbox.md](docs/sandbox.md).
 
 `internal/verify`, `internal/gitx` and `testdata/golden` change only by
 human-reviewed commits.
@@ -125,8 +136,8 @@ human-reviewed commits.
 1. ~~Merge the budget governor.~~ Done.
 2. ~~Nix: one flake, one pinned `claude`, the project's dev shell as the
    worker and verifier environment.~~ Done on this branch.
-3. Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
-   reach.
+3. ~~Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
+   reach.~~ Done (IRONCLAD); see [docs/sandbox.md](docs/sandbox.md).
 4. Bisecting integration, fresh-context retries, a stall watchdog, an
    offline evidence bundle.
 5. Open-source release, with `verify` usable on its own.
