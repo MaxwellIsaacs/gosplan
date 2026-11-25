@@ -1,0 +1,7 @@
+table inet gosplan {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    oifname "lo" accept
+    ip  daddr { 100.100.100.100 } meta l4proto { tcp, udp } th dport 53 accept
+  }
+}
