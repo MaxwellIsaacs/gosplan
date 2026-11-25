@@ -1,5 +1,30 @@
 # Trust model until D7: workers share the orchestrator's uid
 
+**Since IRONCLAD the sandbox is on by default** (see [sandbox.md](sandbox.md)),
+and with it on most of "Still open until D7" below is closed. The rest of this
+document describes `--sandbox off` runs (and `--sandbox-net host`, for the
+local-services part). What the sandbox does to each "Still open" item:
+
+| Still open until D7 | with the sandbox on |
+|---|---|
+| Ended runs are not re-checked | still open: it is the orchestrator's own logic, not a boundary issue |
+| Consistent forgery of DB and log while `gosplan run` is down | closed: the state directory is not in the worker's view |
+| Forging the spec with the DB and the log | closed: the state and spec directories are not in the view |
+| Denial of service | partly: processes die with the attempt and `--sandbox-memory-max`/`--sandbox-tasks-max` bound a fork bomb; disk exhaustion through the workspace and a worker that halts its own run by failing remain open |
+| The project repo's shared object store, refs and config | closed for writing: the store is read-only and the worker has a repository of its own; still open for reading every object of the store |
+| Forging lease identity | closed: no access to `gosplan.db`; a worker's processes cannot outlive the attempt |
+| Escaping the process group | closed: a PID namespace dies with the attempt, `setsid()` included |
+| Git inside the worker's worktree | closed: the orchestrator never runs git in a directory a worker wrote; commits come back as a bundle extracted in a sandbox and fetched with fsck |
+| The attest key file | closed: not in the view (unless you expose it, which is refused) |
+| Reading other tasks' worktrees and the spec | closed: not in the view; the worker sees only that its own path exists |
+| The pinned `claude` store path is readable | still open: the system roots are read-only in the view, and the worker can run any binary in them |
+| Forged budget rows, `attempts` history, `budget.toml`, budget state on resume | closed: all live in the state directory, not in the view |
+| Consistent rewrite of `budget.jsonl` | closed while no worker can reach the state directory; still not detected after the fact |
+
+Newly in scope and still open (the inference credential in the worker's
+environment, exfiltration over the allowed internet, the kernel) are listed in
+[sandbox.md, "Still open"](sandbox.md#still-open).
+
 Until D7 gives workers a separate uid (and a cgroup), every `claude` worker
 runs as the same OS user as `gosplan run`. A worker that wants to can read and
 write anything that user can reach: `gosplan.db`, `events.jsonl`, the state

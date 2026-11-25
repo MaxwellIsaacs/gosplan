@@ -32,6 +32,15 @@ Know this before you write anything; every rule below follows from it.
 - **The worktree** holds the project at the run base with the verified heads
   of every dependency merged in. Nothing from tasks that are not
   dependencies, and nothing that failed.
+- **Workers and verify commands run sandboxed** (`docs/sandbox.md`). The
+  worker has a repository of its own and sees the system roots, its
+  workspace, an empty home and what the operator passes with
+  `--sandbox-ro/-rw`. The project's verify commands see only their export,
+  a fresh `HOME`, the system roots and those paths, each command in a fresh
+  export and home, with no network beyond `--sandbox-verify-net`. A spec whose
+  gates need a toolchain under `~` (`~/.cargo`, `~/go`, a language server)
+  must say which `--sandbox-ro` the operator passes. A toolchain from
+  `~/.nix-profile` or `/nix/store` needs nothing.
 - **Only commits count.** The head is resolved when the worker exits.
   Uncommitted work is lost.
 - **Retries start fresh.** Attempt 2 starts from a clean reset of the task
