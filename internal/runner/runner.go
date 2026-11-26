@@ -389,7 +389,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	var sub *subset
 	var onBase string
 	if opt.OnRun != "" {
-		st, err := loadOnRun(ctx, store, opt.Project, opt.OnRun)
+		st, err := loadOnRun(ctx, store, opt.StateDir, opt.Project, opt.OnRun)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -410,7 +410,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 		if ok {
-			st, err := loadOnRun(ctx, store, opt.Project, s.OnRun)
+			st, err := loadOnRun(ctx, store, opt.StateDir, opt.Project, s.OnRun)
 			if err != nil {
 				return Outcome{}, err
 			}

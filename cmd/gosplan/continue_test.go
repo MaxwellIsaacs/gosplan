@@ -66,3 +66,43 @@ func TestRunE2EContinue(t *testing.T) {
 		t.Errorf("--only without a failed dep: exit %d\n%s", res.code, res.stderr)
 	}
 }
+
+// TestRunE2EContinueChained: a --continue of a continuation run. The first
+// run halts on 2.b; the second (--continue first) passes 2.b and fails 3.a;
+// the third (--continue second) runs 3.a alone. 3.a's other deps passed in
+// the first run, not the second: their work is in the base, so they are not
+// demanded in --only.
+func TestRunE2EContinueChained(t *testing.T) {
+	f := runNewFix(t, "e2e-spec")
+	runScenario(t, f.scn, "2.b", map[string][]map[string]any{"*": runCommitSteps("2.b", "BAD\n")})
+	f.mustExit(f.run("--mutation", "off"), 1)
+	first := f.report()
+
+	runScenario(t, f.scn, "2.b", map[string][]map[string]any{"*": runCommitSteps("2.b", "ok\n")})
+	runScenario(t, f.scn, "3.a", map[string][]map[string]any{"*": runCommitSteps("3.a", "BAD\n")})
+	f.exec(nil, f.args("--mutation", "off", "--continue", first.Run)...)
+	second := f.report()
+	if second.Run == first.Run || second.Status != "halted" || runTask(t, second, "2.b").Status != "passed" {
+		t.Fatalf("second run %s: %s, tasks %+v", second.Run, second.Status, second.Tasks)
+	}
+
+	runScenario(t, f.scn, "3.a", map[string][]map[string]any{"*": runCommitSteps("3.a", "ok\n")})
+	res := f.run("--mutation", "off", "--continue", second.Run)
+	f.mustExit(res, 0)
+	if !strings.Contains(res.stderr, "continuing run "+second.Run+": tasks 3.a") {
+		t.Errorf("stderr lacks the continuation line:\n%s", res.stderr)
+	}
+	third := f.report()
+	if third.Status != "complete" || len(third.Tasks) != 1 || third.Tasks[0].ID != "3.a" {
+		t.Fatalf("third run %s: %s, tasks %+v", third.Run, third.Status, third.Tasks)
+	}
+	if third.BaseSHA != second.IntegrationSHA {
+		t.Errorf("third run base %s, want the second run's integration tip %s", third.BaseSHA, second.IntegrationSHA)
+	}
+	tree := git(t, f.project, "ls-tree", "--name-only", third.IntegrationSHA)
+	for _, id := range []string{"1.a", "2.a", "2.b", "2.c", "3.a"} {
+		if !strings.Contains(tree, "fake-"+id+".txt") {
+			t.Errorf("integration tree lacks fake-%s.txt:\n%s", id, tree)
+		}
+	}
+}

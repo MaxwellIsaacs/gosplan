@@ -40,7 +40,20 @@ type onRunState struct {
 // loadOnRun reads an ended run of the same project and computes the base a
 // continuation starts from. Its passed heads are taken as recorded: they
 // were verified by that run, and the new run verifies only its own tasks.
-func loadOnRun(ctx context.Context, store *state.Store, project, id string) (onRunState, error) {
+//
+// When that run is itself a continuation (it has a subset.json), the tasks
+// it did not include passed in the run it built on, and their work is in
+// its base: they count as passed here too, so a --continue of a
+// continuation does not demand that they run again.
+func loadOnRun(ctx context.Context, store *state.Store, stateDir, project, id string) (onRunState, error) {
+	return loadOnRunSeen(ctx, store, stateDir, project, id, map[string]bool{})
+}
+
+func loadOnRunSeen(ctx context.Context, store *state.Store, stateDir, project, id string, seen map[string]bool) (onRunState, error) {
+	if seen[id] {
+		return onRunState{}, fmt.Errorf("--on-run %s: continuation cycle", id)
+	}
+	seen[id] = true
 	rr, err := store.GetRun(ctx, id)
 	if err != nil {
 		return onRunState{}, fmt.Errorf("--on-run %s: %w", id, err)
@@ -62,6 +75,19 @@ func loadOnRun(ctx context.Context, store *state.Store, project, id string) (onR
 		return tasks[i].ID < tasks[j].ID
 	})
 	st := onRunState{passed: map[string]bool{}}
+	if sub, ok, err := readSubset(filepath.Join(stateDir, "runs", id)); err != nil {
+		return onRunState{}, fmt.Errorf("--on-run %s: %w", id, err)
+	} else if ok && sub.OnRun != "" {
+		prev, err := loadOnRunSeen(ctx, store, stateDir, project, sub.OnRun, seen)
+		if err != nil {
+			return onRunState{}, err
+		}
+		for t := range prev.passed {
+			if !containsStr(sub.Only, t) {
+				st.passed[t] = true
+			}
+		}
+	}
 	var heads []string
 	for _, t := range tasks {
 		if t.Status == core.StatusPassed && t.HeadSHA != "" {
