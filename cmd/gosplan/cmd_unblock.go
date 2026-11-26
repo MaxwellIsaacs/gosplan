@@ -10,8 +10,12 @@ import (
 	"strings"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/lint"
 	"github.com/MaxwellIsaacs/gosplan/internal/runner"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 	"github.com/MaxwellIsaacs/gosplan/internal/state"
+	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
 // cmdUnblock implements `gosplan unblock`: it records the operator's answer
@@ -27,6 +31,7 @@ func cmdUnblock(args []string) int {
 	task := fs.String("task", "", "the blocked or failed task")
 	answer := fs.String("answer", "", "the answer, as text")
 	answerFile := fs.String("answer-file", "", "read the answer from this file (- for stdin)")
+	force := fs.Bool("force", false, "record the answer even if it names paths the task's gates would reject (recorded as warnings)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
 	}
@@ -116,13 +121,33 @@ func cmdUnblock(args []string) int {
 	if reason == "" {
 		reason = row.LastFailure
 	}
+	// The answer must be possible under the task's gates: an answer that
+	// tells the worker to edit a locked or protected test only blocks the
+	// task again. The gates are read as the verifier reads them: the config
+	// at the run base and the task's sidecar.
+	problems, gerr := answerProblems(ctx, rr, *row, text)
+	if gerr != nil {
+		fmt.Fprintf(os.Stderr, "gosplan unblock: warning: could not check the answer against %s's gates: %v\n", *task, gerr)
+	}
+	var warnings []string
+	if len(problems) > 0 {
+		for _, p := range problems {
+			warnings = append(warnings, p.String())
+		}
+		if !*force {
+			fmt.Fprintf(os.Stderr, "gosplan unblock: the answer names paths task %s cannot change; it would block again:\n  %s\nfix the test in a human commit and `gosplan run --continue %s --base <fix>`, add the file to %s's supersedes_tests, or pass --force to record the answer anyway\n",
+				*task, strings.Join(warnings, "\n  "), run, *task)
+			return exitError
+		}
+		fmt.Fprintf(os.Stderr, "gosplan unblock: warning (--force): the answer names paths task %s cannot change:\n  %s\n", *task, strings.Join(warnings, "\n  "))
+	}
 	runDir := filepath.Join(dir, "runs", run)
 	_, had, err := runner.ReadAnswer(runDir, *task)
 	if err != nil {
 		return fail("%v", err)
 	}
 	if err := runner.WriteAnswer(runDir, runner.Answer{
-		Task: *task, Run: run, BlockedReason: reason, Answer: text, Time: s.Now().UTC(),
+		Task: *task, Run: run, BlockedReason: reason, Answer: text, Time: s.Now().UTC(), Warnings: warnings,
 	}); err != nil {
 		return fail("%v", err)
 	}
@@ -133,4 +158,39 @@ func cmdUnblock(args []string) int {
 	fmt.Printf("gosplan unblock: %s for %s in run %s\n", verb, *task, run)
 	fmt.Printf("next: gosplan run --spec %s --project %s --continue %s\n", rr.SpecDir, rr.Project, run)
 	return exitPass
+}
+
+// answerProblems checks text against the gates task row had in rr: locked
+// and protected globs from nightrunner.toml at the run base, the tree at
+// that base, and the task's sidecar (scope, supersedes_tests,
+// allow_new_protected) from the spec dir the run was imported from. An
+// error means the check could not run, not that the answer is wrong.
+func answerProblems(ctx context.Context, rr state.RunRow, row state.TaskRow, text string) ([]lint.AnswerProblem, error) {
+	repo := gitx.Repo{Dir: rr.Project}
+	cfg, err := verify.LoadConfig(repo, rr.BaseSHA)
+	if err != nil {
+		return nil, err
+	}
+	files, err := repo.ListFiles(rr.BaseSHA)
+	if err != nil {
+		return nil, err
+	}
+	g := lint.AnswerGates{Files: map[string]bool{}, Locked: cfg.LockedPaths(), Protected: cfg.Protected(),
+		Scope: row.Scope, AllowNewProtected: row.AllowNewProtected}
+	for _, f := range files {
+		g.Files[f] = true
+	}
+	// supersedes_tests lives only in the sidecar; the spec may have changed
+	// since the run, which is what a continuation reads too.
+	if sp, err := spec.Load(rr.SpecDir); err == nil {
+		for _, t := range sp.Tasks {
+			if t.ID == row.ID {
+				g.SupersedesTests = t.SupersedesTests
+			}
+		}
+	} else {
+		fmt.Fprintf(os.Stderr, "gosplan unblock: warning: spec %s: %v (supersedes_tests not considered)\n", rr.SpecDir, err)
+	}
+	_ = ctx
+	return lint.CheckAnswer(text, g), nil
 }

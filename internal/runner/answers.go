@@ -27,6 +27,9 @@ type Answer struct {
 	BlockedReason string    `json:"blocked_reason"` // what the worker said, as recorded
 	Answer        string    `json:"answer"`
 	Time          time.Time `json:"time"`
+	// Warnings are the paths the answer names that the task's gates would
+	// reject, recorded when the operator passed --force past the check.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func answerPath(runDir, task string) string {
