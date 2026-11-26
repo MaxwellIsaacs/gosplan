@@ -645,3 +645,9 @@ gosplan budget calibrate --state-dir <state> [--json]        # estimate and proj
 gosplan verify-attestation --envelope ... --pubkey ... --tree ...
 git -C <project> log gosplan/<run>/integration
 ```
+
+A run whose status is `running` but whose `<run>/lock` no process holds
+had its orchestrator die without recording an end. `gosplan status` says
+`orphaned:` and prints the `gosplan run --spec --project --run` command
+that resumes it; the lost attempt is refunded on resume (`lost`, no
+attempt used, bounded by the cross-restart infra limit).

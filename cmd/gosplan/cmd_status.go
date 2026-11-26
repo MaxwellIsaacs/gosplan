@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/runner"
 	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
@@ -82,6 +83,12 @@ func cmdStatus(args []string) int {
 		return exitPass
 	}
 	fmt.Print(report.Text(r, now))
+	if r.Status == "running" && !runner.RunLockHeld(filepath.Join(dir, "runs", run)) {
+		// The DB says running but no process holds the run lock: the
+		// orchestrator died without recording an end (audit 2026-11-26:
+		// IRONCLAD sat dead about 95 h, a standby run said running for good).
+		fmt.Printf("\norphaned: no gosplan run holds this run's lock, so its orchestrator is gone. Resume it (lost attempts are refunded):\n  gosplan run --spec %s --project %s --run %s\n", r.SpecDir, r.Project, run)
+	}
 	lastFailure := map[string]string{}
 	if rows, err := s.ListTasks(ctx, run); err == nil {
 		for _, t := range rows {

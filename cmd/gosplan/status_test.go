@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -131,5 +132,30 @@ func TestStatusWriteReport(t *testing.T) {
 	var r struct{ Schema string }
 	if err := json.Unmarshal(b, &r); err != nil || r.Schema != "gosplan.run-report/v1" {
 		t.Errorf("report.json: %v %s", err, b)
+	}
+}
+
+// A run recorded running whose lock nobody holds is reported orphaned with
+// the resume command; with the lock held (a live gosplan run) it is not.
+func TestStatusOrphanedRun(t *testing.T) {
+	d := statusSeed(t)
+	code, out := statusRun(t, "--state-dir", d, "--run", "20261028-031500-bbbb")
+	if code != 0 || !strings.Contains(out, "orphaned:") || !strings.Contains(out, "--run 20261028-031500-bbbb") {
+		t.Fatalf("unlocked running run: exit %d, want an orphaned line:\n%s", code, out)
+	}
+	runDir := filepath.Join(d, "runs", "20261028-031500-bbbb")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(runDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if code, out = statusRun(t, "--state-dir", d, "--run", "20261028-031500-bbbb"); code != 0 || strings.Contains(out, "orphaned:") {
+		t.Fatalf("locked running run: exit %d, must not say orphaned:\n%s", code, out)
 	}
 }

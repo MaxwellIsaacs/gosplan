@@ -323,6 +323,18 @@ func lockRun(runDir, run string, create bool) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
+// RunLockHeld reports whether a live gosplan run holds <runDir>/lock. A
+// run never locked (no lock file) is not held. It takes and drops the lock
+// when free, so it must not be called by the run itself.
+func RunLockHeld(runDir string) bool {
+	unlock, err := lockRun(runDir, filepath.Base(runDir), false)
+	if err != nil {
+		return true
+	}
+	unlock()
+	return false
+}
+
 // loadKey applies the --attest-key / --require-attest rules.
 func loadKey(opt Options) (ed25519.PrivateKey, []string, error) {
 	if opt.AttestKey == "" {
