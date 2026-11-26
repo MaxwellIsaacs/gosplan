@@ -94,9 +94,12 @@ type Options struct {
 
 	// Continuation runs. OnRun: build on that ended run's passed work (its
 	// integration tip), running only the tasks in Only. Continue: OnRun with
-	// Only = every task that did not pass in it.
+	// Only = every task that did not pass in it. With BaseExplicit, BaseRef
+	// replaces the integration tip as the base, if it descends from it
+	// (a human fix committed on top of the ended run's work).
 	OnRun, Continue string
 	Only            []string
+	BaseExplicit    bool // --base was given on the command line
 
 	budget *budgetSetup // resolved once by Run
 	spec   *spec.Spec   // the spec in memory (sidecar budget keys)
@@ -388,6 +391,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	// the spec the same way, from its subset.json.
 	var sub *subset
 	var onBase string
+	var cont *state.Continuation
 	if opt.OnRun != "" {
 		st, err := loadOnRun(ctx, store, opt.Project, opt.OnRun)
 		if err != nil {
@@ -403,7 +407,30 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 		sub, onBase = &subset{OnRun: opt.OnRun, Only: only}, st.base
-		fmt.Fprintf(opt.Stderr, "gosplan run: continuing run %s: tasks %s on %s\n", opt.OnRun, strings.Join(only, " "), short(onBase))
+		cont = &state.Continuation{OnRun: opt.OnRun, OnRunBase: st.base}
+		how := ""
+		if opt.BaseExplicit {
+			// A human fix (a corrected locked or protected test, say) can
+			// only enter a continuation on top of the ended run's work:
+			// the new base must fast-forward from the integration tip, or
+			// the passed heads the continuation relies on are not in it.
+			nb, err := (wt.Git{}).ResolveCommit(ctx, opt.Project, opt.BaseRef)
+			if err != nil {
+				return Outcome{}, err
+			}
+			ok, err := (wt.Git{}).IsAncestor(ctx, opt.Project, st.base, nb)
+			if err != nil {
+				return Outcome{}, fmt.Errorf("--base %s: %w", opt.BaseRef, err)
+			}
+			if !ok {
+				return Outcome{}, fmt.Errorf("--base %s (%s) does not descend from run %s's integration tip %s; a continuation's base must fast-forward from the ended run's passed work (commit the fix on top of %s, or start a new run without --continue)",
+					opt.BaseRef, short(nb), opt.OnRun, short(st.base), short(st.base))
+			}
+			onBase, how = nb, fmt.Sprintf(" (--base %s, descends from %s)", opt.BaseRef, short(st.base))
+		}
+		fmt.Fprintf(opt.Stderr, "gosplan run: continuing run %s: tasks %s on %s%s\n", opt.OnRun, strings.Join(only, " "), short(onBase), how)
+	} else if opt.BaseExplicit && opt.RunID != "" {
+		return Outcome{}, errors.New("--base is for a new run; --run resumes on the base the run was imported with")
 	} else if opt.RunID != "" {
 		s, ok, err := readSubset(filepath.Join(opt.StateDir, "runs", opt.RunID))
 		if err != nil {
@@ -443,7 +470,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		}
 		notes = append(notes, pnotes...)
 		run = newRunID(store.Now())
-		if err := store.ImportRun(ctx, run, opt.Project, base, sp); err != nil {
+		if err := store.ImportRunFrom(ctx, run, opt.Project, base, sp, cont); err != nil {
 			return Outcome{}, err
 		}
 		if err := store.ImportBudgetTasks(ctx, run, sp); err != nil {

@@ -70,7 +70,7 @@ func cmdRun(args []string) int {
 	fs.StringVar(&o.Project, "project", "", "project git repo")
 	fs.StringVar(&o.StateDir, "state-dir", "", "state directory (default $XDG_STATE_HOME/gosplan/<project>-<hash>)")
 	d := runner.Defaults
-	fs.StringVar(&o.BaseRef, "base", d.BaseRef, "base ref of a new run, resolved once to a full SHA")
+	fs.StringVar(&o.BaseRef, "base", d.BaseRef, "base ref of a new run, resolved once to a full SHA; with --continue/--on-run it must descend from the ended run's integration tip")
 	fs.StringVar(&o.RunID, "run", "", "resume this run id")
 	fs.IntVar(&o.MaxParallel, "max-parallel", d.MaxParallel, "most tasks running or verifying at once")
 	fs.IntVar(&o.MaxAttempts, "max-attempts", d.MaxAttempts, "attempts per task")
@@ -113,6 +113,8 @@ func cmdRun(args []string) int {
 			o.ClaudeExplicit = true
 		case "gosplan-bin":
 			o.GosplanBinExplicit = true
+		case "base":
+			o.BaseExplicit = true
 		}
 	})
 	if fs.NArg() > 0 {

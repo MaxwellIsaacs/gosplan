@@ -229,6 +229,12 @@ func (g Git) mergeOne(ctx context.Context, project, cur, h string) (string, erro
 	return sha, requireSHA("merge commit", sha)
 }
 
+// IsAncestor reports whether a is an ancestor of (or equal to) b: b
+// fast-forwards from a.
+func (g Git) IsAncestor(ctx context.Context, project, a, b string) (bool, error) {
+	return g.isAncestor(ctx, project, a, b)
+}
+
 // isAncestor reports whether a is an ancestor of (or equal to) b.
 func (g Git) isAncestor(ctx context.Context, project, a, b string) (bool, error) {
 	_, err := g.git(ctx, project, "merge-base", "--is-ancestor", a, b)
