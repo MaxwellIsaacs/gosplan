@@ -64,6 +64,12 @@ func Args(req core.VerifyRequest) []string {
 	for _, s := range req.SupersedesTests {
 		a = append(a, "--supersedes-tests", s)
 	}
+	for _, s := range req.StubPinsSuperseded {
+		a = append(a, "--stub-pins-superseded", s)
+	}
+	for _, s := range req.StubPinsEditable {
+		a = append(a, "--stub-pins-editable", s)
+	}
 	a = append(a, "--json")
 	if req.EventLog != "" {
 		a = append(a, "--log", req.EventLog)

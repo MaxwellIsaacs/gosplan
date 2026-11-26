@@ -134,7 +134,7 @@ func TestLintFindsMarkersAndWaivers(t *testing.T) {
 func TestLintLockedIsNeverWaived(t *testing.T) {
 	proj, base := project(t, map[string]string{
 		"nightrunner.toml":            toml,
-		"conformance/fixture_test.go": "package c\n// stub\n",
+		"conformance/fixture_test.go": "package c\n// want \"not built yet\"\n",
 	})
 	sp := specDir(t, map[string]string{"1.a": "x", "2.a": "y"},
 		map[string]string{"2.a": "supersedes_tests = [\"conformance/**\"]\n"})

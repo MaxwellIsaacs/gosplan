@@ -1467,9 +1467,11 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			req: core.VerifyRequest{
 				Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, Attempt: ref.Attempt,
 				Base: base, Head: t.HeadSHA, Scope: t.Scope, AllowNewProtected: t.AllowNewProtected,
-				SupersedesTests: r.supersedesTests(t.ID),
-				EventLog:        r.cfg.EventLog,
-				LogsDir:         filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
+				SupersedesTests:    r.supersedesTests(t.ID),
+				StubPinsSuperseded: r.othersSupersede(t.ID),
+				StubPinsEditable:   r.othersScope(t.ID),
+				EventLog:           r.cfg.EventLog,
+				LogsDir:            filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
 			},
 		}
 		r.mu.Lock()
@@ -2063,6 +2065,42 @@ func firstLine(s string) string {
 		s = s[:i]
 	}
 	return headBytes(s, 200)
+}
+
+// othersSupersede returns the supersedes_tests globs of every task but this
+// one: a test this task adds may pin a stub only where a later task is
+// declared to replace it.
+func (r *Reconciler) othersSupersede(task string) []string {
+	if r.cfg.Spec == nil {
+		return nil
+	}
+	var out []string
+	for _, t := range r.cfg.Spec.Tasks {
+		if t.ID != task {
+			out = append(out, t.SupersedesTests...)
+		}
+	}
+	return out
+}
+
+// othersScope returns the scope globs of every task but this one, "**" for
+// an unrestricted task: a new test file this task adds may pin a stub only
+// where some other task could edit it.
+func (r *Reconciler) othersScope(task string) []string {
+	if r.cfg.Spec == nil {
+		return nil
+	}
+	var out []string
+	for _, t := range r.cfg.Spec.Tasks {
+		switch {
+		case t.ID == task:
+		case t.Scope == nil:
+			out = append(out, "**")
+		default:
+			out = append(out, t.Scope...)
+		}
+	}
+	return out
 }
 
 // supersedesTests returns the task's sidecar supersedes_tests globs from the

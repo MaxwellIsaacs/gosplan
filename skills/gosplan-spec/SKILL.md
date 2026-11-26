@@ -189,7 +189,9 @@ Guidelines:
      ("not built yet" + exit 1, a `501`, a `[data-stub]` attribute, the
      exact current table set, `todo!()`) blocks every later task that must
      make it real. `gosplan run` refuses to start on such a test
-     (preflight, "stub-pinning"); check a spec with
+     (preflight, "stub-pinning"), and a task that ADDS one fails
+     `protected_paths` unless a later task's `supersedes_tests` (protected)
+     or scope (other test files) covers it; check a spec with
      `gosplan lint --spec DIR --project DIR` before handing it over. Write
      tier-1 tests about what stays true (the dispatcher routes to the
      module, the table `users` exists), not about what the stub says today.

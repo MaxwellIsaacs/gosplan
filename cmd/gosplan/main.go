@@ -70,7 +70,7 @@ func cmdVersion(args []string) int {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--supersedes-tests GLOB ...] [--cache DIR] [--logs DIR] [--json]
+  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--supersedes-tests GLOB ...] [--stub-pins-superseded GLOB ...] [--stub-pins-editable GLOB ...] [--cache DIR] [--logs DIR] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
   gosplan replay --log FILE --state FILE --check [--budget-log FILE]
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
@@ -107,8 +107,10 @@ func cmdVerify(args []string) int {
 	runID := fs.String("run", "", "run id for the event envelope (default: generated); needs --log")
 	taskBase := fs.String("task-base", "", "base SHA the attempt launched from; writes a launch event; needs --log")
 	attempt := fs.Int("attempt", 0, "attempt number; writes a launch event; needs --log")
-	var scope, supersedes multiFlag
+	var scope, supersedes, stubPinsSup, stubPinsEd multiFlag
 	fs.Var(&scope, "scope", "writable path glob for the task (repeatable; omit for unrestricted)")
+	fs.Var(&stubPinsEd, "stub-pins-editable", "scope glob of another task (\"**\" if unrestricted): a new unprotected test there may pin a stub (repeatable; from the spec)")
+	fs.Var(&stubPinsSup, "stub-pins-superseded", "protected test glob another task's supersedes_tests covers: a new test there may pin a stub (repeatable; from the spec)")
 	fs.Var(&supersedes, "supersedes-tests", "protected test glob the task may modify (repeatable; from the task sidecar; never overrides locked paths)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
@@ -170,7 +172,7 @@ func cmdVerify(args []string) int {
 	defer stop()
 	v, err := verify.Run(ctx, verify.Options{
 		Repo: repo, Task: *task, Base: *base, Head: *head,
-		Scope: scopeArg, AllowNewProtected: *allowNew, SupersedesTests: []string(supersedes),
+		Scope: scopeArg, AllowNewProtected: *allowNew, SupersedesTests: []string(supersedes), StubPinsSuperseded: []string(stubPinsSup), StubPinsEditable: []string(stubPinsEd),
 		CacheDir: *cache, LogDir: *logs,
 	})
 	if err != nil {

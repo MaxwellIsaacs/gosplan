@@ -1,5 +1,6 @@
 // Package lint finds tests that pin provisional behaviour before a run
-// starts. A protected test (any *_test.go, tests/**, testdata/**, or a
+// starts (tests added during the run are caught by verify's protected_paths
+// gate, using the same markers from internal/stubpin). A protected test (any *_test.go, tests/**, testdata/**, or a
 // project protected glob) can be modified by no task unless that task's
 // sidecar lists it in supersedes_tests; a locked file by no task at all.
 // When such a test asserts a stub ("not built yet", a 501, a data-stub
@@ -27,42 +28,13 @@ import (
 
 	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/stubpin"
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
-// Marker is one provisional-behaviour pattern with the observed case it
-// comes from.
-type Marker struct {
-	Kind  string         // "stub_marker" or "exact_set"
-	RE    *regexp.Regexp // matched against each line, case-insensitively
-	Basis string         // the blocked run it was taken from, or "generic form"
-}
-
-// Policy: the marker list. Every stub_marker entry is the literal text that
-// pinned a stub in an audited GOSPLAN_BLOCKED run (named in Basis) or the
-// generic form of one; the exact_set entries are the assertion shapes that
-// pinned a whole collection (plates test_migrations.py: the exact table
-// set). No entry is here because it "might" matter. Add a row when a new
-// run blocks on text this list missed, with its basis; the lint prints the
-// basis next to each finding.
-var Markers = []Marker{
-	{"stub_marker", regexp.MustCompile(`(?i)not built yet`), "claude-hop: TestFndDispatch required every subcommand stub to print this and exit 1; 7 tier-2 tasks blocked"},
-	{"stub_marker", regexp.MustCompile(`(?i)not (yet )?implemented`), "standby: stubs_are_not_implemented_until_tier_two; generic form of 'not built yet'"},
-	{"stub_marker", regexp.MustCompile(`(?i)\bunimplemented\b`), "Rust unimplemented!() asserted by a tier-1 test (standby)"},
-	{"stub_marker", regexp.MustCompile(`\btodo!\s*\(`), "Rust todo!() asserted by a tier-1 test (standby)"},
-	{"stub_marker", regexp.MustCompile(`(?i)data-stub`), "sealed: e2e test required [data-stub=\"how\"] on routes later tasks make real"},
-	{"stub_marker", regexp.MustCompile(`\b501\b`), "HTTP 501 Not Implemented asserted for a stub route (generic form of sealed)"},
-	{"stub_marker", regexp.MustCompile(`(?i)\bstubs?\b`), "'stub' in a test or fixture name (standby, sealed)"},
-	{"stub_marker", regexp.MustCompile(`(?i)\bplaceholder\b`), "generic form: a placeholder value asserted as the answer"},
-	{"stub_marker", regexp.MustCompile(`(?i)coming soon`), "generic form: a 'coming soon' page asserted by an e2e test"},
-	// Exact-collection assertions: a literal list/set/map compared whole.
-	// Each needs a literal collection on the line, so a comparison against
-	// a computed value is not flagged.
-	{"exact_set", regexp.MustCompile(`assert\s.*==\s*[\[{(]|assert\s.*[\]})]\s*==|assert(Equal|CountEqual|ListEqual|SetEqual|DictEqual)\(.*[\[{]`), "plates: test_migrations.py asserted the exact table set; adding a table blocked"},
-	{"exact_set", regexp.MustCompile(`reflect\.DeepEqual\(.*(\[\]|map\[).*\{|cmp\.Diff\(.*(\[\]|map\[).*\{`), "Go form of the exact-set assertion"},
-	{"exact_set", regexp.MustCompile(`assert_eq!\(.*(vec!\[|\[\s*"|HashSet::from)`), "Rust form of the exact-set assertion"},
-	{"exact_set", regexp.MustCompile(`to(Strict)?Equal\(\s*[\[{]`), "JS/TS form of the exact-set assertion"},
-}
+// Markers is the shared marker list (internal/stubpin), re-exported so the
+// lint's callers and tests keep one name for it.
+var Markers = stubpin.Markers
 
 // Policy: file limits. A file over MaxFileBytes or with a NUL in its first
 // SniffBytes is skipped (recorded in Report.Skipped): fixtures that large,
@@ -115,9 +87,10 @@ func (r Report) Unwaived() []Finding {
 	return out
 }
 
-// Run lints the protected and project-locked files of project at base
-// (a full SHA) against sp. The default locked set (nightrunner.toml,
-// CLAUDE.md, .claude/**, ...) is configuration, not tests, and is not read.
+// Run lints the protected test files of project at base (a full SHA)
+// against sp; a protected file that is also locked is reported as locked.
+// Tests a task adds during the run are checked at that task's verify
+// (protected_paths), since they do not exist at the base.
 func Run(ctx context.Context, project, base string, sp *spec.Spec) (Report, error) {
 	rep := Report{Base: base}
 	if err := gitx.RequireFullSHA(base); err != nil {
@@ -142,14 +115,16 @@ func Run(ctx context.Context, project, base string, sp *spec.Spec) (Report, erro
 		if ctx.Err() != nil {
 			return rep, ctx.Err()
 		}
-		protection := ""
-		switch {
-		case matchAny(locked, p):
-			protection = "locked"
-		case matchAny(protected, p):
-			protection = "protected"
-		default:
+		// Only test files can pin behaviour: a file must match a protected
+		// glob (the default test globs or the project's). Locked docs and
+		// vendored reference code are prose, and on the claude-hop base they
+		// were all of the lint's false positives.
+		if !matchAny(protected, p) {
 			continue
+		}
+		protection := "protected"
+		if matchAny(locked, p) {
+			protection = "locked"
 		}
 		src, ok, err := repo.ShowFile(base, p)
 		if err != nil {
@@ -176,19 +151,12 @@ func Run(ctx context.Context, project, base string, sp *spec.Spec) (Report, erro
 			}
 		}
 		relevant := relevantTasks(sp, prompts, p)
-		for i, line := range strings.Split(src, "\n") {
-			for _, m := range Markers {
-				loc := m.RE.FindStringIndex(line)
-				if loc == nil {
-					continue
-				}
-				rep.Findings = append(rep.Findings, Finding{
-					Path: p, Line: i + 1, Kind: m.Kind, Marker: line[loc[0]:loc[1]], Basis: m.Basis,
-					Text: strings.TrimSpace(line), Protection: protection,
-					SupersededBy: supersededBy, Relevant: relevant,
-				})
-				break // one finding per line: the first marker in list order
-			}
+		for _, h := range stubpin.Scan(src) {
+			rep.Findings = append(rep.Findings, Finding{
+				Path: p, Line: h.Line, Kind: h.Kind, Marker: h.Marker, Basis: h.Basis,
+				Text: h.Text, Protection: protection,
+				SupersededBy: supersededBy, Relevant: relevant,
+			})
 		}
 	}
 	return rep, nil

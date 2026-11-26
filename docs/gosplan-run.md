@@ -136,19 +136,46 @@ later as failed attempts, and exits 2 listing every problem:
   to the export (`./scripts/check.sh`) are skipped.
 - **Stub pinning.** Every file at the base that matches a protected glob
   (`**/*_test.go`, `tests/**`, `**/testdata/**`, the project's
-  `[verify.protected]`) or a project `[verify.locked]` glob is read through
-  git and scanned for provisional-behaviour markers: `not built yet`,
-  `not implemented`, `unimplemented`, `todo!(`, `data-stub`, `501`, `stub`,
-  `placeholder`, `coming soon`, and exact-collection assertions
+  `[verify.protected]`) is read through git and scanned for
+  provisional-behaviour markers (one that is also locked is reported as
+  locked): `not built yet`, `not implemented`, `unimplemented`, `todo!(`,
+  `data-stub`, `StatusNotImplemented`/`501`, test names like
+  `stubs_are_..._until_tier_two`, `coming soon`, and exact-collection assertions
   (`assert x == {...}`, `assertEqual(..., [...])`, `reflect.DeepEqual(...,
   []T{...})`, `assert_eq!(..., vec![...])`, `toEqual([...])`). Each marker
-  in the list (`internal/lint.Markers`) names the blocked run it was taken
+  in the list (`internal/stubpin.Markers`) names the blocked run it was taken
   from. A finding means a later task that makes the stub real would fail
   `protected_paths` and block; the 2026-11-26 audit found about 15 of 19
   `GOSPLAN_BLOCKED` events were this. A finding is **waived** only when some
   task's `supersedes_tests` covers the file (below); a locked file is never
   waived. Unwaived findings refuse the run, listed as `file:line`. Files
-  over 1 MiB or binary are skipped and counted.
+  over 1 MiB or binary are skipped and counted. Bare `stub` and
+  `placeholder` are not markers: they name test doubles far more often
+  than pins. Tests a task adds during the run are checked at its verify
+  (next section).
+
+### Stub pins added during the run (`protected_paths`)
+
+Most audited pins did not exist at the base: a tier-1 task wrote them
+(claude-hop 1.b's `TestFndDispatch`, sealed 1.a's e2e skeleton). So
+`gosplan verify` also scans every file the task **adds** that is a
+protected test, or an unprotected test file (`internal/stubpin.TestFileGlobs`:
+`*.spec.*`, `*.test.*`, `test_*.py`, `e2e/**`, `__tests__/**` and similar),
+for the `stub_marker` markers. A hit fails `protected_paths` with
+`file:line "marker"`, so the worker rewrites the test on its retry
+instead of tier 2 blocking on it, unless some later task could change it:
+
+- a protected test passes when another task's `supersedes_tests` covers it
+  (`--stub-pins-superseded GLOB`, from the spec);
+- an unprotected test file passes when another task's scope covers it
+  (`--stub-pins-editable GLOB`, `**` for an unrestricted task).
+
+A line containing `stubpin:ok` is skipped: the escape for a test of lasting
+behaviour that reads like a stub (`"not implemented on windows"`), visible
+in review. Replayed on the audited runs, claude-hop 1.b fails at
+`v4_foundation_test.go:174 "not built yet"` (7 tier-2 blocks avoided).
+Sealed 1.a passes, correctly: 2.a had the e2e file in scope but was not
+asked to change it, which is a spec defect no gate can see.
 - **Disk.** The state dir's and the project's filesystems each have at
   least `--min-free-disk` free (a warning under twice it).
 
