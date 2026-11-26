@@ -273,7 +273,7 @@ func parseDeadline(v string, now time.Time) (time.Time, error) {
 // defaultSandbox is the built-in default of --sandbox when neither the flag
 // nor GOSPLAN_SANDBOX is given. OPERATION_IRONCLAD task 3.a flips it to
 // runner.SandboxOn; the -sandbox help shows it as the flag's default.
-const defaultSandbox = runner.SandboxOff
+const defaultSandbox = runner.SandboxOn
 
 // envSandbox sets the --sandbox default when the flag is absent.
 const envSandbox = "GOSPLAN_SANDBOX"

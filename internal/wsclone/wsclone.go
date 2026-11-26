@@ -478,6 +478,14 @@ func (w *Workspace) runSandboxed(ctx context.Context, prof sandbox.Profile, stdo
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append([]string(nil), w.o.Env...)
+	if prof.Scope != nil {
+		// systemd-run --user needs the user bus; Argv unsets both inside (spec 3.4).
+		for _, n := range []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+			if v := os.Getenv(n); v != "" {
+				cmd.Env = append(cmd.Env, n+"="+v)
+			}
+		}
+	}
 	cmd.Dir = w.o.ExtractRoot
 	cmd.Stdout = stdout
 	cmd.Stderr = io.Discard

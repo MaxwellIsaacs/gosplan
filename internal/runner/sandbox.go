@@ -22,7 +22,6 @@ import (
 
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
 	"github.com/MaxwellIsaacs/gosplan/internal/driver"
-	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
 	"github.com/MaxwellIsaacs/gosplan/internal/sandbox"
 	"github.com/MaxwellIsaacs/gosplan/internal/wt"
 )
@@ -154,6 +153,7 @@ type sandboxSetup struct {
 	net, verifyNet                string // resolved: host | none | pasta
 	credSource                    string
 	uid, gid                      int
+	rules                         string // <run dir>/sandbox.nft, set once the run dir exists
 }
 
 // newSandboxSetup computes the parts that need no probe: System, the shim,
@@ -200,7 +200,6 @@ func credOptions(opt Options) sandbox.CredOptions {
 	return sandbox.CredOptions{
 		Mode: opt.SandboxOpts.Credential, Getenv: os.Getenv, ClaudeDir: claudeDir(),
 		MinLife: opt.SandboxOpts.TokenMinLife, Now: time.Now,
-		// The refresher (the prober run once, spec §6.4) is wired by 3.a.
 	}
 }
 
@@ -419,6 +418,16 @@ func lookTool(name string) (string, error) {
 	return filepath.EvalSymlinks(p)
 }
 
+// lookToolAs resolves a tool to an absolute path without evaluating
+// symlinks (the tool's behaviour depends on the name it is run by).
+func lookToolAs(name string) (string, error) {
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(p)
+}
+
 // extraMounts are the --sandbox-ro/-rw mounts, at their host paths.
 func extraMounts(s SandboxOptions) []sandbox.Mount {
 	var m []sandbox.Mount
@@ -460,7 +469,9 @@ func decideSandbox(ctx context.Context, opt *Options) error {
 		return unavailable("claude %s is not inside the sandbox view (add its directory with --sandbox-ro)", sb.claude)
 	}
 	if s.Net == NetAuto || sb.net == sandbox.NetPasta || sb.verifyNet == sandbox.NetPasta {
-		if sb.pasta, err = lookTool(s.Pasta); err != nil {
+		// pasta is passt under another name and picks its mode from argv[0]:
+		// the symlink must not be resolved.
+		if sb.pasta, err = lookToolAs(s.Pasta); err != nil {
 			return unavailable("pasta (--sandbox-net %s): %v", s.Net, err)
 		}
 		if sb.nft, err = lookTool(s.Nft); err != nil {
@@ -538,7 +549,7 @@ func probeSandbox(ctx context.Context, opt Options, sb *sandboxSetup) error {
 func (sb *sandboxSetup) baseProfile(opt Options, net string) sandbox.Profile {
 	return sandbox.Profile{
 		Bwrap: sb.bwrap, System: sb.system, Net: net, Pasta: sb.pasta, Nft: sb.nft,
-		UID: sb.uid, GID: sb.gid, Shim: sb.shim,
+		UID: sb.uid, GID: sb.gid, Shim: sb.shim, RulesFile: sb.rules, RootRO: true,
 	}
 }
 
@@ -793,14 +804,6 @@ func newSandboxLauncher(opt Options, sb *sandboxSetup, run, runDir string, next 
 		l.cred = func(ctx context.Context) (sandbox.Credential, error) { return sandbox.ResolveCredential(ctx, co) }
 	}
 	return l
-}
-
-// sandboxConfig is the one hook of the sandbox in buildConfig. Today it
-// returns the unsandboxed parts unchanged; task 3.a wires Launcher (through
-// newSandboxLauncher, inside attemptLauncher), Workspace, ResetWorktree,
-// Verifier and mutation here when opt.sb is set.
-func sandboxConfig(opt Options, cfg reconcile.Config, run, runDir string) reconcile.Config {
-	return cfg
 }
 
 // sandboxEnvBase is the commit whose [env] a new non-continuation run

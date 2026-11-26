@@ -28,10 +28,12 @@ type cmdOutcome struct {
 	SandboxErr error
 }
 
-// sandboxStartScript writes the start byte to the inherited pipe (fd 3),
-// closes it and execs bash on the shell text passed as $1, never
-// interpolated.
-const sandboxStartScript = `printf x >&3 && exec 3>&- && exec bash -c "$1"`
+// sandboxStartScript writes the start byte to the inherited pipe, closes it
+// and execs bash on the shell text passed as $1, never interpolated. The
+// pipe's write end is the script's stdin (fd 0), not a higher fd: pasta
+// closes every inherited fd above 2, and the command's own stdin is
+// /dev/null once the byte is written.
+const sandboxStartScript = `printf x >&0 && exec 0</dev/null && exec bash -c "$1"`
 
 // sandboxShell is the interpreter of the start script; bwrap's view binds
 // /bin (see sandbox.SystemRoots).
@@ -84,7 +86,7 @@ func runCommand(ctx context.Context, dir string, env []string, shell string, tim
 	if startR >= 0 {
 		// The child has its own copy of the write end; drop ours so EOF
 		// means every holder is gone.
-		_ = cmd.ExtraFiles[0].Close()
+		_ = cmd.Stdin.(*os.File).Close()
 	}
 	pgid := cmd.Process.Pid
 
@@ -131,7 +133,7 @@ func runCommand(ctx context.Context, dir string, env []string, shell string, tim
 
 // sandboxedCommand builds the command that runs shell inside tmpl with dir
 // as its read-write workdir. It returns the command, the read end of the
-// start-byte pipe and the write end (already in cmd.ExtraFiles[0]).
+// start-byte pipe and the write end (already the command's stdin).
 func sandboxedCommand(tmpl sandbox.Profile, dir string, env []string, shell, outPath string, roBinds []string) (*exec.Cmd, int, *os.File, error) {
 	p := tmpl
 	p.Workdir = dir
@@ -152,6 +154,14 @@ func sandboxedCommand(tmpl sandbox.Profile, dir string, env []string, shell, out
 		}
 		cenv = append(cenv, kv)
 	}
+	if p.Scope != nil {
+		// systemd-run --user needs the user bus; Argv unsets both inside (spec 3.4).
+		for _, n := range []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"} {
+			if v := os.Getenv(n); v != "" {
+				cenv = append(cenv, n+"="+v)
+			}
+		}
+	}
 	inner := []string{sandboxShell, "-c", sandboxStartScript, "sh", shell}
 	argv, err := sandbox.Argv(p, inner)
 	if err != nil {
@@ -171,7 +181,7 @@ func sandboxedCommand(tmpl sandbox.Profile, dir string, env []string, shell, out
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = cenv
-	cmd.ExtraFiles = []*os.File{w}
+	cmd.Stdin = w
 	return cmd, fds[0], w, nil
 }
 

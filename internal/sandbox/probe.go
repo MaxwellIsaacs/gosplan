@@ -167,7 +167,7 @@ func probeRun(ctx context.Context, p Profile, extra []string, inner []string) er
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		if line := firstLine(stderr.String()); line != "" {
+		if line := firstNonEmptyLine(stderr.String()); line != "" {
 			return errors.New(line)
 		}
 		if ctx.Err() != nil {
@@ -178,7 +178,7 @@ func probeRun(ctx context.Context, p Profile, extra []string, inner []string) er
 	return nil
 }
 
-func firstLine(s string) string {
+func firstNonEmptyLine(s string) string {
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			return l

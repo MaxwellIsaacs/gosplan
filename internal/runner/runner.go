@@ -31,7 +31,6 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/budgetrt"
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
 	"github.com/MaxwellIsaacs/gosplan/internal/driver"
-	"github.com/MaxwellIsaacs/gosplan/internal/mutation"
 	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
 	"github.com/MaxwellIsaacs/gosplan/internal/report"
 	"github.com/MaxwellIsaacs/gosplan/internal/spec"
@@ -530,6 +529,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	if err := writeSandboxRecord(runDir, newSandboxRecord(opt)); err != nil {
 		return Outcome{}, fmt.Errorf("sandbox record: %w", err)
 	}
+	sbNotes, err := prepareSandboxRun(&opt, run, runDir)
+	if err != nil {
+		return Outcome{}, fmt.Errorf("sandbox: %w", err)
+	}
+	notes = append(notes, sbNotes...)
 	fmt.Fprintf(opt.Stderr, "gosplan run: run %s, state %s\n", run, opt.StateDir)
 
 	gate, bnotes, err := newBudgetGate(opt, store, run, runDir)
@@ -559,7 +563,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}()
 
 	if opt.UsageProbe {
-		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Now: store.Now}
+		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Dir: probeDir(opt, runDir), Now: store.Now}
 		due, err := p.Due(ctx, store)
 		if err != nil {
 			fmt.Fprintf(opt.Stderr, "gosplan run: warning: usage probe: %v\n", err)
@@ -739,10 +743,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 				mut.Add(1)
 				go func() {
 					defer mut.Done()
-					rep := mutation.Run(ctx, mutation.Options{
-						Project: req.Project, BaseSHA: req.Base, HeadSHA: req.Head, Gremlins: opt.Gremlins,
-						OutPath: filepath.Join(runDir, "mutation", fmt.Sprintf("%s.%d.json", ref.Task, ref.Attempt)),
-					})
+					rep := runMutation(ctx, opt, run, runDir, ref, req)
 					b, err := json.Marshal(rep)
 					if err == nil {
 						err = store.SetMutation(context.WithoutCancel(ctx), ref, b)
@@ -754,7 +755,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			}
 		},
 	}
-	return sandboxConfig(opt, cfg, run, runDir) // the sandbox's one hook (3.a wires it)
+	return sandboxConfig(opt, cfg, run, runDir, store) // the sandbox's one hook (3.a wires it)
 }
 
 // sign writes the DSSE envelope for one verdict and records its path.

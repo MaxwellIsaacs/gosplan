@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -50,6 +51,7 @@ type Profile struct {
 	GID       int      `json:"gid"`
 	Scope     *Scope   `json:"scope,omitempty"`
 	Shim      string   `json:"shim"`               // absolute path of the gosplan binary: bound RO at its host path; inner runs as <Shim> sandbox-exec -- <inner>
+	RootRO    bool     `json:"root_ro,omitempty"`  // remount the root tmpfs read-only after the binds (the profiles gosplan run builds all set it)
 	ROBinds   []string `json:"ro_binds,omitempty"` // paths inside Workdir re-bound read-only (verify: locked/protected paths)
 }
 
@@ -204,6 +206,7 @@ func bwrapArgv(p Profile, inner []string) []string {
 	if homeDst == "" {
 		homeDst = DefaultHomeDst
 	}
+	argv = append(argv, tmpParents(p, homeDst)...)
 	argv = append(argv, "--bind", p.Home, homeDst)
 	for _, m := range p.Mounts {
 		argv = appendMount(argv, m)
@@ -217,6 +220,12 @@ func bwrapArgv(p Profile, inner []string) []string {
 		argv = append(argv, "--ro-bind", r, r)
 	}
 	argv = append(argv, "--ro-bind", p.Shim, p.Shim)
+	// The directories bwrap made to reach the binds above live in the root
+	// tmpfs; without this a worker could create files beside the state
+	// directory's contents (SB-FS-STATE). Submounts keep their own mode.
+	if p.RootRO {
+		argv = append(argv, "--remount-ro", "/")
+	}
 	if p.Scope != nil {
 		for _, name := range scopeUnsetenv {
 			argv = append(argv, "--unsetenv", name)
@@ -224,6 +233,40 @@ func bwrapArgv(p Profile, inner []string) []string {
 	}
 	argv = append(argv, "--chdir", p.Workdir, "--", p.Shim, ShimCommand, "--")
 	return append(argv, inner...)
+}
+
+// tmpParents makes the directories above a bind destination under /tmp
+// read-only (mode 0555). /tmp is a writable tmpfs of its own, so the
+// parents bwrap would create there are writable by the worker: a state
+// directory under /tmp would otherwise look writable (SB-FS-STATE). Only
+// destinations under /tmp need it; root is covered by Profile.RootRO.
+func tmpParents(p Profile, homeDst string) []string {
+	dsts := []string{homeDst, p.Workdir, p.Shim}
+	for _, m := range p.Mounts {
+		dsts = append(dsts, m.Dst)
+	}
+	seen := map[string]bool{}
+	var dirs []string
+	for _, d := range dsts {
+		d = filepath.Clean(d)
+		if !strings.HasPrefix(d, "/tmp/") {
+			continue
+		}
+		for a := filepath.Dir(d); a != "/tmp" && a != "/"; a = filepath.Dir(a) {
+			if !seen[a] {
+				seen[a] = true
+				dirs = append(dirs, a)
+			}
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.Count(dirs[i], "/") < strings.Count(dirs[j], "/") || (strings.Count(dirs[i], "/") == strings.Count(dirs[j], "/") && dirs[i] < dirs[j])
+	})
+	var out []string
+	for _, d := range dirs {
+		out = append(out, "--perms", "0555", "--dir", d)
+	}
+	return out
 }
 
 func appendMount(argv []string, m Mount) []string {
