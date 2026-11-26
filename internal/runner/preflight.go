@@ -16,6 +16,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/lint"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 	"github.com/MaxwellIsaacs/gosplan/internal/wt"
 )
@@ -161,6 +163,25 @@ func Preflight(ctx context.Context, opt Options, base string) (problems, notes [
 		}
 		if len(checked) > 0 {
 			notes = append(notes, "gate commands on PATH: "+strings.Join(checked, ", "))
+		}
+	}
+
+	// stub-pinning: tests no task may change that assert provisional
+	// behaviour. The spec is in memory for a real run and a dry-run; a
+	// finding is waived only by a task's supersedes_tests.
+	if opt.spec != nil {
+		rep, err := lint.Run(ctx, opt.Project, base, opt.spec)
+		switch {
+		case err != nil:
+			problems = append(problems, "stub-pinning lint: "+err.Error())
+		case len(rep.Unwaived()) > 0:
+			lines := []string{"stub-pinning: " + rep.Summary() + "; add them to a task's supersedes_tests or fix them before the run (details: gosplan lint --spec " + opt.SpecDir + " --project " + opt.Project + " --base " + short(base) + ")"}
+			for _, f := range rep.Unwaived() {
+				lines = append(lines, fmt.Sprintf("  %s: %s %q", f.Location(), f.Kind, f.Marker))
+			}
+			problems = append(problems, strings.Join(lines, "\n  "))
+		default:
+			notes = append(notes, fmt.Sprintf("stub-pinning lint: %d protected test file(s) scanned at %s, %d finding(s), none unwaived", len(rep.Scanned), short(base), len(rep.Findings)))
 		}
 	}
 
@@ -312,29 +333,33 @@ func (e *PreflightError) Error() string {
 	return "preflight failed (fix these, or --skip-preflight):\n  " + strings.Join(e.Problems, "\n  ")
 }
 
+// noteSkippedPreflight is the report note when --skip-preflight bypassed
+// the launch checks, the stub-pinning lint among them.
+const noteSkippedPreflight = "Preflight skipped (--skip-preflight): the stub-pinning lint and the environment checks did not run for this run."
+
 // prepareEnv applies [env] from the config at base, then runs the
 // preflight. It runs before anything is written for a new run, and before
-// a resume takes the run lock.
-func prepareEnv(ctx context.Context, opt *Options, base string) error {
+// a resume takes the run lock. The returned notes go into the report.
+func prepareEnv(ctx context.Context, opt *Options, base string) ([]string, error) {
 	e, err := LoadEnvConfig(opt.Project, base)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, n := range applyEnv(opt, e) {
 		fmt.Fprintf(opt.Stderr, "gosplan run: env: %s\n", n)
 	}
 	if opt.SkipPreflight {
 		fmt.Fprintln(opt.Stderr, "gosplan run: preflight skipped (--skip-preflight)")
-		return nil
+		return []string{noteSkippedPreflight}, nil
 	}
 	problems, notes := Preflight(ctx, *opt, base)
 	for _, n := range notes {
 		fmt.Fprintf(opt.Stderr, "gosplan run: preflight: %s\n", n)
 	}
 	if len(problems) > 0 {
-		return &PreflightError{Problems: problems}
+		return nil, &PreflightError{Problems: problems}
 	}
-	return nil
+	return nil, nil
 }
 
 // DryRunPreflight prints the [env] settings and preflight results for a new
@@ -349,6 +374,11 @@ func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) error {
 	if err != nil {
 		fmt.Fprintf(opt.Stderr, "gosplan run: dry-run: preflight skipped: %v\n", err)
 		return nil
+	}
+	if opt.spec == nil {
+		if opt.spec, err = spec.Load(opt.SpecDir); err != nil {
+			return err
+		}
 	}
 	e, err := LoadEnvConfig(opt.Project, base)
 	if err != nil {

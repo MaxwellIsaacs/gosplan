@@ -437,9 +437,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 
 	run := opt.RunID
 	if run == "" {
-		if err := prepareEnv(ctx, &opt, base); err != nil {
+		pnotes, err := prepareEnv(ctx, &opt, base)
+		if err != nil {
 			return Outcome{}, err
 		}
+		notes = append(notes, pnotes...)
 		run = newRunID(store.Now())
 		if err := store.ImportRun(ctx, run, opt.Project, base, sp); err != nil {
 			return Outcome{}, err
@@ -492,9 +494,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			}
 			return reportEnded(ctx, opt, store, rr, notes)
 		}
-		if err := prepareEnv(ctx, &opt, rr.BaseSHA); err != nil {
+		pnotes, err := prepareEnv(ctx, &opt, rr.BaseSHA)
+		if err != nil {
 			return Outcome{}, err
 		}
+		notes = append(notes, pnotes...)
 	}
 	runDir := filepath.Join(opt.StateDir, "runs", run)
 	for _, d := range runDirs(opt.StateDir, run) {

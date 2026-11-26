@@ -36,6 +36,7 @@ var commands = map[string]func(args []string) int{
 	"run":                cmdRun,               // cmd_run.go
 	"status":             cmdStatus,            // cmd_status.go
 	"unblock":            cmdUnblock,           // cmd_unblock.go
+	"lint":               cmdLint,              // cmd_lint.go
 	"keygen":             cmdKeygen,            // cmd_attest.go
 	"attest":             cmdAttest,            // cmd_attest.go
 	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go
@@ -73,7 +74,9 @@ func usage() {
   gosplan replay --log FILE --state FILE --check [--budget-log FILE]
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
   gosplan status [--project DIR | --state-dir DIR] [--run ID] [--json]
-  gosplan unblock [--project DIR | --state-dir DIR] [--run ID] --task ID (--answer TEXT | --answer-file FILE)
+  gosplan unblock [--project DIR | --state-dir DIR] [--run ID] --task ID (--answer TEXT | --answer-file FILE) [--force]
+  gosplan lint --spec DIR --project DIR [--base REF] [--json]
+  gosplan clean [--project DIR | --state-dir DIR] (--run ID | --ended) [--dry-run]
   gosplan budget [--project DIR | --state-dir DIR] [--json]
   gosplan budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]
   gosplan budget calibrate [--since DUR] [--project DIR | --state-dir DIR] [--json]
