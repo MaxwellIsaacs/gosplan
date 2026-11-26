@@ -54,7 +54,7 @@ and `gosplan run` prints `halted (<reason>: <detail>)`; the same text is the
 
 | reason | meaning |
 |---|---|
-| `state_tampered` | `gosplan.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
+| `state_tampered` | `gosplan.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. A re-verify that fails only `cmd:*` gates on the recorded base and head is rerun up to 2 more times (`ReverifyFlakyRetries`, policy) and a pass means a flaky test, not tampering; a path or integrity gate, or a command gate failing every time, halts. The detail names table, row and fields. |
 | `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
 | `state_locked` | `gosplan.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The clock starts at the first busy result; every 2s poll then probes the write lock (an empty `BEGIN IMMEDIATE`), and a free lock clears it, so only a lock that stays held halts. The run row may still say `running`. |
 | `state_write_failed` | one step's write kept failing for a reason other than a busy lock: 10 failures in a row, or 60s since the first (`reconcile.Config.MaxWriteFailures`, `WriteFailTimeout`; no flag). The detail is `<step>: <error>`, where step is the work-queue key (`task/<id>`, `run`) or `journal` (writing `events.jsonl` / `state.json`). Examples: the attempt row the exit must close was edited, or the run dir turned read-only. |
@@ -351,7 +351,7 @@ the task cannot touch, not every impossible instruction.
 <state>/runs/<run>/attempts/<task>.<n>.stderr
 <state>/runs/<run>/attempts/<task>.<n>.argv.json      the worker argv (no environment)
 <state>/runs/<run>/verify/<task>.<n>.<seq>/verdict.json | verdict.stderr | verdict.exit
-<state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify)
+<state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify, <n>-resume-2/ and -3/ for its flaky reruns)
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
 <state>/runs/<run>/mutation/<task>.<n>.json
 <state>/runs/<run>/subset.json                   continuation runs only: {on_run, only}

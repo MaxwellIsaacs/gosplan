@@ -238,6 +238,27 @@ func (r *Reconciler) loadResume(ctx context.Context) (string, error) {
 	return "", nil
 }
 
+// ReverifyFlakyRetries is how many more times a resume re-verifies a
+// recorded pass whose re-verify failed only command gates. Policy: one
+// observed flake (a timing test, 2 parallel workers) passed on its first
+// rerun; two leaves margin without letting a consistently failing tree,
+// which is what a forged pass looks like, through. Each rerun writes its
+// own verdict event, so the log shows the flake.
+const ReverifyFlakyRetries = 2
+
+// onlyCommandGates reports whether every failed gate is a cmd:<name> gate.
+func onlyCommandGates(gates []string) bool {
+	if len(gates) == 0 {
+		return false
+	}
+	for _, g := range gates {
+		if !strings.HasPrefix(g, "cmd:") {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Reconciler) reverify(ctx context.Context, m *memState, t state.TaskRow) (string, error) {
 	base, err := r.computeBase(ctx, m, t)
 	if err != nil {
@@ -263,18 +284,40 @@ func (r *Reconciler) reverify(ctx context.Context, m *memState, t state.TaskRow)
 		EventLog:           r.cfg.EventLog,
 		LogsDir:            filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprintf("%d-resume", ref.Attempt)),
 	}
-	out, verr := r.cfg.Verifier.Verify(ctx, req)
-	kind := classify(out, verr)
-	if kind == verdictPass {
-		if err := verdictNames(out.VerdictJSON, base, t.HeadSHA); err != nil {
-			kind, out.Detail = verdictError, err.Error()
+	var out core.VerifyOutcome
+	var verr error
+	kind := verdictError
+	var failedRuns [][]string
+	for try := 0; ; try++ {
+		if try > 0 {
+			req.LogsDir = filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprintf("%d-resume-%d", ref.Attempt, try+1))
 		}
+		out, verr = r.cfg.Verifier.Verify(ctx, req)
+		kind = classify(out, verr)
+		if kind == verdictPass {
+			if err := verdictNames(out.VerdictJSON, base, t.HeadSHA); err != nil {
+				kind, out.Detail = verdictError, err.Error()
+			}
+		}
+		// Base and head are the recorded ones (checked above), so the tree
+		// is the one that passed. A failure only of command gates on that
+		// tree can be a flaky test under load (claude-hop TestHostIdleStop
+		// halted a run this way); path and integrity gates are functions
+		// of history and never flake. Re-run before calling it tampering.
+		if kind != verdictFail || !onlyCommandGates(out.FailedGates) || try >= ReverifyFlakyRetries {
+			break
+		}
+		failedRuns = append(failedRuns, out.FailedGates)
 	}
 	switch kind {
 	case verdictPass:
 		m.verdicts[t.ID] = verdictMem{attempt: ref.Attempt, result: "pass", base: base, head: t.HeadSHA, tree: out.TreeSHA}
 		return "", nil
 	case verdictFail:
+		if len(failedRuns) > 0 {
+			return fmt.Sprintf("%s: task %s is recorded passed, but re-verifying %s..%s fails %d times in a row: %v", ReasonTampered, t.ID,
+				short(base), short(t.HeadSHA), len(failedRuns)+1, out.FailedGates), nil
+		}
 		return fmt.Sprintf("%s: task %s is recorded passed, but re-verifying %s..%s fails: %v", ReasonTampered, t.ID,
 			short(base), short(t.HeadSHA), out.FailedGates), nil
 	}
