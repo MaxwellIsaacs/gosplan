@@ -1125,6 +1125,19 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		blockedReason, blocked = res.BlockedRequest()
 	}
 	code := exit.Code
+	// Finished, then silent: the stream ends in a success result, so the
+	// turn ended and the silence after it is a background Bash, Monitor or
+	// ScheduleWakeup the worker left waiting, not a hung worker. The group
+	// is already killed; the attempt is recorded stalled (what happened)
+	// but goes to verify like a clean exit, since its work is committed and
+	// the verifier decides. The 2026-11-26 audit found all 8 stall kills
+	// were this, each burning a finished attempt on retry.
+	finishedThenSilent := false
+	if outcome == "stalled" && found && !res.IsError && res.Subtype == "success" && !blocked {
+		if last, err := streamjson.EndsWithResult(lt.streamPath); err == nil && last {
+			finishedThenSilent = true
+		}
+	}
 	// A usage-limit refusal is the plan's window, not the worker: the attempt
 	// is given back and the task waits for the reset (usageLimitPark).
 	usageLimited := found && res.UsageLimited() && code != 0
@@ -1196,7 +1209,7 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 				return err
 			}
 			return state.AppendEvent(x.tx, x.now, r.cfg.Run, t.ID, events.Blocker, events.BlockerData{Reason: blockedReason})
-		case outcome == "exited" && code == 0 && headErr == nil:
+		case (outcome == "exited" && code == 0 || finishedThenSilent) && headErr == nil:
 			toVerify = true
 			zero := 0
 			if err := x.transition(t.ID, core.StatusRunning, core.StatusVerifying, ""); err != nil {

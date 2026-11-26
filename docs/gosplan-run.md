@@ -437,11 +437,17 @@ is verified as usual.
   leader exits: the rest of the group is killed and stdout is read for at
   most 2s more, so a `setsid` child that keeps stdout open cannot hold the
   attempt (it can keep running, though: docs/trust-until-d7.md).
+- **Finished, then silent, is not a failure.** When the stall kill finds
+  the worker's stream ending in a success `result` line (nothing started
+  after it), the turn had ended and the silence was a background Bash,
+  Monitor or ScheduleWakeup left waiting. The attempt is recorded `stalled`
+  but goes to verify like a clean exit; it uses no retry. The 2026-11-26
+  audit found all 8 stall kills on the homelab were this.
 - **SIGINT/SIGTERM** abort the run: workers are killed, `gosplan run` waits at
   most 2s (stdout) + 10s (workers, verifies) and then records the run
   `aborted` and exits 2; with a responsive `gosplan.db` that is within about 15s.
   A second signal ends `gosplan run` at once.
-- A non-zero exit, a stall or a `fail` verdict takes the retry path: back to
+- A non-zero exit, a stall (other than finished-then-silent) or a `fail` verdict takes the retry path: back to
   `pending` with `not_before = now + min(retry-base*2^(n-1), 5m)` while
   attempts remain, else `failed`.
 - **A usage limit does not use up an attempt.** When the worker's final
