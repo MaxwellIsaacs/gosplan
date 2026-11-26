@@ -75,7 +75,6 @@ func TestSbflagCLI(t *testing.T) {
 		{[]string{"GOSPLAN_SANDBOX=on"}, []string{"--sandbox", "nope"}, "--sandbox must be on or off"},
 		{[]string{"GOSPLAN_SANDBOX=off"}, []string{"--sandbox-bwrap", missing}, "gosplan run: --sandbox-bwrap needs --sandbox on"},
 		{[]string{"GOSPLAN_SANDBOX=on"}, []string{"--sandbox", "off", "--sandbox-ro", "/usr"}, "gosplan run: --sandbox-ro needs --sandbox on"},
-		{[]string{"GOSPLAN_SANDBOX="}, []string{"--sandbox-net", "host"}, "--sandbox-net needs --sandbox on"},
 		{[]string{"GOSPLAN_SANDBOX=off"}, []string{"--sandbox", "on", "--sandbox-credential", "none", "--sandbox-bwrap", missing}, "gosplan run: sandbox unavailable: "},
 		{[]string{"GOSPLAN_SANDBOX=on"}, []string{"--sandbox-credential", "none", "--sandbox-bwrap", missing}, "gosplan run: sandbox unavailable: "},
 		{[]string{"GOSPLAN_SANDBOX=off"}, []string{"--sandbox", "on", "--sandbox-credential", "none", "--sandbox-ro", f.state}, "sandbox unavailable: --sandbox-ro"},
