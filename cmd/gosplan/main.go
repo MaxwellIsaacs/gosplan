@@ -37,6 +37,7 @@ var commands = map[string]func(args []string) int{
 	"status":             cmdStatus,            // cmd_status.go
 	"unblock":            cmdUnblock,           // cmd_unblock.go
 	"lint":               cmdLint,              // cmd_lint.go
+	"clean":              cmdClean,             // cmd_clean.go
 	"keygen":             cmdKeygen,            // cmd_attest.go
 	"attest":             cmdAttest,            // cmd_attest.go
 	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go
