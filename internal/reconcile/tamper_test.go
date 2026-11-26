@@ -578,3 +578,45 @@ func TestReconcileBusyClockProbes(t *testing.T) {
 		t.Fatalf("lock held: reason %q, want state_locked", o.Reason)
 	}
 }
+
+// The resume re-verify passes the same stub-pin waivers as the first
+// verify: a test 1.a added under a waiver (2.a supersedes or scopes it)
+// must not re-verify as a fail and halt state_tampered.
+func TestReconcileResumeReverifyKeepsStubPinWaivers(t *testing.T) {
+	b := task("2.a", 2, "1.a")
+	b.Scope, b.SupersedesTests = []string{"src/**", "e2e/**"}, []string{"pkg/*_test.go"}
+	h := newHarness(t, task("1.a", 1), b)
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.l.script = func(id string, n int) step {
+		if id == "2.a" && n == 1 {
+			return step{hang: true, heartbeat: 50 * time.Millisecond}
+		}
+		return okStep
+	}
+	go func() {
+		for h.launched("2.a") == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if st, _ := r.Run(ctx); st != core.RunAborted {
+		t.Fatalf("first run = %s", st)
+	}
+	h.cfg.Resume = true
+	if o := h.runOutcome(); o.Status != core.RunComplete {
+		t.Fatalf("resume = %+v", o)
+	}
+	vc := h.v.callsFor("1.a")
+	if len(vc) != 2 {
+		t.Fatalf("1.a verified %d times, want 2", len(vc))
+	}
+	for i, c := range vc {
+		if !reflect.DeepEqual(c.StubPinsSuperseded, []string{"pkg/*_test.go"}) || !reflect.DeepEqual(c.StubPinsEditable, []string{"src/**", "e2e/**"}) {
+			t.Errorf("1.a verify %d: stub-pin waivers = %v / %v", i, c.StubPinsSuperseded, c.StubPinsEditable)
+		}
+	}
+}
