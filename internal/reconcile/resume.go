@@ -257,8 +257,9 @@ func (r *Reconciler) reverify(ctx context.Context, m *memState, t state.TaskRow)
 	req := core.VerifyRequest{
 		Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, Attempt: ref.Attempt,
 		Base: base, Head: t.HeadSHA, Scope: t.Scope, AllowNewProtected: t.AllowNewProtected,
-		EventLog: r.cfg.EventLog,
-		LogsDir:  filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprintf("%d-resume", ref.Attempt)),
+		SupersedesTests: r.supersedesTests(t.ID),
+		EventLog:        r.cfg.EventLog,
+		LogsDir:         filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprintf("%d-resume", ref.Attempt)),
 	}
 	out, verr := r.cfg.Verifier.Verify(ctx, req)
 	kind := classify(out, verr)

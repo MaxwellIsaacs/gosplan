@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // Task is one task of a spec, after edges are resolved.
@@ -28,6 +29,11 @@ type Task struct {
 	DepsSource        string   // "tiers" | "sidecar"
 	Scope             []string // nil = unrestricted
 	AllowNewProtected bool
+	// SupersedesTests lists test files (globs) this task may MODIFY although
+	// they match a protected glob: the test pins provisional behaviour the
+	// task is meant to replace. It never overrides locked paths and never
+	// allows a delete. The verifier records every superseded change.
+	SupersedesTests []string
 	// Budget keys (OPERATION_VITTLES spec §10.3, §13.1, §14). Class names are
 	// checked against the budget config at run start, not here.
 	Class    string   // sidecar class; "" in the sidecar becomes DefaultClass
@@ -99,6 +105,7 @@ func ParseSequence(r io.Reader) ([][]string, error) {
 type Sidecar struct {
 	Scope             []string // nil when missing or []
 	AllowNewProtected bool
+	SupersedesTests   []string // nil when missing or []
 	Deps              []string
 	HasDeps           bool     // key present, even if empty
 	Class             string   // budget class as written ("" when absent)
@@ -119,6 +126,7 @@ func ReadSidecar(path string) (sc Sidecar, ok bool, err error) {
 	var raw struct {
 		Scope             []string `toml:"scope"`
 		AllowNewProtected bool     `toml:"allow_new_protected"`
+		SupersedesTests   []string `toml:"supersedes_tests"`
 		Deps              []string `toml:"deps"`
 		Class             string   `toml:"class"`
 		Prefer            []string `toml:"prefer"`
@@ -139,6 +147,14 @@ func ReadSidecar(path string) (sc Sidecar, ok bool, err error) {
 	sc.AllowNewProtected = raw.AllowNewProtected
 	if len(raw.Scope) > 0 {
 		sc.Scope = raw.Scope
+	}
+	for _, g := range raw.SupersedesTests {
+		if !doublestar.ValidatePattern(g) {
+			return Sidecar{}, true, fmt.Errorf("%s: supersedes_tests: invalid glob %q", path, g)
+		}
+	}
+	if len(raw.SupersedesTests) > 0 {
+		sc.SupersedesTests = raw.SupersedesTests
 	}
 	sc.HasDeps = md.IsDefined("deps")
 	sc.Deps = raw.Deps
@@ -205,7 +221,7 @@ func Load(dir string) (*Spec, error) {
 			}
 			sp.Tasks = append(sp.Tasks, Task{
 				ID: id, Tier: k + 1, PromptPath: prompt,
-				Scope: sc.Scope, AllowNewProtected: sc.AllowNewProtected,
+				Scope: sc.Scope, AllowNewProtected: sc.AllowNewProtected, SupersedesTests: sc.SupersedesTests,
 				Class: class, Prefer: sc.Prefer, MaxTurns: sc.MaxTurns,
 			})
 		}

@@ -82,6 +82,18 @@ type Verdict struct {
 	FailedGates []string `json:"failed_gates"`
 	TreeSHA     string   `json:"tree_sha"`
 	CacheHit    bool     `json:"cache_hit"`
+	// Superseded: protected test files the task modified under its sidecar
+	// supersedes_tests, with the diff stat, copied from the verdict JSON so
+	// review sees which pinned tests were rewritten. Omitted when none.
+	Superseded []Superseded `json:"superseded,omitempty"`
+}
+
+// Superseded is one protected file a task changed under supersedes_tests.
+type Superseded struct {
+	Status     string `json:"status"`
+	Path       string `json:"path"`
+	Insertions int    `json:"insertions"`
+	Deletions  int    `json:"deletions"`
 }
 
 // Window is the latest observation of one usage window.
@@ -185,11 +197,12 @@ func attempt(a state.AttemptRow) Attempt {
 	if a.VerdictResult != "" {
 		v := &Verdict{Result: a.VerdictResult, FailedGates: nonNil(a.FailedGates)}
 		var raw struct {
-			TreeSHA  string `json:"tree_sha"`
-			CacheHit bool   `json:"cache_hit"`
+			TreeSHA    string       `json:"tree_sha"`
+			CacheHit   bool         `json:"cache_hit"`
+			Superseded []Superseded `json:"superseded"`
 		}
 		if len(a.VerdictJSON) > 0 && json.Unmarshal(a.VerdictJSON, &raw) == nil {
-			v.TreeSHA, v.CacheHit = raw.TreeSHA, raw.CacheHit
+			v.TreeSHA, v.CacheHit, v.Superseded = raw.TreeSHA, raw.CacheHit, raw.Superseded
 		}
 		out.Verdict = v
 	}
@@ -330,6 +343,13 @@ func verdictText(t Task) string {
 		}
 		if a.AttestationPath != "" {
 			s += " (signed)"
+		}
+		if n := len(a.Verdict.Superseded); n > 0 {
+			var ps []string
+			for _, x := range a.Verdict.Superseded {
+				ps = append(ps, fmt.Sprintf("%s +%d/-%d", x.Path, x.Insertions, x.Deletions))
+			}
+			s += fmt.Sprintf(" superseded %d test(s): %s", n, strings.Join(ps, ", "))
 		}
 		return s
 	}

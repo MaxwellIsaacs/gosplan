@@ -61,6 +61,9 @@ func Args(req core.VerifyRequest) []string {
 	if req.AllowNewProtected {
 		a = append(a, "--allow-new-protected")
 	}
+	for _, s := range req.SupersedesTests {
+		a = append(a, "--supersedes-tests", s)
+	}
 	a = append(a, "--json")
 	if req.EventLog != "" {
 		a = append(a, "--log", req.EventLog)

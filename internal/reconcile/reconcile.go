@@ -1467,8 +1467,9 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			req: core.VerifyRequest{
 				Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, Attempt: ref.Attempt,
 				Base: base, Head: t.HeadSHA, Scope: t.Scope, AllowNewProtected: t.AllowNewProtected,
-				EventLog: r.cfg.EventLog,
-				LogsDir:  filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
+				SupersedesTests: r.supersedesTests(t.ID),
+				EventLog:        r.cfg.EventLog,
+				LogsDir:         filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
 			},
 		}
 		r.mu.Lock()
@@ -2062,4 +2063,20 @@ func firstLine(s string) string {
 		s = s[:i]
 	}
 	return headBytes(s, 200)
+}
+
+// supersedesTests returns the task's sidecar supersedes_tests globs from the
+// spec in memory (like max_turns: the tasks table has no column for it, and
+// the spec's hash is checked against the import on every resume). Nil when
+// the reconciler runs without a spec (tests) or the task has none.
+func (r *Reconciler) supersedesTests(task string) []string {
+	if r.cfg.Spec == nil {
+		return nil
+	}
+	for _, t := range r.cfg.Spec.Tasks {
+		if t.ID == task {
+			return t.SupersedesTests
+		}
+	}
+	return nil
 }

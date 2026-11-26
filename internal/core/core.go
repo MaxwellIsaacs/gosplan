@@ -115,8 +115,9 @@ type VerifyRequest struct {
 	Head              string   // full SHA, resolved branch tip
 	Scope             []string // nil = unrestricted
 	AllowNewProtected bool
-	EventLog          string // passed as --log
-	LogsDir           string // passed as --logs
+	SupersedesTests   []string // passed as --supersedes-tests: protected test globs the task may modify
+	EventLog          string   // passed as --log
+	LogsDir           string   // passed as --logs
 }
 
 // VerifyOutcome is what the orchestrator learns from `gosplan verify`.
