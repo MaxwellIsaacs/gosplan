@@ -80,11 +80,12 @@ integration branch was written; resume cross-checks it against `gosplan.db`.
 ```
 gosplan run --spec DIR --project DIR [flags]
   --state-dir DIR        default $XDG_STATE_HOME/gosplan/<project>-<sha256(path)[:12]>
-  --base REF             base of a new run (default HEAD), resolved once
+  --base REF             base of a new run (default HEAD), resolved once; with --continue/--on-run
+                         it must descend from the ended run's integration tip (see Continuing)
   --run ID               resume this run (a crashed or aborted one; an ended run is only reported)
   --continue ID          new run of every task that did not pass in ended run ID, on its passed work
   --on-run ID --only IDS new run of the listed tasks (comma-separated) on ended run ID's passed work
-  --skip-preflight       skip the launch checks (see Preflight)
+  --skip-preflight       skip the launch checks, the stub-pinning lint included (see Preflight); noted in the report
   --min-free-disk SIZE   halt disk_low below this free space; preflight refuses under it, warns under twice it (3G)
   --max-parallel N       tasks running or verifying at once (3)
   --max-attempts N       attempts per task (3)
@@ -133,12 +134,75 @@ later as failed attempts, and exits 2 listing every problem:
   `nix shell nixpkgs#go -c bash -c 'go test ./...'` only `nix` and `bash`
   are checked, since `go` exists only inside the nix shell. Paths relative
   to the export (`./scripts/check.sh`) are skipped.
+- **Stub pinning.** Every file at the base that matches a protected glob
+  (`**/*_test.go`, `tests/**`, `**/testdata/**`, the project's
+  `[verify.protected]`) or a project `[verify.locked]` glob is read through
+  git and scanned for provisional-behaviour markers: `not built yet`,
+  `not implemented`, `unimplemented`, `todo!(`, `data-stub`, `501`, `stub`,
+  `placeholder`, `coming soon`, and exact-collection assertions
+  (`assert x == {...}`, `assertEqual(..., [...])`, `reflect.DeepEqual(...,
+  []T{...})`, `assert_eq!(..., vec![...])`, `toEqual([...])`). Each marker
+  in the list (`internal/lint.Markers`) names the blocked run it was taken
+  from. A finding means a later task that makes the stub real would fail
+  `protected_paths` and block; the 2026-11-26 audit found about 15 of 19
+  `GOSPLAN_BLOCKED` events were this. A finding is **waived** only when some
+  task's `supersedes_tests` covers the file (below); a locked file is never
+  waived. Unwaived findings refuse the run, listed as `file:line`. Files
+  over 1 MiB or binary are skipped and counted.
 - **Disk.** The state dir's and the project's filesystems each have at
   least `--min-free-disk` free (a warning under twice it).
 
 `--dry-run --project DIR` prints the same checks for a new run at `--base`
 (its exit status still reports only whether the spec is valid).
-`--skip-preflight` turns them off.
+`--skip-preflight` turns them off; the report then carries the note
+`Preflight skipped (--skip-preflight): the stub-pinning lint and the
+environment checks did not run for this run.`
+
+The lint runs on its own as
+
+```
+gosplan lint --spec DIR --project DIR [--base REF] [--json]
+```
+
+exit 0 no unwaived finding, 1 some finding no task may supersede, 2 could
+not lint. Each finding prints the marker, whether the file is protected or
+locked, which tasks' `supersedes_tests` cover it, which task prompts or
+scopes look related (`likely relevant`), and the marker's basis.
+
+## `supersedes_tests`: protected tests a task replaces
+
+```toml
+# prompts/2.b.task.toml
+deps = ["1.a"]
+scope = ["src/cmd/how.py", "tests/test_how.py"]
+supersedes_tests = ["tests/test_how.py"]
+```
+
+A protected file can be modified by no task (`protected_paths`), which is
+right for tests that state the spec and wrong for a tier-1 test that pins a
+stub the tier-2 task must replace. `supersedes_tests` lists the protected
+files (globs) **this** task may modify. The rules, in `gosplan verify`
+(`--supersedes-tests GLOB`, repeatable, passed from the sidecar):
+
+- Only a **modify** passes. A delete or type change of a superseded file
+  still fails `protected_paths`: a task that must drop a test asks a human.
+- An **add** still needs `allow_new_protected`.
+- A **locked** file is never superseded: `locked_paths` fails it, and it is
+  not recorded as superseded either. Locked paths (`nightrunner.toml`,
+  `.claude/**`, `CLAUDE.md`, the project's `[verify.locked]`) stay human-only.
+- Every superseded change is **recorded**: the verdict JSON's `superseded`
+  lists `{status, path, insertions, deletions}`, the `protected_paths` gate
+  detail says `superseded (sidecar supersedes_tests): <paths>`, and the
+  report, `gosplan status --json` and the run report text show it
+  (`superseded N test(s): path +a/-d`). Review sees which pinned tests were
+  rewritten and by how much.
+- It covers tests added by earlier tasks in the same run too: by the time
+  the task runs, those files are in its base and protected like any other.
+- Globs are validated at import; a bad one refuses the spec.
+
+The globs are read from the spec in memory (as `max_turns` is), not from
+`gosplan.db`: the tasks table is frozen by the conformance suite, and a
+resume already checks the spec's hash against the import.
 
 ## `[env]`: pin the environment in the config
 
@@ -177,6 +241,26 @@ passed heads are taken as that run recorded and verified them; the
 continuation verifies only its own tasks. `gosplan status` on a halted run
 prints the `--continue` command.
 
+### A human fix in a continuation: `--base`
+
+When the blocker is a locked or protected test (the stub-pinning case), the
+fix is a human commit. It enters the continuation with `--base`:
+
+```
+git checkout -b fix gosplan/<halted run>/integration
+# edit the test, commit
+gosplan run --spec DIR --project DIR --continue <halted run> --base fix
+```
+
+`--base` on `--continue` or `--on-run` is accepted only when it **descends
+from the ended run's integration tip** (`git merge-base --is-ancestor`), so
+every passed head the continuation builds on is still in the base. Anything
+else is refused with both SHAs before a run is imported: commit the fix on
+top of the tip, or start a new run without `--continue`. The `run_started`
+event records `base_sha` (the fix), `on_run` and `on_run_base` (the tip),
+so the log shows where the base came from. `--base` with `--run` is an
+error: a resume keeps the base it was imported with.
+
 ### Answering a blocked task
 
 A worker that ends with `GOSPLAN_BLOCKED: <reason>` is usually asking a
@@ -207,6 +291,26 @@ An answer is prompt text, not a verdict: the task is still verified like
 any other. The state dir is writable by workers until D7
 ([trust-until-d7.md](trust-until-d7.md)), the same as the spec dir.
 
+**The answer must be possible under the task's gates.** An answer that
+tells the worker to edit a locked test, a protected test the task does not
+supersede, or a file outside its scope only blocks the task again. `unblock`
+reads the gates as the verifier will (locked and protected globs from
+`nightrunner.toml` at the run base, the tree at that base, the task's
+`scope`, `allow_new_protected` and `supersedes_tests` from its sidecar),
+extracts the paths the answer names (a word is a path only if it exists at
+the base or matches a gate glob, so "e.g." and "v1.2" are not paths) and
+**refuses** (exit 2, nothing written) with the path and why:
+
+```
+gosplan unblock: the answer names paths task 2.b cannot change; it would block again:
+  tests/test_how.py: protected and not in this task's supersedes_tests: a modify fails protected_paths
+fix the test in a human commit and `gosplan run --continue <run> --base <fix>`, add the file to 2.b's supersedes_tests, or pass --force to record the answer anyway
+```
+
+`--force` records the answer with the problems in the answer file's
+`warnings`. This is text analysis: it catches the answer that names a file
+the task cannot touch, not every impossible instruction.
+
 ## State directory
 
 ```
@@ -224,6 +328,7 @@ any other. The state dir is writable by workers until D7
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
 <state>/runs/<run>/mutation/<task>.<n>.json
 <state>/runs/<run>/subset.json                   continuation runs only: {on_run, only}
+<state>/runs/<run>/answers/<task>.json           operator answers (gosplan unblock), with any --force warnings
 <state>/runs/<run>/budget.jsonl                  budget events (budget_*; never in events.jsonl)
 <state>/budget.toml                              budget config (optional; read once per run)
 ```
@@ -234,6 +339,28 @@ claimed with an atomic mkdir), so a verify left running by a crashed
 
 Run one `gosplan run` per state dir at a time. A second writer fails with
 "database is locked" (SQLITE_BUSY) and writes nothing.
+
+### `gosplan clean`: remove the worktrees of ended runs
+
+`gosplan run` never removes a task worktree, and one project's state dir
+reached 11 GB of them before its runs halted `disk_low`. The worktrees are
+rebuildable from the task branches, so:
+
+```
+gosplan clean --project DIR --ended --dry-run     # list what would go, per run, with sizes
+gosplan clean --project DIR --ended               # every complete or halted run
+gosplan clean --state-dir S --run <id>            # one run (ended, or aborted)
+```
+
+For each selected run: `git worktree remove --force` on every
+`<state>/worktrees/<run>/<task>`, `git worktree prune`, then the run's
+worktree directory is removed. **Kept**: the task and integration branches,
+`gosplan.db`, `events.jsonl`, verdicts, attestations, `report.json`. A
+run that is `running`, or whose `<run>/lock` another `gosplan run` holds, is
+refused (exit 1, the run is listed as refused); an `aborted` run is still
+resumable, so `--ended` skips it and only `--run <id>` cleans it (a later
+resume recreates its worktrees from the branches). Exit 0 when every
+selected run was cleaned or listed, 2 on a usage or state error.
 
 ## Dependencies
 

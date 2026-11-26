@@ -182,9 +182,27 @@ Guidelines:
    with another gets a `scope` covering exactly its files.
 8. **Tests and the protected gate.** Every task that adds tests needs
    `allow_new_protected = true`, or its new `*_test.go` / `tests/**` /
-   `testdata/**` files fail the protected gate. No task can modify an
-   existing test file. If the spec needs an existing test changed, that is a
-   human commit before the run, not a task.
+   `testdata/**` files fail the protected gate. By default no task can
+   modify an existing test file, including one an earlier task in the same
+   run added. Two consequences:
+   - **Never pin a stub.** A test that asserts provisional behaviour
+     ("not built yet" + exit 1, a `501`, a `[data-stub]` attribute, the
+     exact current table set, `todo!()`) blocks every later task that must
+     make it real. `gosplan run` refuses to start on such a test
+     (preflight, "stub-pinning"); check a spec with
+     `gosplan lint --spec DIR --project DIR` before handing it over. Write
+     tier-1 tests about what stays true (the dispatcher routes to the
+     module, the table `users` exists), not about what the stub says today.
+   - **When a later task must change an earlier test, say so in its
+     sidecar:** `supersedes_tests = ["tests/test_how.py"]` lets that task,
+     and only that task, modify the listed protected files. The verifier
+     records every superseded file with its diff stat in the verdict and
+     the report. It never allows a delete, never a new file without
+     `allow_new_protected`, and never a locked file (`nightrunner.toml`,
+     `.claude/**`, `CLAUDE.md`, the project's `[verify.locked]`). A
+     pre-existing test that must change and that no task should own is
+     still a human commit before the run (or `--continue --base <fix>`
+     after one), not a task.
 
 #### Worked example: dispatcher-style CLI
 

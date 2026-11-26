@@ -56,8 +56,10 @@ like it for about a year.
 
 | command | what it does |
 |---|---|
-| `gosplan run` | preflight the environment, schedule a spec's tasks by dependency, supervise the workers, verify each task; `--continue` finishes a halted run |
+| `gosplan run` | preflight the environment and lint for stub-pinning tests, schedule a spec's tasks by dependency, supervise the workers, verify each task; `--continue` finishes a halted run, `--continue --base` on top of a human fix |
 | `gosplan status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
+| `gosplan lint` | the stub-pinning lint on its own: protected or locked tests at the base that pin provisional behaviour no task may change (`supersedes_tests` waives) |
+| `gosplan clean` | remove the worktrees of ended runs; branches, state and reports stay |
 | `gosplan unblock` | answer a blocked task of a halted run; the next `--continue` puts the answer in its prompt |
 | `gosplan verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
 | `gosplan replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
