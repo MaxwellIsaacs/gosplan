@@ -194,7 +194,7 @@ func Run(ctx context.Context, opt Options) (Verdict, error) {
 	// tree, so they are never cached.
 	v.add(committedWork(commits))
 	v.add(lockedPaths(changes, locked))
-	pg, superseded := protectedPaths(changes, protected, opt.AllowNewProtected, opt.SupersedesTests)
+	pg, superseded := protectedPaths(changes, protected, opt.AllowNewProtected, opt.SupersedesTests, locked)
 	if len(superseded) > 0 {
 		// The diff stat is for review: what the task changed in tests nobody
 		// else may touch. It never decides anything.
@@ -320,8 +320,9 @@ func lockedPaths(changes []gitx.Change, globs []string) events.GateData {
 // A modify (M only) of a file matching supersedes passes and is returned as
 // a superseded change, recorded for review. A delete or type change of a
 // superseded file still fails: a task that must drop a test asks a human.
-// Locked files are not consulted here; lockedPaths fails them regardless.
-func protectedPaths(changes []gitx.Change, globs []string, allowNew bool, supersedes []string) (events.GateData, []SupersededChange) {
+// A locked file is never superseded: lockedPaths fails it, and it is not
+// recorded here either, so nothing says it was allowed.
+func protectedPaths(changes []gitx.Change, globs []string, allowNew bool, supersedes, locked []string) (events.GateData, []SupersededChange) {
 	var bad []string
 	var sup []SupersededChange
 	for _, c := range changes {
@@ -331,7 +332,7 @@ func protectedPaths(changes []gitx.Change, globs []string, allowNew bool, supers
 		if c.Status == "A" && allowNew {
 			continue
 		}
-		if c.Status == "M" && matchAny(supersedes, c.Path) {
+		if c.Status == "M" && matchAny(supersedes, c.Path) && !matchAny(locked, c.Path) {
 			sup = append(sup, SupersededChange{Status: c.Status, Path: c.Path, Insertions: -1, Deletions: -1})
 			continue
 		}
