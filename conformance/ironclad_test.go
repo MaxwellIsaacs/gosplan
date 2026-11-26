@@ -698,6 +698,13 @@ func TestIroncladTasksLimit(t *testing.T) {
 	// tries to start, tasksMax the limit given to the sandbox (well below
 	// forks, well above what the worker needs to commit).
 	const forks, tasksMax = 120, 40
+	// stall outlasts a refused fork. The fork loop prints nothing while sh
+	// retries a refused fork (the host sh is bash, which backs off for about
+	// 15s), so the fixture's 3s stall timeout killed the attempt before the
+	// limit was measured. Measured on the 4-core host under load: 16.7-20s of
+	// silence. The control run gets it too: 120 forks under load can be
+	// silent past 3s as well.
+	const stall = "30s"
 	var extraEnv []string
 	if os.Getenv("XDG_RUNTIME_DIR") == "" {
 		rd := fmt.Sprintf("/run/user/%d", os.Getuid())
@@ -725,14 +732,14 @@ echo "forks=$n"; sleep 1; true`, forks)
 
 	ctl := newSbFix(t, "1.a")
 	ctl.scenario(map[string][]map[string]any{"1.a": {shStep("forks", script), commitStep}})
-	mustExit(t, "control: gosplan run without a sandbox", ctl.icRun(ctl.icEnv(extraEnv...)), 0)
+	mustExit(t, "control: gosplan run without a sandbox", ctl.icRun(ctl.icEnv(extraEnv...), "--stall-timeout", stall), 0)
 	if n, out, ok := count(ctl); !ok || n != forks {
 		t.Fatalf("control: an unsandboxed worker should start all %d children; got %d (ran=%v):\n%s", forks, n, ok, out)
 	}
 
 	f := newSbFix(t, "1.a")
 	f.scenario(map[string][]map[string]any{"1.a": {shStep("forks", script), commitStep}})
-	icMustRun(t, "IC-LIMITS", f.icRun(f.icEnv(extraEnv...), f.icFlags("none", "host", "--sandbox-tasks-max", fmt.Sprint(tasksMax))...))
+	icMustRun(t, "IC-LIMITS", f.icRun(f.icEnv(extraEnv...), f.icFlags("none", "host", "--sandbox-tasks-max", fmt.Sprint(tasksMax), "--stall-timeout", stall)...))
 	n, out, ok := count(f)
 	if !ok || n <= 0 {
 		icFail(t, "IC-LIMITS", "the worker's fork loop never ran (ran=%v, count %d):\n%s", ok, n, out)
