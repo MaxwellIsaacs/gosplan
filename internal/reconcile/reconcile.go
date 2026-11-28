@@ -61,8 +61,13 @@ type Config struct {
 	// DiskFree reports the free bytes (and where) on the filesystem holding
 	// the state dir and worktrees; nil turns the disk floor off. Below
 	// MinFreeDisk the run halts disk_low before state writes start failing.
-	DiskFree          func() (int64, string, error)
-	MinFreeDisk       int64
+	DiskFree    func() (int64, string, error)
+	MinFreeDisk int64
+	// ReclaimDisk, if set, is tried once before a disk_low halt: it may
+	// delete regenerable caches to free need bytes ([clean]
+	// reclaim_on_disk_low). It returns the bytes freed (0: it deleted
+	// nothing) and a note for the halt reason when that was not enough.
+	ReclaimDisk       func(ctx context.Context, need int64) (freed int64, note string)
 	UsageResetSlack   time.Duration             // default 2m: added to a usage limit's reset before the run dispatches again
 	UsageLimitBackoff time.Duration             // default 5m: the wait after a usage limit whose stream names no future reset
 	RetryDelay        func(n int) time.Duration // required: runner.RetryDelay(base)
@@ -1702,7 +1707,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		r.halt(ctx, reason)
 		return Result{}, nil
 	}
-	if reason := r.diskLow(); reason != "" {
+	if reason := r.diskLow(ctx); reason != "" {
 		r.halt(ctx, reason)
 		return Result{}, nil
 	}

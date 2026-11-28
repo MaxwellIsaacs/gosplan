@@ -319,6 +319,24 @@ func (s *Store) LatestRun(ctx context.Context) (string, error) {
 	return id, nil
 }
 
+// ListRuns returns every run id, oldest first (by started_at).
+func (s *Store) ListRuns(ctx context.Context) ([]string, error) {
+	rows, err := s.writer.QueryContext(ctx, `SELECT id FROM runs ORDER BY julianday(started_at), id`)
+	if err != nil {
+		return nil, fmt.Errorf("state: list runs: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("state: list runs: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // GetRun returns one run, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetRun(ctx context.Context, id string) (RunRow, error) {
 	return getRunQ(ctx, s.writer, id)

@@ -323,6 +323,13 @@ func prepareEnv(ctx context.Context, opt *Options, base string) error {
 	for _, n := range applyEnv(opt, e) {
 		fmt.Fprintf(opt.Stderr, "gosplan run: env: %s\n", n)
 	}
+	if opt.cleanCfg, err = LoadCleanConfig(opt.Project, base); err != nil {
+		return err
+	}
+	if opt.cleanCfg.SweepCachesOnPass || opt.cleanCfg.ReclaimOnDiskLow {
+		fmt.Fprintf(opt.Stderr, "gosplan run: clean: sweep_caches_on_pass=%v reclaim_on_disk_low=%v\n",
+			opt.cleanCfg.SweepCachesOnPass, opt.cleanCfg.ReclaimOnDiskLow)
+	}
 	if opt.SkipPreflight {
 		fmt.Fprintln(opt.Stderr, "gosplan run: preflight skipped (--skip-preflight)")
 		return nil
