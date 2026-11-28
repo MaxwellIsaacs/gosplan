@@ -80,7 +80,7 @@ integration branch was written; resume cross-checks it against `gosplan.db`.
 ```
 gosplan run --spec DIR --project DIR [flags]
   --state-dir DIR        default $XDG_STATE_HOME/gosplan/<project>-<sha256(path)[:12]>
-  --base REF             base of a new run (default HEAD), resolved once
+  --base REF             base of a new run (default HEAD), resolved once; with --continue/--on-run, an operator commit descending from that run's base
   --run ID               resume this run (a crashed or aborted one; an ended run is only reported)
   --continue ID          new run of every task that did not pass in ended run ID, on its passed work
   --on-run ID --only IDS new run of the listed tasks (comma-separated) on ended run ID's passed work
@@ -135,10 +135,45 @@ later as failed attempts, and exits 2 listing every problem:
   to the export (`./scripts/check.sh`) are skipped.
 - **Disk.** The state dir's and the project's filesystems each have at
   least `--min-free-disk` free (a warning under twice it).
+- **Spec lint.** No test pins placeholder behaviour of a task in this run
+  (see `gosplan lint-spec` below). Checked over the spec as it will run (a
+  continuation's tasks only) and over the protected files at the base: a
+  test block there with a stub marker (`NOT_IMPLEMENTED`, `not_implemented`,
+  a `501` status, `todo!(`, `"stub"`) and the quoted id of a task in the run
+  (`"3.a"`) refuses the run, because that task cannot pass without editing
+  a protected file.
 
 `--dry-run --project DIR` prints the same checks for a new run at `--base`
 (its exit status still reports only whether the spec is valid).
 `--skip-preflight` turns them off.
+
+## `gosplan lint-spec`: tests that pin a later task's stub
+
+```
+gosplan lint-spec --spec DIR [--project DIR [--base REF]]
+```
+
+Every test a task adds is protected for every later task, so a test that
+asserts a stub (a 501, `not_implemented`, a "stub" or "todo" value, an owner
+id such as `detail == "3.a"`) of something a later task owns is a block
+written into the spec. The lint is mechanical (no model call) and prints
+one line per (writer, owner) pair, exit 1 if any, 0 if clean, 2 on errors:
+
+- `test-asserts-stub`: a line of task X's prompt asks for a test (names a
+  test file, says assert, or sits under a Tests heading), names placeholder
+  behaviour, and names a later task Y by id (on the line or in its heading)
+  or by a path in Y's `scope`. Lines that forbid the assertion ("do not
+  assert", "prints nothing") do not count.
+- `stub-names-owner`: X has `allow_new_protected`, defines placeholder
+  output that reports its owner (`not_implemented(owner_task)`, `"<owner>"`),
+  says nothing against asserting stubs, and gives something in the same
+  section (a table row or list item) to a later task Y.
+- `base-test-asserts-stub` (with `--project`): as in preflight above.
+
+"Later" is any other task that is not an ancestor of X. A reviewed pair is
+silenced with `<!-- gosplan-lint: allow stub-owner Y -->` in X's prompt
+(without `Y`, all of X's pairs). It does not find a test whose owner the
+writer's prompt never names (an owner given only in `spec.md`).
 
 ## `[env]`: pin the environment in the config
 
@@ -176,6 +211,20 @@ The subset is recorded in `<state>/runs/<run>/subset.json`, so
 passed heads are taken as that run recorded and verified them; the
 continuation verifies only its own tasks. `gosplan status` on a halted run
 prints the `--continue` command.
+
+The base is the ended run's record, not its integration branch ref: a
+commit added to `gosplan/<run>/integration` by hand is ignored. To build on
+an operator commit (a fix to a protected test no task may edit), pass it:
+
+```
+gosplan run --spec DIR --project DIR --continue <halted run> --base <commit>
+```
+
+`<commit>` must descend from the recorded base (else the run refuses: it
+would drop passed work). gosplan prints the adopted commits and files, the
+new run's base is `<commit>`, and `subset.json` records `base` and
+`recorded_base`. The ended run's record is not changed. Without `--base`
+nothing changes; with `--run` (a resume) `--base` is ignored with a warning.
 
 ### Answering a blocked task
 

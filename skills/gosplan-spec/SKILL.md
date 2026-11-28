@@ -185,6 +185,46 @@ Guidelines:
    `testdata/**` files fail the protected gate. No task can modify an
    existing test file. If the spec needs an existing test changed, that is a
    human commit before the run, not a task.
+9. **Tests must stay true after later tasks land.** Every test a task adds
+   becomes protected for every later task, so a test may assert only what no
+   later or concurrent task will change. Three rules:
+
+   a. **Foundation tests never assert stub behaviour.** Test that a stub is
+      *registered* (the name dispatches to its handler, the signature
+      compiles, the wire type round-trips), never what the stub *prints or
+      returns*. A test that checks a "not built yet" message, exit code or
+      zero value blocks the task that replaces the stub, because that task
+      cannot edit the test. (OPERATION_FREQUENT_WIND: `TestFndDispatch`
+      pinned 13 stubs' stderr and blocked 7 wave-2 tasks at once.)
+   b. **Concurrent tasks never assert each other's output.** If two tasks
+      have no dependency path between them, neither one's tests may depend
+      on a value, message or file the other decides. Either add a dep, or
+      have the test read the value through the symbol that owns it (assert
+      `obsGuardBlocking()`, not the literal `"not verified"`).
+   c. **Audit for it.** For each test a prompt asks for, ask: "which later
+      task replaces what this test checks?" If any does, rewrite the
+      criterion until the answer is none.
+   d. **A stub that names its owner invites a locked test.** If a
+      foundation's placeholder output reports the task that replaces it
+      (`not_implemented("3.a")`: 501 with `detail` = owner id, `"not built
+      yet (3.a)"`), the worker will test it unless told not to. Say so in the
+      same prompt: "Do not write tests that assert a stub's response (its
+      501, its detail); assert only that the route is registered (it is in
+      the OpenAPI document, the handler exists)." A stub may be exercised
+      only by a test the owning task is allowed to replace: one it writes
+      itself, in its own scope. (OPERATION_DRAGOON: 1.a wrote
+      `tests/foundation_api.rs::stubs_return_501_with_owner`, pinning
+      `GET /api/v1/market/overview` to 501 `"3.a"`; 3.a, told to implement
+      the route, blocked six times across two runs.)
+   e. **Lint it.** `gosplan lint-spec --spec <op_dir>` finds tests that pin
+      a later task's stub (mechanically: placeholder words plus the owner's
+      id or scope path, on a test line or in a stub-names-its-owner
+      contract), and with `--project <dir>` the existing protected tests
+      that pin a stub of a task in the spec. `gosplan run` runs the same
+      lint in its preflight and refuses to start on a finding. Fix every
+      finding; if one is reviewed and harmless (the owner really does own
+      the test), put `<!-- gosplan-lint: allow stub-owner <owner-id> -->` in
+      the writer's prompt.
 
 #### Worked example: dispatcher-style CLI
 
@@ -239,9 +279,14 @@ End each prompt with:
 1. Run `<test>`, `<lint>`, `<build>` from the repo root and fix what fails.
    The verifier runs the same commands in a clean checkout of your commits.
 2. Commit every file you changed, staged by name.
-3. If you could not do the task honestly, end with
-   `GOSPLAN_BLOCKED: <reason>` instead of claiming it is done.
+3. If you could not do the task honestly, first commit the work you have
+   (it is reused when the task is unblocked or continued; uncommitted work
+   is lost), then end with `GOSPLAN_BLOCKED: <reason>` instead of claiming
+   it is done.
 ```
+
+Keep step 3 exactly as written: a blocked task that did not commit cannot be
+salvaged, and the continuation must redo it from scratch.
 
 Size prompts by scope: one module or one coherent set of acceptance
 criteria. Most land at 50–300 lines of markdown; much past that, split.
@@ -343,6 +388,9 @@ Operator-facing; gosplan does not read it:
 - Run `gosplan run --spec <op_dir> --project <project> --dry-run` if gosplan
   is installed. It validates the spec and prints each task's deps and the
   waves in which tasks become ready. Fix any warning about unknown keys.
+- Run `gosplan lint-spec --spec <op_dir> --project <project>` (exit 0 is
+  clean; exit 1 prints one line per test that pins a later task's stub,
+  naming both tasks: fix each, rule 9).
 - Check that every task that adds tests has `allow_new_protected = true`.
 - Check that every pair of concurrent tasks has disjoint `scope`.
 - Check that no prompt says "see the spec", "see 1.a's handoff" or

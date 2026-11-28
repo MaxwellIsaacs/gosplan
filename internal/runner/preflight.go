@@ -16,6 +16,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/speclint"
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 	"github.com/MaxwellIsaacs/gosplan/internal/wt"
 )
@@ -183,7 +185,36 @@ func Preflight(ctx context.Context, opt Options, base string) (problems, notes [
 			notes = append(notes, fmt.Sprintf("disk: %s free on %s", gib(free), at))
 		}
 	}
+
+	// spec lint: tests that pin a stub some task of this run owns.
+	if opt.spec != nil {
+		p, n := lintSpec(opt, base)
+		problems, notes = append(problems, p...), append(notes, n...)
+	}
 	return problems, notes
+}
+
+// lintSpec runs speclint over the spec as this run will run it (a
+// continuation's spec is already filtered to its tasks) and over the
+// protected test files at base.
+func lintSpec(opt Options, base string) (problems, notes []string) {
+	fs, err := speclint.Spec(opt.spec)
+	if err != nil {
+		return []string{"spec lint: " + err.Error()}, nil
+	}
+	bf, err := speclint.Base(opt.Project, base, opt.spec)
+	if err != nil {
+		return []string{"spec lint: " + err.Error()}, nil
+	}
+	fs = append(fs, bf...)
+	for _, f := range fs {
+		problems = append(problems, "spec lint: "+f.String())
+	}
+	if len(fs) > 0 {
+		problems = append(problems, "spec lint: "+speclint.Fix)
+		return problems, nil
+	}
+	return nil, []string{fmt.Sprintf("spec lint: clean (%d tasks, protected tests at %s)", len(opt.spec.Tasks), short(base))}
 }
 
 // shellWords are words that start a shell command but are not programs.
@@ -353,6 +384,11 @@ func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) error {
 	e, err := LoadEnvConfig(opt.Project, base)
 	if err != nil {
 		return err
+	}
+	if opt.spec == nil {
+		if sp, err := spec.Load(opt.SpecDir); err == nil {
+			opt.spec = sp
+		}
 	}
 	fmt.Fprintf(w, "preflight at %s (%s):\n", opt.BaseRef, short(base))
 	for _, n := range applyEnv(&opt, e) {

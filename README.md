@@ -56,7 +56,8 @@ like it for about a year.
 
 | command | what it does |
 |---|---|
-| `gosplan run` | preflight the environment, schedule a spec's tasks by dependency, supervise the workers, verify each task; `--continue` finishes a halted run |
+| `gosplan run` | preflight the environment, schedule a spec's tasks by dependency, supervise the workers, verify each task; `--continue` finishes a halted run (`--base` adopts an operator fix on top of it) |
+| `gosplan lint-spec` | find tests that pin a later task's stub (run by `gosplan run`'s preflight too) |
 | `gosplan status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
 | `gosplan unblock` | answer a blocked task of a halted run; the next `--continue` puts the answer in its prompt |
 | `gosplan verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |

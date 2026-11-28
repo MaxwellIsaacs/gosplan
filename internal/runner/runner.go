@@ -54,6 +54,7 @@ const noteUnsigned = "Verdicts are unsigned: signing off until D7 (pass --attest
 type Options struct {
 	SpecDir, Project, StateDir string        // StateDir default state.DefaultDir(Project)
 	BaseRef                    string        // default "HEAD"; resolved once to a full SHA
+	BaseExplicit               bool          // --base given: with --continue/--on-run, adoptBase
 	RunID                      string        // resume this run if set; else a new id
 	MaxParallel                int           // 3
 	MaxAttempts                int           // 3
@@ -403,8 +404,17 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 		sub, onBase = &subset{OnRun: opt.OnRun, Only: only}, st.base
+		if opt.BaseExplicit {
+			if onBase, err = adoptBase(ctx, opt, st.base); err != nil {
+				return Outcome{}, err
+			}
+			sub.Base, sub.RecordedBase = onBase, st.base
+		}
 		fmt.Fprintf(opt.Stderr, "gosplan run: continuing run %s: tasks %s on %s\n", opt.OnRun, strings.Join(only, " "), short(onBase))
 	} else if opt.RunID != "" {
+		if opt.BaseExplicit {
+			fmt.Fprintf(opt.Stderr, "gosplan run: warning: --base ignored: resuming run %s, whose base is recorded\n", opt.RunID)
+		}
 		s, ok, err := readSubset(filepath.Join(opt.StateDir, "runs", opt.RunID))
 		if err != nil {
 			return Outcome{}, err

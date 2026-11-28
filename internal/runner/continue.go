@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
 	"github.com/MaxwellIsaacs/gosplan/internal/spec"
 	"github.com/MaxwellIsaacs/gosplan/internal/state"
@@ -28,6 +29,49 @@ const subsetFile = "subset.json"
 type subset struct {
 	OnRun string   `json:"on_run"`
 	Only  []string `json:"only"`
+	// Base and RecordedBase are set when --base replaced the on-run's base
+	// (recorded_base) with an operator commit descending from it (base).
+	Base         string `json:"base,omitempty"`
+	RecordedBase string `json:"recorded_base,omitempty"`
+}
+
+// adoptBase resolves --base for a continuation. The ended run's passed work
+// is recorded as recorded (its integration tip, or its base with the passed
+// heads merged in); the operator may build on a commit that descends from
+// it, such as a hand fix to a locked test that no task may edit. Anything
+// else would drop passed work, so it is refused. The adopted commits are
+// printed, and the new run records the base it starts from as usual.
+func adoptBase(ctx context.Context, opt Options, recorded string) (string, error) {
+	sha, err := (wt.Git{}).ResolveCommit(ctx, opt.Project, opt.BaseRef)
+	if err != nil {
+		return "", fmt.Errorf("--base %s: %w", opt.BaseRef, err)
+	}
+	if sha == recorded {
+		fmt.Fprintf(opt.Stderr, "gosplan run: --base %s is run %s's recorded base already\n", short(sha), opt.OnRun)
+		return sha, nil
+	}
+	r := gitx.Repo{Dir: opt.Project}
+	if err := r.Command("merge-base", "--is-ancestor", recorded, sha).Run(); err != nil {
+		return "", fmt.Errorf("--base %s does not descend from run %s's base %s (its passed work): "+
+			"commit the fix on top of %s, or drop --base", short(sha), opt.OnRun, short(recorded), short(recorded))
+	}
+	log, err := r.Command("log", "--format=%h %s", recorded+".."+sha).Output()
+	if err != nil {
+		return "", fmt.Errorf("--base: git log: %w", err)
+	}
+	files, err := r.Command("diff", "--name-status", recorded, sha).Output()
+	if err != nil {
+		return "", fmt.Errorf("--base: git diff: %w", err)
+	}
+	commits := strings.Split(strings.TrimSpace(string(log)), "\n")
+	fmt.Fprintf(opt.Stderr, "gosplan run: --base: adopting %d operator commit(s) on top of run %s's base %s:\n", len(commits), opt.OnRun, short(recorded))
+	for _, c := range commits {
+		fmt.Fprintf(opt.Stderr, "  %s\n", c)
+	}
+	for _, f := range strings.Split(strings.TrimSpace(string(files)), "\n") {
+		fmt.Fprintf(opt.Stderr, "  %s\n", strings.ReplaceAll(f, "\t", " "))
+	}
+	return sha, nil
 }
 
 // onRunState is what a new run builds on: the ended run's passed work.
