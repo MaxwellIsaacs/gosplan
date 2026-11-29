@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -97,8 +98,10 @@ func (r *Reconciler) envPark(x *txn, id, from, why string) error {
 const ReasonDiskLow = "disk_low"
 
 // diskLow returns a halt reason when free space is under the floor, else "".
-// A failed measurement is not a reason to halt.
-func (r *Reconciler) diskLow() string {
+// A failed measurement is not a reason to halt. With Config.ReclaimDisk set,
+// a run under the floor first tries to free caches; it halts only if that
+// does not bring free space back over the floor.
+func (r *Reconciler) diskLow(ctx context.Context) string {
 	if r.cfg.DiskFree == nil || r.cfg.MinFreeDisk <= 0 {
 		return ""
 	}
@@ -106,6 +109,23 @@ func (r *Reconciler) diskLow() string {
 	if err != nil || free >= r.cfg.MinFreeDisk {
 		return ""
 	}
-	return fmt.Sprintf("%s: %.1f GB free on %s, under the %.1f GB floor (--min-free-disk)",
+	note := ""
+	if r.cfg.ReclaimDisk != nil {
+		freed, n := r.cfg.ReclaimDisk(ctx, r.cfg.MinFreeDisk-free)
+		note = n
+		if freed > 0 {
+			if f2, at2, err := r.cfg.DiskFree(); err == nil {
+				free, at = f2, at2
+				if free >= r.cfg.MinFreeDisk {
+					return ""
+				}
+			}
+		}
+	}
+	reason := fmt.Sprintf("%s: %.1f GB free on %s, under the %.1f GB floor (--min-free-disk)",
 		ReasonDiskLow, float64(free)/(1<<30), at, float64(r.cfg.MinFreeDisk)/(1<<30))
+	if note != "" {
+		reason += "; " + note
+	}
+	return reason
 }

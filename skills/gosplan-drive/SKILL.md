@@ -59,6 +59,11 @@ All of these, every time:
    `--max-parallel` workers plus their verifies. A run halts `disk_low`
    under `--min-free-disk` (3G) before its logs tear; set it to your
    policy (the PLUNDER runs needed 12+ GB).
+   Reclaim first with `gosplan clean --project <proj>` (dry run; `--yes`
+   deletes worktrees of passed/merged tasks of ended runs, never a live
+   run or a branch). For Rust/Node projects put `[clean]
+   sweep_caches_on_pass = true` and `reclaim_on_disk_low = true` in
+   `nightrunner.toml`.
 7. **Usage window.** `gosplan budget --project <proj>` (or `gosplan status`)
    shows the observed five-hour and weekly windows. Launching into a nearly
    full window means workers stalling on rate limits.

@@ -93,6 +93,9 @@ type Options struct {
 	SkipPreflight                      bool  // skip the launch checks
 	MinFreeDisk                        int64 // bytes: halt disk_low below it, refuse to start below 2x; default DefaultMinFreeDisk
 
+	// cleanCfg is [clean] from the config at the run base (prepareEnv).
+	cleanCfg CleanConfig
+
 	// Continuation runs. OnRun: build on that ended run's passed work (its
 	// integration tip), running only the tasks in Only. Continue: OnRun with
 	// Only = every task that did not pass in it.
@@ -671,6 +674,12 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			}
 			return free, at, err
 		},
+		ReclaimDisk: func() func(context.Context, int64) (int64, string) {
+			if !opt.cleanCfg.ReclaimOnDiskLow {
+				return nil
+			}
+			return reclaimDisk(opt.StateDir, opt.Project, run, opt.Stderr)
+		}(),
 		RetryDelay: RetryDelay(opt.RetryBase),
 		Store:      store,
 		Launcher:   attemptLauncher{next: driver.Exec{}},
@@ -727,6 +736,13 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 				if err := sign(ctx, store, key, opt.GosplanVersion, runDir, ref, out.VerdictJSON); err != nil {
 					fmt.Fprintf(opt.Stderr, "gosplan run: warning: sign %s attempt %d: %v\n", ref.Task, ref.Attempt, err)
 				}
+			}
+			if out.Exit == 0 && out.Result == "pass" && opt.cleanCfg.SweepCachesOnPass {
+				mut.Add(1)
+				go func() {
+					defer mut.Done()
+					sweepPassed(context.WithoutCancel(ctx), opt.StateDir, opt.Project, run, ref.Task, opt.Stderr)
+				}()
 			}
 			if out.Exit == 0 && out.Result == "pass" && opt.Mutation == MutationAdvisory {
 				mut.Add(1)

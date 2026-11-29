@@ -60,6 +60,7 @@ like it for about a year.
 | `gosplan lint-spec` | find tests that pin a later task's stub (run by `gosplan run`'s preflight too) |
 | `gosplan status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
 | `gosplan unblock` | answer a blocked task of a halted run; the next `--continue` puts the answer in its prompt |
+| `gosplan clean` | dry-run (or `--yes`) reclaim of disk: worktrees of merged/passed tasks and ended runs, build caches, leftover exports; never a live run, a branch or the run records |
 | `gosplan verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
 | `gosplan replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
 | `gosplan budget show`, `explain`, `calibrate` | inspect budget decisions and fit estimates from past runs |

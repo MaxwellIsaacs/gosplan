@@ -65,7 +65,7 @@ and `gosplan run` prints `halted (<reason>: <detail>)`; the same text is the
 | `deadline` | the budget gate's stop halt at `--deadline`: live workers are killed, their attempts refunded, and the pending tasks stay `pending` (parked). The detail is `parked <ids>`. |
 | `cap:usd_estimate`, `cap:window:<pool>` | the budget gate's drain halt at a per-run cap: no new attempt starts, running ones finish and are verified, then the run ends with `parked <ids>`. |
 | `environment` | a verify gate's command exited 126/127 (not executable / not found, e.g. `nix` not on PATH), or a worker exited 126/127 or rejected gosplan's flags (an old `claude`). The attempt is refunded and the task is back to `pending`: fix the environment, then `--continue`. |
-| `disk_low` | free space on the state dir's or the project's filesystem fell under `--min-free-disk` (3G). The run stops while `gosplan.db` and the logs can still be written; `--continue` finishes it once there is room. |
+| `disk_low` | free space on the state dir's or the project's filesystem fell under `--min-free-disk` (3G). The run stops while `gosplan.db` and the logs can still be written; `--continue` finishes it once there is room (`gosplan clean` makes some). With `[clean] reclaim_on_disk_low` the run first tries sweeping passed tasks' caches. |
 | `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
 
 `gosplan run` never writes `main`, `master` or the project's checked-out branch.
@@ -255,6 +255,68 @@ blocked task of a halted run.
 An answer is prompt text, not a verdict: the task is still verified like
 any other. The state dir is writable by workers until D7
 ([trust-until-d7.md](trust-until-d7.md)), the same as the spec dir.
+
+## Cleaning up: `gosplan clean`
+
+Task worktrees are never removed by `gosplan run` (a resume reuses them),
+so they pile up: a Rust `target/` or a `node_modules/` per task is
+gigabytes. `gosplan clean` finds what can go and, with `--yes`, deletes it.
+
+```
+gosplan clean [--project DIR | --state-dir DIR] [--yes] [--older-than DUR] [--run ID]
+              [--caches-only] [--into REF ...] [--json]
+```
+
+Without `--yes` it is a dry run: one line per candidate with its size,
+path and reason, a one-line count of the worktrees it kept and why, and the
+total reclaimable. Candidates:
+
+- **Merged.** A task worktree whose branch tip (with commits of its own) is
+  an ancestor of the project's `HEAD`, `main`, `master` or an `--into REF`.
+  In a run that is not terminal, only a passed task counts.
+- **Ended runs.** In a `complete`, `aborted` or `halted` run, the worktrees
+  of passed tasks. With `--older-than DUR` (`36h`, `7d`), only runs that
+  finished longer ago than DUR, and then their not-passed tasks too. (A
+  not-passed task of an *aborted* run cannot be redone by a resume of that
+  run once its worktree is gone; `--continue` still can.)
+- **Caches** (`--caches-only`). Instead of whole worktrees: the regenerable
+  build dirs of passed tasks (`node_modules/`, `target/` beside a
+  `Cargo.toml`, `.next/`, `.svelte-kit/`, `.turbo/`, `__pycache__/`,
+  `.pytest_cache/`, `.gradle/`, `zig-out/` and similar). A dir holding a
+  git-tracked file is never one.
+- **Exports.** `gosplan-export-*`, `gosplan-home-*` and gosplan's
+  `mutation-*` dirs in the temp dir untouched for 6h (or `--older-than`),
+  left by a verify or mutation run that was killed. Skipped with `--run`
+  and `--caches-only`.
+
+Never touched: a **live** run (its run lock is held, or a lease names a
+living worker process) — `--yes` takes the run lock itself while it
+deletes, so a `gosplan run` cannot start on it halfway; anything outside
+`<state>/worktrees/<run>/<task>/` (a symlink out, a dir with a `.git`
+directory, the project checkout); git branches and refs (the worktree is
+`git worktree remove`d, its branch stays); `gosplan.db`, `runs/<run>/`
+(verdicts, reports, events, attempts, attestations) and `budget.toml`.
+Exit 0, or 1 when `--yes` had to skip something (it went live, or a delete
+failed), 2 on bad flags or state.
+
+## `[clean]`: sweep caches as tasks pass
+
+```toml
+[clean]
+sweep_caches_on_pass = true   # delete a task's regenerable caches right after it passes
+reclaim_on_disk_low = true    # under --min-free-disk, sweep passed tasks' caches before halting
+```
+
+Both default to off. Read from `nightrunner.toml` at the run base, like
+`[env]`. `sweep_caches_on_pass` removes the `--caches-only` dirs of a task
+once its verdict passes (verify ran on a clean export, so the worktree's
+caches are no longer needed); the source, the branch and the worktree stay.
+`reclaim_on_disk_low`: when free space falls under `--min-free-disk`, the
+run first adds up the caches of passed tasks in every run of the state dir
+that is not live (its own included); if deleting them would bring free
+space back over the floor it deletes them and carries on, otherwise it
+deletes nothing and halts `disk_low` with a note saying how much they would
+have freed.
 
 ## State directory
 
