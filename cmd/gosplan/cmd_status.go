@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/report"
+	"github.com/MaxwellIsaacs/gosplan/internal/runner"
 	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
@@ -72,6 +74,11 @@ func cmdStatus(args []string) int {
 			return exitError
 		}
 	}
+	// Marked running, but nothing holds the run lock: --continue halts it.
+	// Set after --write-report, so the stored report.json is unchanged.
+	if rr, err := s.GetRun(ctx, run); err == nil {
+		r.Stale, _ = runner.StaleRun(dir, rr)
+	}
 	if *asJSON {
 		b, err := report.JSON(r)
 		if err != nil {
@@ -81,7 +88,11 @@ func cmdStatus(args []string) int {
 		os.Stdout.Write(b)
 		return exitPass
 	}
-	fmt.Print(report.Text(r, now))
+	text := report.Text(r, now)
+	if r.Stale {
+		text = strings.Replace(text, "run "+r.Run+"  running  ", "run "+r.Run+"  running (stale: orchestrator gone; --continue marks it halted)  ", 1)
+	}
+	fmt.Print(text)
 	lastFailure := map[string]string{}
 	if rows, err := s.ListTasks(ctx, run); err == nil {
 		for _, t := range rows {

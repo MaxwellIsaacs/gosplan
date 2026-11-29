@@ -91,6 +91,8 @@ type Options struct {
 	// flag was given, so [env] in the config does not override it.
 	ClaudeExplicit, GosplanBinExplicit bool
 	SkipPreflight                      bool  // skip the launch checks
+	SkipBaseGates                      bool  // skip only the base-gates check (runs every gate once at the base)
+	dryRun                             bool  // preflight writes nothing under StateDir
 	MinFreeDisk                        int64 // bytes: halt disk_low below it, refuse to start below 2x; default DefaultMinFreeDisk
 
 	// cleanCfg is [clean] from the config at the run base (prepareEnv).
@@ -314,7 +316,14 @@ func lockRun(runDir, run string, create bool) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("run lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// A few short retries: a --continue marking this run halted holds the
+	// lock for a moment, and that is not "in use".
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	for i := 0; i < 2 && errors.Is(err, syscall.EWOULDBLOCK); i++ {
+		time.Sleep(100 * time.Millisecond)
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	if err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, fmt.Errorf("run %s is in use by another gosplan run (lock %s is held)", run, path)
@@ -393,6 +402,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	var sub *subset
 	var onBase string
 	if opt.OnRun != "" {
+		if err := haltStale(ctx, opt, store); err != nil {
+			return Outcome{}, err
+		}
 		st, err := loadOnRun(ctx, store, opt.Project, opt.OnRun)
 		if err != nil {
 			return Outcome{}, err
@@ -520,6 +532,13 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return Outcome{}, err
 	}
 	defer unlock()
+	if opt.RunID != "" {
+		// A --continue may have marked this run halted while preflight ran.
+		if rr, err := store.GetRun(ctx, run); err == nil && reconcile.Ended(rr.Status) {
+			return Outcome{}, fmt.Errorf("run %s ended (%s) while this resume was starting; follow its continuation: gosplan run --spec %s --project %s --continue %s",
+				run, rr.Status, opt.SpecDir, opt.Project, run)
+		}
+	}
 	fmt.Fprintf(opt.Stderr, "gosplan run: run %s, state %s\n", run, opt.StateDir)
 
 	gate, bnotes, err := newBudgetGate(opt, store, run, runDir)

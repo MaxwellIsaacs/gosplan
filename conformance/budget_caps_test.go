@@ -72,7 +72,7 @@ func TestBudgetBeltMaxBudgetUSD(t *testing.T) {
 	}
 	g := newRunFix(t, "1.g", nil)
 	cfg := bgConfig(t, "", "[budget.estimate]\nmin_samples = 5\n[budget.belt]\nusd_factor = 2.0\n")
-	args := []string{nrBin, "run", "--spec", g.spec, "--project", g.project, "--state-dir", f.state,
+	args := []string{nrBin, "run", "--spec", g.spec, "--project", g.project, "--state-dir", f.state, "--skip-base-gates",
 		"--claude", fakeClaude, "--gosplan-bin", nrBin, "--max-parallel", "3", "--max-attempts", "2",
 		"--stall-timeout", "3s", "--retry-base", "1s", "--mutation", "off", "--usage-probe=false",
 		"--attest-key", filepath.Join(f.state, "no-such-key"), "--budget-config", cfg}

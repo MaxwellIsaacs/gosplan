@@ -85,7 +85,8 @@ gosplan run --spec DIR --project DIR [flags]
   --continue ID          new run of every task that did not pass in ended run ID, on its passed work
   --on-run ID --only IDS new run of the listed tasks (comma-separated) on ended run ID's passed work
   --skip-preflight       skip the launch checks (see Preflight)
-  --min-free-disk SIZE   halt disk_low below this free space; preflight refuses under it, warns under twice it (3G)
+  --skip-base-gates      skip only the preflight run of every gate at the base
+  --min-free-disk SIZE   halt disk_low below this free space; preflight needs max(it, parallel x largest cache) (3G)
   --max-parallel N       tasks running or verifying at once (3)
   --max-attempts N       attempts per task (3)
   --stall-timeout D      kill a worker silent on stdout this long (5m)
@@ -134,7 +135,13 @@ later as failed attempts, and exits 2 listing every problem:
   are checked, since `go` exists only inside the nix shell. Paths relative
   to the export (`./scripts/check.sh`) are skipped.
 - **Disk.** The state dir's and the project's filesystems each have at
-  least `--min-free-disk` free (a warning under twice it).
+  least `--min-free-disk` free (a warning under twice it). The state dir's
+  (where task worktrees live) needs more: `--max-parallel` (capped by the
+  spec's widest ready wave) times the largest build cache (`target/`,
+  `node_modules/`, ...) seen in this project's worktrees and tree, as each
+  concurrent task grows its own. The refusal names the `--max-parallel` that
+  fits; with no cache seen yet only `--min-free-disk` applies. Sizing stops
+  after 5 s and says "at least".
 - **Spec lint.** No test pins placeholder behaviour of a task in this run
   (see `gosplan lint-spec` below). Checked over the spec as it will run (a
   continuation's tasks only) and over the protected files at the base: a
@@ -142,6 +149,20 @@ later as failed attempts, and exits 2 listing every problem:
   a `501` status, `todo!(`, `"stub"`) and the quoted id of a task in the run
   (`"3.a"`) refuses the run, because that task cannot pass without editing
   a protected file.
+- **Base gates.** Every `[verify]` command runs once at the base commit
+  (clean export, fresh `HOME`, as verify runs it), each capped at
+  timeout + min(timeout, 10 min) so a slow suite is measured, not
+  just killed. A non-zero exit refuses the run (every task would fail verify
+  for errors it did not cause; fix and commit the base, or correct the
+  `[verify]` command). A pass slower than its `[verify.timeouts]` value
+  refuses it too, naming the key and 1.5x the measured time; over 2/3 of the
+  timeout only warns. Passes are cached in `<state>/preflight/` by base
+  tree, command and timeout, so a resume does not rerun a long suite;
+  failures never are, and their logs stay under `<state>/preflight/`.
+  `--dry-run` reads the cache, writes nothing, and prints a failing log's
+  path (in an OS temp dir). `--skip-base-gates` skips only this check (use it when the base is
+  expected to fail, e.g. a greenfield spec). A resume (`--run`) does not
+  rerun it: the base was checked at launch.
 
 `--dry-run --project DIR` prints the same checks for a new run at `--base`
 (its exit status still reports only whether the spec is valid).
@@ -150,8 +171,16 @@ later as failed attempts, and exits 2 listing every problem:
 ## `gosplan lint-spec`: tests that pin a later task's stub
 
 ```
-gosplan lint-spec --spec DIR [--project DIR [--base REF]]
+gosplan lint-spec --spec DIR [--project DIR [--base REF]] [--on-run RUN [--state-dir DIR]]
 ```
+
+With `--on-run RUN` (alias `--continue`) it lints only what `--continue RUN`
+would run: tasks that passed in RUN (even a run still marked running; this
+is read-only) are skipped and listed (`skipped N passed task(s) of run X:
+...`), so a finding in a prompt that already passed needs no `allow`
+comment. With `--project` and no `--base`, protected tests are read at RUN's
+continuation base. `gosplan run --dry-run --continue RUN` filters the same
+way (read-only; without a state db it says so and lints the full spec).
 
 Every test a task adds is protected for every later task, so a test that
 asserts a stub (a 501, `not_implemented`, a "stub" or "todo" value, an owner
@@ -211,6 +240,14 @@ The subset is recorded in `<state>/runs/<run>/subset.json`, so
 passed heads are taken as that run recorded and verified them; the
 continuation verifies only its own tasks. `gosplan status` on a halted run
 prints the `--continue` command.
+
+If the run row still says `running` but nothing holds its run lock (the
+orchestrator was killed, or its run directory deleted), `--continue` says so
+(`run X is marked running but its orchestrator is gone ... marking it halted
+(orchestrator_dead)`), kills the run's lease-verified workers, marks the run
+halted and continues; a held lock is a live orchestrator and is still
+refused. `gosplan status` shows such a run as `running (stale: ...)` and
+preflight notes it as `stale run X`.
 
 The base is the ended run's record, not its integration branch ref: a
 commit added to `gosplan/<run>/integration` by hand is ignored. To build on

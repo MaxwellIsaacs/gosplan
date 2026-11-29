@@ -76,7 +76,7 @@ func usage() {
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
   gosplan status [--project DIR | --state-dir DIR] [--run ID] [--json]
   gosplan unblock [--project DIR | --state-dir DIR] [--run ID] --task ID (--answer TEXT | --answer-file FILE)
-  gosplan lint-spec --spec DIR [--project DIR [--base REF]]
+  gosplan lint-spec --spec DIR [--project DIR [--base REF]] [--on-run RUN [--state-dir DIR]]
   gosplan clean [--project DIR | --state-dir DIR] [--yes] [--older-than DUR] [--run ID] [--caches-only] [--into REF ...] [--json]
   gosplan budget [--project DIR | --state-dir DIR] [--json]
   gosplan budget explain TASK [--run ID] [--project DIR | --state-dir DIR] [--json]

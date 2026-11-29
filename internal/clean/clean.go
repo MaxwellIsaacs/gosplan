@@ -500,22 +500,7 @@ func scanExports(opt Options, p *Plan) {
 // DiskUsage is the allocated size of path and everything under it (no
 // symlinks followed).
 func DiskUsage(path string) int64 {
-	var n int64
-	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			n += st.Blocks * 512
-		} else {
-			n += fi.Size()
-		}
-		return nil
-	})
+	n, _ := DiskUsageUntil(path, time.Time{})
 	return n
 }
 

@@ -90,7 +90,7 @@ func (f *runFix) env() []string {
 // args is the standard `gosplan run` invocation (5.a flags) plus extra; a later
 // flag of the same name wins, as with Go's flag package.
 func (f *runFix) args(extra ...string) []string {
-	a := []string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
+	a := []string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state, "--skip-base-gates",
 		"--claude", fakeClaude, "--gosplan-bin", nrBin,
 		"--max-parallel", "3", "--max-attempts", "2",
 		"--stall-timeout", "3s", "--retry-base", "1s",

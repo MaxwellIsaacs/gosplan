@@ -27,7 +27,7 @@ func (f *advFix) start(extra []string, env ...string) *exec.Cmd {
 	f.t.Helper()
 	args := append([]string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
 		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "30s",
-		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false"}, extra...)
+		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false", "--skip-base-gates"}, extra...)
 	cmd := exec.Command(f.gosplan, args...)
 	cmd.Dir = f.project
 	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "gosplan.db"),

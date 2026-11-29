@@ -103,7 +103,7 @@ func (f *advFix) runArgs(extra []string, env ...string) runResult {
 	defer cancel()
 	args := append([]string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
 		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--max-parallel", "3", "--max-attempts", "2", "--stall-timeout", "5s",
-		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false"}, extra...)
+		"--retry-base", "1s", "--mutation", "off", "--usage-probe=false", "--skip-base-gates"}, extra...)
 	cmd := exec.CommandContext(ctx, f.gosplan, args...)
 	cmd.Dir = f.project
 	cmd.Env = append(os.Environ(), append([]string{"ADV_LOG=" + f.logf, "ADV_DB=" + filepath.Join(f.state, "gosplan.db"),
@@ -244,7 +244,7 @@ func TestRunE2ESigintWithSetsidChild(t *testing.T) {
 	f := newAdvFix(t, "1.a", "1.a")
 	t.Cleanup(f.killSetsid)
 	cmd := exec.Command(f.gosplan, "run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
-		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--stall-timeout", "10m", "--mutation", "off", "--usage-probe=false")
+		"--claude", f.fake, "--gosplan-bin", f.gosplan, "--stall-timeout", "10m", "--mutation", "off", "--usage-probe=false", "--skip-base-gates")
 	cmd.Dir = f.project
 	cmd.Env = append(os.Environ(), "ADV_LOG="+f.logf, "ADV_DB="+filepath.Join(f.state, "gosplan.db"), "SQLITE3="+f.sqlite3, "ADV_MODE=setsidhang")
 	var se strings.Builder

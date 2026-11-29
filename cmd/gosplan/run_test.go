@@ -178,7 +178,8 @@ func (f *runFix) args(extra ...string) []string {
 	a := []string{"run", "--spec", f.spec, "--project", f.project, "--state-dir", f.state,
 		"--stall-timeout", "2s", "--retry-base", "100ms", "--max-attempts", "2", "--usage-probe=true",
 		"--claude", f.bins.fake, "--gosplan-bin", f.bins.gosplan, "--gremlins", runFakeGremlins(f.t),
-		"--attest-key", f.key}
+		"--attest-key", f.key,
+		"--skip-base-gates"} // the fixture gate needs the task's output, so it fails at base
 	return append(a, extra...)
 }
 

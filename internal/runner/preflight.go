@@ -105,6 +105,7 @@ var workerFlags = []string{"-p", "--output-format", "--verbose", "--permission-m
 // commands on PATH, and free disk (refused under the floor, warned under twice it). It returns one line per problem, plus
 // notes for the operator.
 func Preflight(ctx context.Context, opt Options, base string) (problems, notes []string) {
+	longCtx := ctx // base gates run whole suites: not under the probes' 10s limit
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -167,31 +168,20 @@ func Preflight(ctx context.Context, opt Options, base string) (problems, notes [
 	}
 
 	// disk
-	floor := opt.MinFreeDisk
-	for _, dir := range []string{opt.StateDir, opt.Project} {
-		free, at, err := FreeDisk(dir)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("disk: %s: %v", dir, err))
-			continue
-		}
-		switch {
-		case free < floor:
-			problems = append(problems, fmt.Sprintf("disk: %s free on %s, under --min-free-disk %s: the run would halt disk_low at once",
-				gib(free), at, gib(floor)))
-		case free/2 < floor: // under twice the floor, without overflow
-			notes = append(notes, fmt.Sprintf("disk: WARNING %s free on %s, under twice --min-free-disk %s: the run may halt disk_low",
-				gib(free), at, gib(floor)))
-		default:
-			notes = append(notes, fmt.Sprintf("disk: %s free on %s", gib(free), at))
-		}
-	}
+	dp, dn := diskCheck(opt)
+	problems, notes = append(problems, dp...), append(notes, dn...)
+
+	notes = append(notes, staleRuns(ctx, opt)...)
 
 	// spec lint: tests that pin a stub some task of this run owns.
 	if opt.spec != nil {
 		p, n := lintSpec(opt, base)
 		problems, notes = append(problems, p...), append(notes, n...)
 	}
-	return problems, notes
+
+	// base gates: the project's own gates, once, at the base.
+	p, n := baseGates(longCtx, opt, base, len(problems))
+	return append(problems, p...), append(notes, n...)
 }
 
 // lintSpec runs speclint over the spec as this run will run it (a
@@ -401,7 +391,10 @@ func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) error {
 	for _, n := range applyEnv(&opt, e) {
 		fmt.Fprintf(w, "  env: %s\n", n)
 	}
+	base, contProblems := dryContinuation(ctx, &opt, w, base)
+	opt.dryRun = true
 	problems, notes := Preflight(ctx, opt, base)
+	problems = append(problems, contProblems...)
 	for _, n := range notes {
 		fmt.Fprintf(w, "  ok: %s\n", n)
 	}

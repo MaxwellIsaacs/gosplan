@@ -36,12 +36,30 @@ All of these, every time:
 3. **The base is what you mean.** `--base` is resolved once at start. Use a
    named ref (`base/<op>`) rather than whatever `HEAD` is; you will want it
    again for a re-run.
-4. **The verify commands pass at the base**, run by hand the way the
-   verifier will (clean checkout, no `.git`, fresh `HOME`). A gate that
-   fails at the base fails every task.
+4. **The verify commands pass at the base, inside their timeouts.**
+   `gosplan run` checks this itself (base gates): before a new run or a
+   continuation it runs every `[verify]` command once in a clean export of
+   the base (no `.git`, fresh `HOME`) and exits 2 if
+   - a gate fails at the base (a Citadel run had 171 ruff errors at its
+     base; task 1.a failed verify for 48 minutes for errors it did not
+     write). Fix: commit the fix to the base and relaunch, or correct the
+     command in `nightrunner.toml`;
+   - a gate passes but takes longer than its `[verify.timeouts]` value
+     (Citadel: `test_seconds = 400`, the suite took about 620s, every task
+     timed out). Fix: set the timeout the message names (1.5x the measured
+     time). Over two thirds of the timeout is a WARNING: raise it, verifies
+     run while other workers load the machine.
+   The first check costs one full run of the gates; a pass is cached under
+   `<state>/preflight/` per base tree, commands and PATH, and a resume
+   (`--run`) does not repeat it. `--dry-run --project` runs the same check
+   and prints `FAIL:` lines, so do the dry-run before you walk away.
+   **Greenfield:** when the base is expected to fail its gates (the first
+   task creates the project), launch with `--skip-base-gates`, and only
+   then.
 5. **The launch environment is the one the run will see.** `gosplan run`
-   preflights this itself (claude flags, every gate command on PATH, `--min-free-disk`
-   free, warning under twice it) and exits 2 with a list; `--dry-run --project`
+   preflights this itself (claude flags, every gate command on PATH, the
+   base gates of step 4, free disk for this run, stale runs, the spec lint)
+   and exits 2 with a list in which every line names its fix; `--dry-run --project`
    shows the same checks without starting. Pin PATH and the binaries in
    `nightrunner.toml` `[env]` so a tmux PATH cannot differ. By hand: Check from the
    same shell (or tmux session) you launch from, because a tmux or cron PATH
@@ -56,9 +74,15 @@ All of these, every time:
      refunded (a PLUNDER run once lost about 3 hours to this before).
 6. **Headroom.** Each task gets a full worktree plus cold build caches, and
    `budget.jsonl`/`events.jsonl` keep growing. Check free disk and RAM for
-   `--max-parallel` workers plus their verifies. A run halts `disk_low`
-   under `--min-free-disk` (3G) before its logs tear; set it to your
-   policy (the PLUNDER runs needed 12+ GB).
+   `--max-parallel` workers plus their verifies. Preflight refuses a new
+   run unless the state dir's filesystem has
+   max(`--min-free-disk`, concurrent tasks x the largest build cache seen
+   in this project's task worktrees) free, and names the `--max-parallel`
+   that would fit. With no build cache seen yet (first run, or a shared
+   target dir outside the worktrees) only the fixed `--min-free-disk` (3G)
+   applies: set it to your policy then (the PLUNDER runs needed 12+ GB).
+   While running, a run still halts `disk_low` under `--min-free-disk`
+   before its logs tear.
    Reclaim first with `gosplan clean --project <proj>` (dry run; `--yes`
    deletes worktrees of passed/merged tasks of ended runs, never a live
    run or a branch). For Rust/Node projects put `[clean]
@@ -151,6 +175,18 @@ The halt reason in the log or report names what stopped the run
   run of every task that did not pass, based on the old run's passed work;
   the spec may have changed. `--on-run <ID> --only 4.a,4.b` picks the tasks
   yourself. `gosplan status` on a halted run prints the exact command.
+  A continuation's preflight runs the base gates on the continuation base
+  and lints only the tasks it will run: tasks that passed in `<ID>` are
+  skipped, so never add `gosplan-lint: allow` comments to a passed task's
+  prompt. Check first with `--dry-run --continue <ID>` or
+  `gosplan lint-spec --spec <op> --project <proj> --on-run <ID>`.
+- **Stale run** (the row says `running` but the orchestrator died: a kill
+  -9, an OOM, a reboot; Dragoon 63cc). `gosplan status` shows `running
+  (stale: orchestrator gone ...)` and preflight notes it. Resume it with
+  `--run <ID>` if its run directory is intact; otherwise `--continue <ID>`
+  marks it halted (`orchestrator_dead`), reaps the workers it left behind,
+  and reruns what did not pass. A run whose lock is held by a live
+  orchestrator is never touched: `--continue` on it is refused.
 - **Answer a blocked task** instead of editing its prompt, when the
   `GOSPLAN_BLOCKED` reason is a question or a contradiction you can settle
   in a sentence: `gosplan unblock --project <proj> --run <ID> --task <id>

@@ -224,7 +224,10 @@ Guidelines:
       lint in its preflight and refuses to start on a finding. Fix every
       finding; if one is reviewed and harmless (the owner really does own
       the test), put `<!-- gosplan-lint: allow stub-owner <owner-id> -->` in
-      the writer's prompt.
+      the writer's prompt. When the spec is being revised to continue an
+      ended run, lint with `--on-run <run-id>` (plus `--project`): tasks
+      that passed in that run are skipped, as `gosplan run --continue`
+      skips them. Do not add allow comments to a passed task's prompt.
 
 #### Worked example: dispatcher-style CLI
 
@@ -332,6 +335,10 @@ lint = "<e.g. sh -c '! gofmt -l . | grep .' && go vet ./...>"
 build = "<e.g. CGO_ENABLED=0 go build ./...>"
 # custom = ["<extra gate>", ...]
 
+# Preflight runs each command once at the base commit (base gates) and
+# refuses to start if one fails there or takes longer than its timeout
+# below. Measure the suite on a clean checkout and set each timeout to at
+# least 1.5x that; do not guess.
 [verify.timeouts]
 test_seconds = 900
 lint_seconds = 300
@@ -391,6 +398,16 @@ Operator-facing; gosplan does not read it:
 - Run `gosplan lint-spec --spec <op_dir> --project <project>` (exit 0 is
   clean; exit 1 prints one line per test that pins a later task's stub,
   naming both tasks: fix each, rule 9).
+- Check the base gates: on an existing codebase every `[verify]` command
+  must pass at the base commit, inside its timeout, in a clean export (the
+  `--dry-run --project` above runs them and prints `FAIL:` with the fix:
+  pre-existing lint errors or a too-short `test_seconds` are fixed in the
+  base or the config, never left to the first task). On a greenfield
+  project, where the base cannot pass until the first task lands, say in
+  the README that the run must be launched with `--skip-base-gates`.
+- Check free disk for the run: preflight needs `--max-parallel` x the
+  largest build cache seen in a task worktree; for Rust/Node projects put
+  `[clean] sweep_caches_on_pass = true` in `nightrunner.toml.example`.
 - Check that every task that adds tests has `allow_new_protected = true`.
 - Check that every pair of concurrent tasks has disjoint `scope`.
 - Check that no prompt says "see the spec", "see 1.a's handoff" or

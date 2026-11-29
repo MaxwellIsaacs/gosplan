@@ -15,11 +15,12 @@ import (
 
 // Halt reasons. Each is the first word of the run_finished reason.
 const (
-	ReasonTampered     = "state_tampered"     // the DB differs from what this orchestrator wrote
-	ReasonInconsistent = "state_inconsistent" // the final self-check (replay, integration tip) failed
-	ReasonLocked       = "state_locked"       // the DB stayed locked past Config.LockTimeout
-	ReasonNoProgress   = "no_progress"        // tasks stuck with nothing running, verifying or waiting
-	ReasonWriteFailed  = "state_write_failed" // one step's write kept failing (not busy) past WriteFailTimeout / MaxWriteFailures
+	ReasonTampered         = "state_tampered"     // the DB differs from what this orchestrator wrote
+	ReasonInconsistent     = "state_inconsistent" // the final self-check (replay, integration tip) failed
+	ReasonLocked           = "state_locked"       // the DB stayed locked past Config.LockTimeout
+	ReasonNoProgress       = "no_progress"        // tasks stuck with nothing running, verifying or waiting
+	ReasonOrchestratorDead = "orchestrator_dead"  // set by the next --continue: the run row said running but its orchestrator (run lock) was gone
+	ReasonWriteFailed      = "state_write_failed" // one step's write kept failing (not busy) past WriteFailTimeout / MaxWriteFailures
 
 	ReasonIntegrationConflict = "integration_conflict" // a passed head does not merge into the integration branch
 	ReasonIntegrationFailed   = "integration_failed"   // git failed while integrating

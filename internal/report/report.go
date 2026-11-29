@@ -35,6 +35,7 @@ type Report struct {
 	Project           string   `json:"project"`
 	BaseSHA           string   `json:"base_sha"`
 	Status            string   `json:"status"`
+	Stale             bool     `json:"stale,omitempty"` // running, but no orchestrator holds the run lock (set by gosplan status only)
 	StartedAt         string   `json:"started_at"`
 	FinishedAt        *string  `json:"finished_at"`
 	IntegrationBranch string   `json:"integration_branch"`

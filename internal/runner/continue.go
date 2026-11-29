@@ -85,14 +85,22 @@ type onRunState struct {
 // continuation starts from. Its passed heads are taken as recorded: they
 // were verified by that run, and the new run verifies only its own tasks.
 func loadOnRun(ctx context.Context, store *state.Store, project, id string) (onRunState, error) {
+	return readOnRun(ctx, store, project, id, false)
+}
+
+// readOnRun is loadOnRun; readOnly also accepts a run that is still running
+// and never computes the base (that writes git objects), for callers (lint,
+// dry-run) that only look at what passed. An empty project skips the
+// project check.
+func readOnRun(ctx context.Context, store *state.Store, project, id string, readOnly bool) (onRunState, error) {
 	rr, err := store.GetRun(ctx, id)
 	if err != nil {
 		return onRunState{}, fmt.Errorf("--on-run %s: %w", id, err)
 	}
-	if rr.Project != project {
+	if project != "" && rr.Project != project {
 		return onRunState{}, fmt.Errorf("--on-run %s belongs to project %s, not %s", id, rr.Project, project)
 	}
-	if !reconcile.Ended(rr.Status) && rr.Status != core.RunAborted {
+	if !readOnly && !reconcile.Ended(rr.Status) && rr.Status != core.RunAborted {
 		return onRunState{}, fmt.Errorf("--on-run %s is still %s; resume it with --run %s, or wait for it to end", id, rr.Status, id)
 	}
 	tasks, err := store.ListTasks(ctx, id)
@@ -117,6 +125,9 @@ func loadOnRun(ctx context.Context, store *state.Store, project, id string) (onR
 	}
 	if rr.IntegrationSHA != "" {
 		st.base = rr.IntegrationSHA
+		return st, nil
+	}
+	if readOnly {
 		return st, nil
 	}
 	// Halted before integration (state_write_failed, environment, ...):
