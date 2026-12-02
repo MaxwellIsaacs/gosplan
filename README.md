@@ -2,7 +2,7 @@
   <img src="assets/gosplan-building.jpg" alt="The Gosplan building on Okhotny Ryad, Moscow, 1930s postcard" width="600">
 </p>
 
-<h1><img src="assets/logo.svg" alt="" width="40" align="top"> Gosplan</h1>
+<h1>Gosplan</h1>
 
 [![CI](https://github.com/MaxwellIsaacs/gosplan/actions/workflows/ci.yml/badge.svg)](https://github.com/MaxwellIsaacs/gosplan/actions/workflows/ci.yml)
 
@@ -47,10 +47,10 @@ nobody could check. This one checks.
 | Nix flake and module | Not started |
 | Worker sandbox | Not started; workers share the orchestrator's uid, see [docs/trust-until-d7.md](docs/trust-until-d7.md) |
 
-First large real run (2026-11-10, a 21-task web app spec): 13 tasks passed
-and integrated, 12 of them on the first attempt, then one task failed three
-attempts and the run halted. The bash harness this replaces has run specs
-like it for about a year.
+An 18-task spec against an existing Go and PWA codebase (2026-11-12) ran
+clean: all 18 tasks passed and integrated in 3h07m, 15 of them on the first
+attempt. The bash harness this replaces has run specs like it for about a
+year.
 
 ## Commands
 
