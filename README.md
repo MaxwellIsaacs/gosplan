@@ -2,7 +2,7 @@
   <img src="assets/gosplan-building.jpg" alt="The Gosplan building on Okhotny Ryad, Moscow, 1930s postcard" width="600">
 </p>
 
-<h1>Gosplan</h1>
+<h1><img src="assets/icon.png" alt="" width="40" align="top"> Gosplan</h1>
 
 [![CI](https://github.com/MaxwellIsaacs/gosplan/actions/workflows/ci.yml/badge.svg)](https://github.com/MaxwellIsaacs/gosplan/actions/workflows/ci.yml)
 
