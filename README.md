@@ -141,3 +141,7 @@ human-reviewed commits.
 The header is a 1930s postcard of the building on Okhotny Ryad in Moscow
 that housed Gosplan (now the State Duma), from an open archive. The logo in
 `assets/logo.svg` is drawn from it.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
