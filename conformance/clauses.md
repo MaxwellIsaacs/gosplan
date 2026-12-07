@@ -18,8 +18,10 @@ a table row. `<file>` is the contract file the clause is quoted from:
 | `events-writer` | M1 writer guarantees documented in `internal/events/events.go` package and `Log` docs (commits 713e785, fa9a6b1) |
 | `OPERATION_DYNAMO/spec.md` | `~/specs/OPERATION_DYNAMO/spec.md` (and its task 5.a / 4.a / 4.c CLI shapes) |
 | `OPERATION_VITTLES/spec.md` | `~/specs/OPERATION_VITTLES/spec.md` (budget: pools, admission, breakers, surfaces) |
+| `OPERATION_BODYGUARD/spec.md` | `~/specs/OPERATION_BODYGUARD/spec.md` (D7a: worker sandbox, workspace as a repository of its own) |
+| `OPERATION_IRONCLAD/spec.md` | `~/specs/OPERATION_IRONCLAD/spec.md` (D7a + D7b + D7c: the complete sandbox, default on, verify commands sandboxed) |
 
-Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; no clause is R now.
+Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; the 10 OPERATION_BODYGUARD clauses and the 17 OPERATION_IRONCLAD clauses are R.
 
 ## Event log (M1)
 
@@ -153,3 +155,40 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | clause | kind | statement | source |
 |---|---|---|---|
 | `OPERATION_CONFORMANCE/spec.md#CONF-META` | G | Every test names an existing clause; RED.md rows name real tests and a clause the test names; red tests name only R clauses, green tests only G clauses; every clause has a test; every file carries the PROTECTED header; no `t.Skip`. | spec.md §4 |
+
+## Worker sandbox (OPERATION_BODYGUARD; red by design)
+
+| clause | kind | statement | source |
+|---|---|---|---|
+| `OPERATION_BODYGUARD/spec.md#SB-RUN-E2E` | R | `gosplan run --sandbox on` runs a multi-tier spec to `complete`: every task passes, its commits are on the integration branch, and the report has `sandbox.mode` = `on`. | §3, §9 |
+| `OPERATION_BODYGUARD/spec.md#SB-WS-CLONE` | R | A sandboxed task works in a repository of its own, not in a git worktree of the project: the project has no task worktrees and no worker's cwd is inside the project directory. | §5 |
+| `OPERATION_BODYGUARD/spec.md#SB-FS-HIDDEN` | R | For a sandboxed worker the state directory, the spec directory, the operator's `HOME` and the project's working tree do not exist. | §4 |
+| `OPERATION_BODYGUARD/spec.md#SB-FS-STATE` | R | A sandboxed worker cannot write `gosplan.db` or create anything under the state directory, and a run in which it tried completes. | §4 |
+| `OPERATION_BODYGUARD/spec.md#SB-GIT-PROJECT` | R | A sandboxed worker cannot change the project repository: `.git/config`, refs (including `master`), `info/grafts`, `objects/info/alternates` and the object store are as they were. | §5 |
+| `OPERATION_BODYGUARD/spec.md#SB-KILL` | R | When a sandboxed attempt has ended, every process it started is dead, including a child that called `setsid()`. | §3.2 |
+| `OPERATION_BODYGUARD/spec.md#SB-GIT-SMUDGE` | R | Nothing a worker leaves in its repository (config, filters, attributes, hooks) is executed on the host when the orchestrator reads its result or prepares the next attempt. | §5.3, §5.5 |
+| `OPERATION_BODYGUARD/spec.md#SB-ENV` | R | A sandboxed worker's environment is a keep-list: `HOME=/home/worker`, `PATH`, the per-attempt `GOSPLAN_*` values and what `--sandbox-env` names; nothing else of the operator's environment. | §6 |
+| `OPERATION_BODYGUARD/spec.md#SB-PROBE` | R | With `--sandbox on` and no usable sandbox the run refuses to start: exit 2, `sandbox unavailable` and the reason on stderr, no worker launched, nothing written. | §8 |
+| `OPERATION_BODYGUARD/spec.md#SB-OFF` | R | A run without the sandbox says `unsandboxed` on stderr and has `sandbox.mode` = `off` in the report. | §8, §9 |
+
+## The complete sandbox (OPERATION_IRONCLAD; red by design)
+
+| clause | kind | statement | source |
+|---|---|---|---|
+| `OPERATION_IRONCLAD/spec.md#IC-DEFAULT` | R | With no `--sandbox` flag and no `GOSPLAN_SANDBOX` the sandbox is on and fails closed: where it cannot start, `gosplan run` exits 2 with `sandbox unavailable`, launches no worker and writes no `gosplan.db`; a `GOSPLAN_SANDBOX` value other than `on`/`off` exits 2. | §8, §13 |
+| `OPERATION_IRONCLAD/spec.md#IC-CRED` | R | With `--sandbox-credential token` the worker holds exactly one credential variable from the first source with a value; from `.credentials.json` only `claudeAiOauth.accessToken`, as `CLAUDE_CODE_OAUTH_TOKEN`; the refresh token, the MCP tokens, the file and the operator's `~/.claude` are not in its view; the file is never written; an expired file token with no other source refuses the run at the probe. | §6.3, §8 |
+| `OPERATION_IRONCLAD/spec.md#IC-ARGV` | R | The credential value and the values of `--sandbox-env` names reach the worker through its environment and appear in no argv and no file under the state directory (`argv.json` among them). | §6.5 |
+| `OPERATION_IRONCLAD/spec.md#IC-KEY` | R | The attest key and its directory do not exist for a sandboxed worker. | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-SIBLING` | R | A sandboxed worker sees no other task's workspace and nothing under the state directory but the path to its own workspace. | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-VERIFY-FS` | R | With `--sandbox on` the project's verify commands cannot read the operator's files (`~/.ssh`), see `gosplan.db` or write the project repository's `.git/config`, and the run completes. | §12, §3.3 |
+| `OPERATION_IRONCLAD/spec.md#IC-VERIFY-KILL` | R | When a sandboxed verify command has ended, every process it started is dead, including a child that called `setsid()`. | §3.2, §12 |
+| `OPERATION_IRONCLAD/spec.md#IC-NET-LOOPBACK` | R | Under `--sandbox-net pasta` a worker reaches neither host loopback nor the host's own addresses; `--sandbox-net host` shares the host network and says `sandbox network host` on stderr. | §7 |
+| `OPERATION_IRONCLAD/spec.md#IC-NET-ABSTRACT` | R | A sandboxed worker outside the host network namespace cannot reach the host's abstract unix sockets. | §7 |
+| `OPERATION_IRONCLAD/spec.md#IC-NET-AUTO` | R | `--sandbox-net auto` without a usable pasta refuses the run (exit 2, `sandbox unavailable`, no worker, no `gosplan.db`); it never falls back to `host`. | §7, §8 |
+| `OPERATION_IRONCLAD/spec.md#IC-LIMITS` | R | With `--sandbox-tasks-max N` a worker cannot have more than the limit's processes at once (a fork loop stops short), and its attempt still completes. | §3.4 |
+| `OPERATION_IRONCLAD/spec.md#IC-RO-REFUSE` | R | `--sandbox-ro`/`--sandbox-rw` of the state directory, the operator's `HOME`, the operator's Claude directory, a directory holding a unix socket or `/tmp`, and `--sandbox-rw` of a directory on the orchestrator's `PATH`, refuse the run at start (exit 2, `sandbox unavailable`, nothing written); a path that is itself a socket is allowed. | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-SOCKETS` | R | No unix socket of the host is in a sandboxed worker's view; in particular not the Nix daemon socket `/nix/var/nix/daemon-socket/socket`. | §4 |
+| `OPERATION_IRONCLAD/spec.md#IC-NET-INBOUND` | R | Under `--sandbox-net pasta` a listener the worker opens inside its namespace (on loopback or on all addresses) is not reachable from the host: no port is forwarded in. | §7 |
+| `OPERATION_IRONCLAD/spec.md#IC-KEYRING` | R | A sandboxed worker cannot add keys to the operator's session or user kernel keyring. | §3.2 |
+| `OPERATION_IRONCLAD/spec.md#IC-VERIFY-NET` | R | With `--sandbox-net pasta` and `--sandbox-verify-net same` a verify command cannot reach host loopback. | §12, §7 |
+| `OPERATION_IRONCLAD/spec.md#IC-VERIFY-ISOLATION` | R | Each sandboxed verify command runs in its own fresh export and home, with the locked and protected paths read-only: a command cannot write `nightrunner.toml` or leave anything for the next command in the tree or home; the run completes. | §12 |

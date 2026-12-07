@@ -84,7 +84,8 @@ func (f *runFix) sample(name, as string) {
 }
 
 func (f *runFix) env() []string {
-	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir()}
+	// GOSPLAN_SANDBOX=off: the orchestrator tests run unsandboxed when the default flips to on (OPERATION_IRONCLAD §13).
+	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir(), "GOSPLAN_SANDBOX=off"}
 }
 
 // args is the standard `gosplan run` invocation (5.a flags) plus extra; a later

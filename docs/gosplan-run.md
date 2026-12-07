@@ -91,7 +91,7 @@ gosplan run --spec DIR --project DIR [flags]
   --max-attempts N       attempts per task (3)
   --stall-timeout D      kill a worker silent on stdout this long (5m)
   --retry-base D         backoff base: delay = min(base*2^(n-1), 5m) (10s)
-  --claude BIN           worker binary (claude)
+  --claude BIN           worker binary (default $GOSPLAN_CLAUDE, else claude on PATH)
   --model M              model for attempt 1 (sonnet)
   --retry-model M        model for later attempts (opus)
   --max-turns N          claude --max-turns (200)
@@ -103,13 +103,45 @@ gosplan run --spec DIR --project DIR [flags]
   --gremlins BIN         gremlins binary (gremlins)
   --usage-probe=true|false  allow the /usage probe (true; on/off accepted)
   --budget off|observe|enforce  budget gate mode (default: budget.mode of the config; observe without one)
-  --budget-config FILE   budget config TOML (default <state>/budget.toml)
+  --budget-config FILE   budget config TOML (default $GOSPLAN_BUDGET_CONFIG, else <state>/budget.toml)
   --deadline TIME        no attempt starts after TIME; live workers stop at it (RFC 3339 or HH:MM)
   --cap-window POOL=F    this run may use at most fraction F of POOL's window (repeatable)
   --cap-usd-estimate X   drain once the run's client-side USD estimate reaches X
   --max-verify-errors N  halt verifier_error after N consecutive could-not-verify results (3; every mode)
   --stall-quiet-max D    most silence one api_retry line may add to --stall-timeout (15m; every mode)
   --dry-run              validate the spec, print tasks and ready order; touch nothing
+  --sandbox on|off       bubblewrap sandbox for workers, verify commands and mutation (on; GOSPLAN_SANDBOX=on|off sets the default)
+  --sandbox-bwrap PATH   bwrap binary (bwrap)
+  --sandbox-ro PATH      expose PATH read-only inside the sandbox (repeatable)
+  --sandbox-rw PATH      expose PATH read-write inside the sandbox (repeatable)
+  --sandbox-env NAME     pass environment variable NAME to the worker when set (repeatable)
+  --sandbox-credential token|none  how the worker gets its inference credential (token)
+  --sandbox-token-min-life DUR     least remaining life of a token read from .credentials.json (30m)
+  --sandbox-net auto|pasta|none|host  worker network (auto: pasta or refuse)
+  --sandbox-verify-net same|pasta|none|host  verify and mutation network (same as the worker's)
+  --sandbox-net-deny CIDR  add a CIDR to the network deny list (repeatable)
+  --sandbox-pasta PATH, --sandbox-nft PATH, --sandbox-systemd-run PATH  tool binaries (pasta, nft, systemd-run)
+  --sandbox-memory-max SIZE, --sandbox-tasks-max N  limits through a systemd user scope (unset)
+  --sandbox-extract-timeout DUR  bound for extracting a worker's commits (the --stall-timeout value)
+```
+
+The sandbox is described in [sandbox.md](sandbox.md). Any `--sandbox-*` flag
+other than `--sandbox` given with `--sandbox off` is an error (exit 2).
+
+With the sandbox on, `gosplan run` first checks (before it creates the state
+directory) that it can work. If it cannot, it prints one line and exits 2,
+writing nothing and starting no worker, and never falls back to running
+unsandboxed:
+
+```
+gosplan run: sandbox unavailable: <reason>
+```
+
+With `--sandbox off` (or `GOSPLAN_SANDBOX=off`) it prints one line on stderr at
+start:
+
+```
+gosplan run: unsandboxed: workers run as you, with your files (see docs/sandbox.md)
 ```
 
 `--dry-run` prints every task with its tier, deps and deps source, then the
@@ -408,8 +440,10 @@ Argv: `<claude> -p <prompt> --output-format stream-json --verbose
 attempt gets a fresh session id. Attempt 1 runs on `--model`, later attempts on
 `--retry-model`.
 
-Environment: the orchestrator's environment minus every variable whose name
-starts with `GOSPLAN_ATTEST` or `NIGHTRUNNER_`, plus `GOSPLAN_RUN`, `GOSPLAN_TASK`,
+Environment: the orchestrator's environment minus `GOSPLAN_CLAUDE`,
+`GOSPLAN_BUDGET_CONFIG` (operator settings for gosplan itself) and every variable whose name
+starts with `GOSPLAN_ATTEST` or `NIGHTRUNNER_` (`GOSPLAN_RUN`, `GOSPLAN_TASK`, `GOSPLAN_ATTEMPT` and
+`GOSPLAN_ATTEMPT_NONCE` are dropped from the inherited environment too, so only the values below reach the worker), plus `GOSPLAN_RUN`, `GOSPLAN_TASK`,
 `GOSPLAN_ATTEMPT`, plus `GOSPLAN_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
 uses to recognise its own orphaned workers after a restart). The attest key path is never in the argv, prompt or environment.
 
@@ -524,11 +558,12 @@ is set, which then fails before any task runs.
 A valid signature means only: **the holder of this key made this statement
 about this tree.** It does not show that the tests ran, or ran honestly.
 
-**Workers run unsandboxed as the same OS user** (no sandbox until D7). The key
-is kept out of the repo, the worktree and the worker's argv, prompt and
-environment, but a worker can still read the key file and the whole state
-dir (`gosplan.db`, verdicts, envelopes). A signature can therefore look
-authoritative without being unforgeable.
+**Workers run sandboxed by default** ([sandbox.md](sandbox.md)): the key file
+and the state directory are not in the worker's view, and the key is kept out
+of the repo, the workspace and the worker's argv, prompt and environment. With
+`--sandbox off` workers run as the same OS user and can read the key file and
+the whole state dir (`gosplan.db`, verdicts, envelopes), so a signature can
+look authoritative without being unforgeable.
 
 Check an envelope offline:
 

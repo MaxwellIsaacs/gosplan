@@ -44,6 +44,7 @@ type Report struct {
 	Windows           []Window `json:"windows"`
 	Notes             []string `json:"notes"`
 	Budget            *Budget  `json:"budget,omitempty"`
+	Sandbox           *Sandbox `json:"sandbox,omitempty"`
 }
 
 // Task is one task of the run.
@@ -258,6 +259,9 @@ func Text(r Report, now time.Time) string {
 	fmt.Fprintf(&b, "run %s  %s  base %s  started %s  finished %s\n", r.Run, r.Status, short(r.BaseSHA), clock(r.StartedAt), fin)
 	if r.IntegrationBranch != "" {
 		fmt.Fprintf(&b, "integration %s @ %s\n", r.IntegrationBranch, short(r.IntegrationSHA))
+	}
+	if r.Sandbox != nil {
+		fmt.Fprintln(&b, sandboxLine(r.Sandbox))
 	}
 	rows := [][]string{{"TASK", "STATUS", "ATT", "WAITING", "LEASE", "VERDICT", "MUTATION (advisory)"}}
 	for _, t := range r.Tasks {

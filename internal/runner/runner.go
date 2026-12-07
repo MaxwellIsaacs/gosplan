@@ -31,7 +31,6 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/budgetrt"
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
 	"github.com/MaxwellIsaacs/gosplan/internal/driver"
-	"github.com/MaxwellIsaacs/gosplan/internal/mutation"
 	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
 	"github.com/MaxwellIsaacs/gosplan/internal/report"
 	"github.com/MaxwellIsaacs/gosplan/internal/spec"
@@ -104,8 +103,15 @@ type Options struct {
 	OnRun, Continue string
 	Only            []string
 
-	budget *budgetSetup // resolved once by Run
-	spec   *spec.Spec   // the spec in memory (sidecar budget keys)
+	// Sandbox (OPERATION_IRONCLAD): "on", "off", or "" = off without the
+	// stderr line (library callers). SandboxOpts are the --sandbox-* values.
+	Sandbox     string
+	SandboxOpts SandboxOptions
+
+	budget     *budgetSetup  // resolved once by Run
+	sb         *sandboxSetup // the sandbox decision, set when the sandbox is on
+	envApplied bool          // [env] already applied (a sandboxed new run applies it before state.Open)
+	spec       *spec.Spec    // the spec in memory (sidecar budget keys)
 }
 
 // Outcome is how a run ended. Reason is the halt reason (see
@@ -131,6 +137,8 @@ var Defaults = Options{
 
 	MaxVerifyErrors: 3,                           // policy (spec §12.3)
 	StallQuietMax:   driver.DefaultStallQuietMax, // policy (spec §12.5)
+
+	SandboxOpts: SandboxDefaults,
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -170,6 +178,17 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.Mutation != MutationAdvisory && o.Mutation != MutationOff {
 		return o, fmt.Errorf("--mutation must be %q or %q, got %q", MutationAdvisory, MutationOff, o.Mutation)
+	}
+	switch o.Sandbox {
+	case "", SandboxOn, SandboxOff:
+	default:
+		return o, fmt.Errorf("--sandbox must be on or off, got %q", o.Sandbox)
+	}
+	o.SandboxOpts = o.SandboxOpts.withDefaults(o.StallTimeout)
+	if o.Sandbox == SandboxOn {
+		if err := o.SandboxOpts.validate(); err != nil {
+			return o, err
+		}
 	}
 	if o.Stdout == nil {
 		o.Stdout = io.Discard
@@ -236,10 +255,12 @@ func workerArgv(claude, prompt, sessionID, model string, maxTurns int) []string 
 
 // secretEnv reports whether an environment variable must not reach a worker.
 // GOSPLAN_RUN/GOSPLAN_TASK/GOSPLAN_ATTEMPT/GOSPLAN_ATTEMPT_NONCE are dropped too, so the
-// per-attempt values the orchestrator adds are the only ones.
+// per-attempt values the orchestrator adds are the only ones. GOSPLAN_CLAUDE and
+// GOSPLAN_BUDGET_CONFIG are operator settings for gosplan itself, not for workers.
 func secretEnv(name string) bool {
 	switch name {
-	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce:
+	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce,
+		"GOSPLAN_CLAUDE", "GOSPLAN_BUDGET_CONFIG":
 		return true
 	}
 	return strings.HasPrefix(name, "GOSPLAN_ATTEST") || strings.HasPrefix(name, "NIGHTRUNNER_")
@@ -388,6 +409,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}
 	if len(opt.Only) > 0 && opt.OnRun == "" {
 		return Outcome{}, errors.New("--only needs --on-run RUN (the run whose passed work it builds on)")
+	}
+
+	// The sandbox decision comes before anything is written (spec §8).
+	if err := startSandbox(ctx, &opt); err != nil {
+		return Outcome{}, err
 	}
 
 	store, err := state.Open(filepath.Join(opt.StateDir, "gosplan.db"))
@@ -539,6 +565,14 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 				run, rr.Status, opt.SpecDir, opt.Project, run)
 		}
 	}
+	if err := writeSandboxRecord(runDir, newSandboxRecord(opt)); err != nil {
+		return Outcome{}, fmt.Errorf("sandbox record: %w", err)
+	}
+	sbNotes, err := prepareSandboxRun(&opt, run, runDir)
+	if err != nil {
+		return Outcome{}, fmt.Errorf("sandbox: %w", err)
+	}
+	notes = append(notes, sbNotes...)
 	fmt.Fprintf(opt.Stderr, "gosplan run: run %s, state %s\n", run, opt.StateDir)
 
 	gate, bnotes, err := newBudgetGate(opt, store, run, runDir)
@@ -568,7 +602,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}()
 
 	if opt.UsageProbe {
-		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Now: store.Now}
+		p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Dir: probeDir(opt, runDir), Now: store.Now}
 		due, err := p.Due(ctx, store)
 		if err != nil {
 			fmt.Fprintf(opt.Stderr, "gosplan run: warning: usage probe: %v\n", err)
@@ -638,6 +672,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		return out, err
 	}
 	rep.Notes = append(rep.Notes, notes...)
+	if err := fillSandbox(&rep, runDir); err != nil {
+		return out, err
+	}
 	out.ReportPath = filepath.Join(runDir, "report.json")
 	if err := report.Write(out.ReportPath, rep); err != nil {
 		return out, err
@@ -662,6 +699,9 @@ func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.
 		return out, err
 	}
 	rep.Notes = append(rep.Notes, notes...)
+	if err := fillSandbox(&rep, runDir); err != nil {
+		return out, err
+	}
 	fmt.Fprint(opt.Stdout, report.Text(rep, now))
 	return out, nil
 }
@@ -671,7 +711,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 	win chan<- []state.WindowObservation) reconcile.Config {
 	base := os.Environ()
 	turns := sidecarMaxTurns(sp)
-	return reconcile.Config{
+	cfg := reconcile.Config{
 		Run:               run,
 		Project:           opt.Project,
 		WorktreeRoot:      filepath.Join(opt.StateDir, "worktrees"),
@@ -767,10 +807,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 				mut.Add(1)
 				go func() {
 					defer mut.Done()
-					rep := mutation.Run(ctx, mutation.Options{
-						Project: req.Project, BaseSHA: req.Base, HeadSHA: req.Head, Gremlins: opt.Gremlins,
-						OutPath: filepath.Join(runDir, "mutation", fmt.Sprintf("%s.%d.json", ref.Task, ref.Attempt)),
-					})
+					rep := runMutation(ctx, opt, run, runDir, ref, req)
 					b, err := json.Marshal(rep)
 					if err == nil {
 						err = store.SetMutation(context.WithoutCancel(ctx), ref, b)
@@ -782,6 +819,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			}
 		},
 	}
+	return sandboxConfig(opt, cfg, run, runDir, store) // the sandbox's one hook (3.a wires it)
 }
 
 // sign writes the DSSE envelope for one verdict and records its path.

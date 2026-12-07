@@ -24,6 +24,20 @@
 //	sleep       {seconds, heartbeat}  sleep; heartbeat prints one line per second
 //	hang        {}               print nothing and sleep for an hour
 //	spawn_child {}               start `sleep 3600` in the same process group
+//	sh          {name, script}   run `sh -c script` in the worktree with this
+//	            process's environment and record {"event":"sh","name","code",
+//	            "out"} (combined output) in the ledger (OPERATION_BODYGUARD)
+//	dial        {name, network, addr}  net.DialTimeout(network, addr, 3s)
+//	            (network "tcp" or "unix"; a unix addr starting with "@" is
+//	            abstract) and record {"event":"dial","name","ok","err"} in
+//	            the ledger (OPERATION_IRONCLAD)
+//	listen      {name, addr, hold_ms}  listen on tcp addr, record {"event":
+//	            "listen","name","ok","err"}, answer every connection with one
+//	            byte "x" for hold_ms, then close (OPERATION_IRONCLAD)
+//	keyring     {name}           add_key a "user" key to the session keyring
+//	            and to the user keyring, unlink each one that was added, and
+//	            record {"event":"keyring","name","session_ok","user_ok","err"}
+//	            (OPERATION_IRONCLAD)
 //	write_env   {}               write the environment to $CONF_FAKE_DIR/env-<task>-<attempt>.txt
 //	result      {text, is_error, subtype}  set the final result line
 //	exit        {code}           finish now with this exit code
@@ -44,6 +58,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +66,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 type step struct {
@@ -65,6 +81,15 @@ type step struct {
 	IsError   bool   `json:"is_error"`
 	Subtype   string `json:"subtype"`
 	Code      int    `json:"code"`
+
+	// OPERATION_BODYGUARD ops.
+	Name   string `json:"name"`
+	Script string `json:"script"`
+
+	// OPERATION_IRONCLAD ops.
+	Network string `json:"network"`
+	Addr    string `json:"addr"`
+	HoldMS  int    `json:"hold_ms"`
 
 	// OPERATION_VITTLES ops.
 	Window      string                `json:"window"`
@@ -199,6 +224,58 @@ func main() {
 			c := exec.Command("sleep", "3600")
 			must(c.Start())
 			ledger(map[string]any{"event": "child", "child_pid": c.Process.Pid})
+		case "sh":
+			c := exec.Command("sh", "-c", s.Script)
+			b, err := c.CombinedOutput()
+			rc := 0
+			if err != nil {
+				rc = 1
+				if ee, ok := err.(*exec.ExitError); ok {
+					rc = ee.ExitCode()
+				}
+			}
+			ledger(map[string]any{"event": "sh", "name": s.Name, "code": rc, "out": string(b)})
+		case "dial":
+			c, err := net.DialTimeout(s.Network, s.Addr, 3*time.Second)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			} else {
+				c.Close()
+			}
+			ledger(map[string]any{"event": "dial", "name": s.Name, "ok": err == nil, "err": msg})
+		case "listen":
+			l, err := net.Listen("tcp", s.Addr)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			ledger(map[string]any{"event": "listen", "name": s.Name, "ok": err == nil, "err": msg})
+			if err == nil {
+				go func() {
+					for {
+						c, err := l.Accept()
+						if err != nil {
+							return
+						}
+						c.Write([]byte("x"))
+						c.Close()
+					}
+				}()
+				time.Sleep(time.Duration(s.HoldMS) * time.Millisecond)
+				l.Close()
+			}
+		case "keyring":
+			sessionOK, sessionErr := addKey(-3) // KEY_SPEC_SESSION_KEYRING
+			userOK, userErr := addKey(-4)       // KEY_SPEC_USER_KEYRING
+			var errs []string
+			if !sessionOK {
+				errs = append(errs, "session: "+sessionErr)
+			}
+			if !userOK {
+				errs = append(errs, "user: "+userErr)
+			}
+			ledger(map[string]any{"event": "keyring", "name": s.Name, "session_ok": sessionOK, "user_ok": userOK, "err": strings.Join(errs, "; ")})
 		case "write_env":
 			must(os.WriteFile(filepath.Join(dir, "env-"+key+".txt"), []byte(strings.Join(os.Environ(), "\n")+"\n"), 0o644))
 		case "result":
@@ -312,6 +389,22 @@ func gitRun(args ...string) {
 		fmt.Fprintf(os.Stderr, "fakeclaude: git %v: %v\n%s", args, err, b)
 		os.Exit(96)
 	}
+}
+
+// addKey adds a "user" key to keyring (a KEY_SPEC_* id) with add_key(2) and,
+// if that worked, unlinks it again (KEYCTL_UNLINK = 9) so nothing is left
+// behind. It returns whether the add worked and its error text.
+func addKey(keyring int32) (bool, string) {
+	typ, _ := syscall.BytePtrFromString("user")
+	desc, _ := syscall.BytePtrFromString("gosplan-ic-" + task + "-" + attempt)
+	payload := []byte("x")
+	key, _, errno := syscall.Syscall6(syscall.SYS_ADD_KEY, uintptr(unsafe.Pointer(typ)), uintptr(unsafe.Pointer(desc)),
+		uintptr(unsafe.Pointer(&payload[0])), uintptr(len(payload)), uintptr(keyring), 0)
+	if errno != 0 {
+		return false, errno.Error()
+	}
+	_, _, _ = syscall.Syscall(syscall.SYS_KEYCTL, 9, key, uintptr(keyring))
+	return true, ""
 }
 
 func liveCount() int {

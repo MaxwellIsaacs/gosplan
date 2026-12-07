@@ -56,7 +56,15 @@ All of these, every time:
    **Greenfield:** when the base is expected to fail its gates (the first
    task creates the project), launch with `--skip-base-gates`, and only
    then.
-5. **The launch environment is the one the run will see.** `gosplan run`
+5. **The sandbox can start, with a credential.** `echo ${CLAUDE_CODE_OAUTH_TOKEN:+set}`
+   prints `set` (else run `claude setup-token` once and export it; see
+   `docs/sandbox.md`). `gosplan run --spec <op> --project <proj> --dry-run`
+   with the sandbox on runs the probe and prints the sandbox profile (mounts,
+   env names, credential source, net mode, deny list, limits); a
+   `gosplan run: sandbox unavailable: <reason>` line is the thing to fix
+   (`docs/sandbox.md`, Troubleshooting). A toolchain under `~` that the gates
+   need must be passed with `--sandbox-ro`.
+6. **The launch environment is the one the run will see.** `gosplan run`
    preflights this itself (claude flags, every gate command on PATH, the
    base gates of step 4, free disk for this run, stale runs, the spec lint)
    and exits 2 with a list in which every line names its fix; `--dry-run --project`
@@ -72,7 +80,7 @@ All of these, every time:
      `command -v go`, and so on. If one is missing anyway, the first verify
      that hits exit 127 halts the run `environment` with the attempt
      refunded (a PLUNDER run once lost about 3 hours to this before).
-6. **Headroom.** Each task gets a full worktree plus cold build caches, and
+7. **Headroom.** Each task gets a full worktree plus cold build caches, and
    `budget.jsonl`/`events.jsonl` keep growing. Check free disk and RAM for
    `--max-parallel` workers plus their verifies. Preflight refuses a new
    run unless the state dir's filesystem has
@@ -88,7 +96,7 @@ All of these, every time:
    run or a branch). For Rust/Node projects put `[clean]
    sweep_caches_on_pass = true` and `reclaim_on_disk_low = true` in
    `nightrunner.toml`.
-7. **Usage window.** `gosplan budget --project <proj>` (or `gosplan status`)
+8. **Usage window.** `gosplan budget --project <proj>` (or `gosplan status`)
    shows the observed five-hour and weekly windows. Launching into a nearly
    full window means workers stalling on rate limits.
 
@@ -249,8 +257,13 @@ audit; it is small next to the worktrees.
   so set `--deadline` on overnight runs. Builds before this fix spent all
   attempts in seconds instead (every attempt `exit_code 1`, `num_turns 1`,
   ~1s); re-run those tasks after the reset.
-- Workers run as your uid, unsandboxed. Do not run a spec you would not
-  run `claude --permission-mode bypassPermissions` on.
+- Workers run sandboxed by default (bubblewrap, a repository of their own,
+  a keep-list environment, a pasta network with private ranges blocked, one
+  inference credential; `docs/sandbox.md`). `--sandbox off` or
+  `GOSPLAN_SANDBOX=off` runs them as your uid with your files (`gosplan run:
+  unsandboxed: ...` on stderr): then do not run a spec you would not run
+  `claude --permission-mode bypassPermissions` on. The worker can still use
+  the credential it holds.
 - One `gosplan run` per state dir. A second one fails "database is locked".
 - `--usage-probe` runs `claude -p /usage` when windows are stale; it is free
   but needs a working `claude` login.

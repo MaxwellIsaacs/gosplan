@@ -1,69 +1,56 @@
-# Copy this to the Gosplan repo root before running OPERATION_HUSKY, commit it
-# (gosplan verify reads it from the base commit), and base the run on that commit:
-#   cp ~/specs/OPERATION_HUSKY/nightrunner.toml.example ~/devdev/nightrunner-go/nightrunner.toml
+# nightrunner.toml for OPERATION_IRONCLAD. Already committed on the run base
+# branch `ironclad/base` of the thinkpad repo ~/devdev/nightrunner-go (the
+# README says how it got there). Kept here as the record.
 #
-# It is the repo's own nightrunner.toml after the rename, with two changes:
-#   - GUARD SHA = 301dec1 (the rename commit). If the rename was merged as a
-#     different commit, replace 301dec18ced72ccf291fea38838688f19115f1ea
-#     everywhere in this file with that commit.
-#   - a `build` command that runs the flake checks once flake.nix exists.
-#
-# Quoting rule (both parsers must read the same string): every command is a
-# double-quoted TOML string with NO double quotes and NO backslashes inside.
-# The bash orchestrator does not process TOML escapes, and it strips `#...`
-# from values that do not start with a double quote (nixpkgs#go!).
-#
-# Each [verify] command runs after the agent writes DONE.md. Non-zero exit
-# fails the bash verifier, which retries up to retry.max_attempts.
+# gosplan verify reads it from the base commit, never from a worker's tree,
+# and no task may change it (it is a locked path). Every command runs in a
+# clean export of the task's commits: no .git, a fresh HOME, cold caches.
+# Under a fresh HOME `nix shell` re-fetches the nixpkgs registry entry and Go
+# starts with empty caches: the timeouts allow for that on a 4-core box.
 
 [verify]
-# The brief's command. Under gosplan verify (fresh HOME) nix re-fetches the
-# nixpkgs channel (~76s) and Go starts with empty caches: allow minutes.
-# The full suite including conformance (no red rows since e67a773f).
-test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'"
-# Strict gofmt plus the static CGO_ENABLED=0 build of every command.
+# Unit tests (race) and then the conformance suite against RED.md:
+# run.sh exit 0 = as expected, 3 = only red tests turned green (progress),
+# 1 = anything else (a green test broke, a red test failed with the wrong
+# text, a vet failure). The conformance suite needs bwrap, pasta, nft and
+# sqlite3: all from the nix shell. systemd-run comes from the system PATH.
+test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git nixpkgs#sqlite nixpkgs#bubblewrap nixpkgs#passt nixpkgs#nftables -c bash -c 'gofmt -l . ; go vet ./... && GOMEMLIMIT=2GiB go test -race -p 2 -count=1 $(go list ./... | grep -v /conformance) && { conformance/run.sh --repeat 1; rc=$?; [ $rc = 0 ] || [ $rc = 3 ]; }'"
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
-# Flake gate: a no-op until 2.a adds flake.nix (so 1.a passes), then the whole
-# check set. --cores 2 -j 1: the thinkpad has 7.5 GB and runs other jobs.
-build = "if [ -e flake.nix ]; then nix flake check --cores 2 -j 1 --print-build-logs; fi"
-# Three guards for the bash verifier, which enforces no scope, protected or
-# locked paths itself (the pack-runner fix for project_config_get_list is
-# required: without it the last entry here is silently skipped).
-# 1: fail if the worktree (committed or not) differs from the guard SHA in the
-#    verifier, git layer, event log, golden fixtures, conformance suite,
-#    internal/core, the v1 schema, cmd/gosplan/eventlog.go, or the files the DYNAMO
-#    fix made trust-critical (reconcile memory.go/resume.go, verifyexec, attest).
-#    --no-replace-objects stops a `git replace` bypass.
-# 2: fail if any existing test or testdata file is modified/deleted/
-#    type-changed, or cmd/gosplan gains a TestMain.
-# 3: fail if the bodies of cmdVerify or printHuman in cmd/gosplan/main.go differ
-#    from the guard SHA (1.a must edit main.go for the table entry and the
-#    replay hook, so the file cannot be locked whole). Uses mktemp, no quotes.
-# Under gosplan verify the export has no .git, so both are no-ops there and gosplan's own
-# locked_paths/protected_paths gates (below) do the job. If master
-# legitimately changes these paths before the run, replace the SHA with the
-# new master.
-custom = ["if [ -e .git ]; then git --no-replace-objects diff --quiet 301dec18ced72ccf291fea38838688f19115f1ea -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest && ! git --no-replace-objects status --porcelain -- internal/verify internal/gitx internal/events testdata/golden conformance internal/core internal/state/schema.sql cmd/gosplan/eventlog.go internal/reconcile/memory.go internal/reconcile/resume.go internal/verifyexec internal/attest | grep -q . ; fi", "if [ -e .git ]; then git --no-replace-objects diff --quiet --diff-filter=DMT 301dec18ced72ccf291fea38838688f19115f1ea -- '*_test.go' '*/testdata/*' && ! grep -l 'func TestMain' cmd/gosplan/*_test.go ; fi", "if [ -e .git ]; then t=$(mktemp -d) && git --no-replace-objects show 301dec18ced72ccf291fea38838688f19115f1ea:cmd/gosplan/main.go | awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' > $t/a && awk '/^func cmdVerify[(]/||/^func printHuman[(]/{f=1} f{print} f&&/^}/{f=0}' cmd/gosplan/main.go > $t/b && [ -s $t/a ] && cmp -s $t/a $t/b; r=$?; rm -rf $t; exit $r; fi"]
+build = "if [ -e flake.nix ]; then nix build .#gosplan --no-link --cores 2 -j 1; fi"
+# The ratchet (scripts/ironclad-gate.sh, locked): a no-op until -sandbox
+# defaults to on; from then on every SB-* and IC-* conformance test must pass.
+custom = ["bash scripts/ironclad-gate.sh"]
 
 [verify.timeouts]
-test_seconds = 1800
+test_seconds = 3600
 lint_seconds = 900
-build_seconds = 3600
-custom_seconds = 60
+build_seconds = 1800
+custom_seconds = 2700
 
 [verify.locked]
-# Added to gosplan's default locks (nightrunner.toml, .gitattributes, .mcp.json,
-# .claude/**, CLAUDE.md). No task may change these; changes there are a
-# human-reviewed job.
-paths = ["internal/verify/**", "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go", "testdata/golden/**", "conformance/**", "go.work", "internal/core/**", "internal/state/schema.sql", "go.mod", "go.sum", "internal/reconcile/memory.go", "internal/reconcile/resume.go", "internal/verifyexec/**", "internal/attest/**"]
-# docs/trust-until-d7.md is NOT locked: 4.a adds one item under "Still open"
-# (additions only; the README's manual review checks the diff).
+# Added to gosplan's default locks (nightrunner.toml, .gitattributes,
+# .mcp.json, .claude/**, CLAUDE.md). internal/verify/exec.go and verify.go
+# and internal/verifyexec/verifyexec.go are deliberately NOT locked: task 2.e
+# changes them (verify.go: one three-line edit). Task scopes keep every other
+# task out of them except 3.a (integration); review their diff by hand.
+paths = [
+  "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go",
+  "testdata/golden/**", "conformance/**", "go.work", "go.mod", "go.sum",
+  "internal/core/**", "internal/state/schema.sql",
+  "internal/reconcile/memory.go", "internal/reconcile/resume.go",
+  "internal/attest/**", "flake.nix", "flake.lock",
+  "internal/verify/config.go", "internal/verify/testdata/**",
+  "scripts/ironclad-gate.sh",
+  # Agent configuration anywhere in the tree feeds the operator's later
+  # interactive sessions (the defaults lock only the root copies).
+  "**/CLAUDE.md", "**/AGENTS.md", "**/.claude/**", "**/.mcp.json",
+]
 
 [retry]
 max_attempts = 2
 
 [tests]
-location_hint = "Go tests next to the code: internal/<pkg>/*_test.go (most budget coverage is in internal/budget), cmd/gosplan/*_test.go; black-box suite conformance/*_test.go (locked, never edited by a task)"
+location_hint = "Go tests next to the code in new files (internal/<pkg>/*_test.go, cmd/gosplan/*_test.go); black-box suite conformance/*_test.go is locked and is the target (sandbox_test.go SB-*, ironclad_test.go IC-*)"
 audit_globs = ["**/*_test.go"]
 
 [handoff]

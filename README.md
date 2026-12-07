@@ -44,8 +44,8 @@ nobody could check. This one checks.
 | Verifier (`gosplan verify`, `gosplan replay`, attestations) | On `main` |
 | Orchestrator (`gosplan run`, `gosplan status`) | On `main` |
 | Budget governor (`gosplan budget`, `--budget`) | On `main`; observe-only by default |
-| Nix flake and module | Not started |
-| Worker sandbox | Not started; workers share the orchestrator's uid, see [docs/trust-until-d7.md](docs/trust-until-d7.md) |
+| Nix flake and module | Built on this branch, see [docs/nix.md](docs/nix.md) |
+| Worker sandbox | On by default (bubblewrap); see [docs/sandbox.md](docs/sandbox.md). `--sandbox off` runs are described in [docs/trust-until-d7.md](docs/trust-until-d7.md) |
 
 An 18-task spec against an existing Go and PWA codebase (2026-11-12) ran
 clean: all 18 tasks passed and integrated in 3h07m, 15 of them on the first
@@ -68,7 +68,7 @@ year.
 | `gosplan version` | print the version |
 
 Operator guides: [docs/gosplan-run.md](docs/gosplan-run.md),
-[docs/gosplan-budget.md](docs/gosplan-budget.md).
+[docs/gosplan-budget.md](docs/gosplan-budget.md), [docs/nix.md](docs/nix.md).
 
 ## Workflow
 
@@ -96,6 +96,16 @@ No cgo: the SQLite store is pure Go.
 
 ## Build and test
 
+With Nix (flake, `x86_64-linux`; details in [docs/nix.md](docs/nix.md)):
+
+```
+nix develop -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'
+nix build
+nix flake check
+```
+
+Without the flake, using a throwaway shell, or plain Go:
+
 ```
 nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./...'
 CGO_ENABLED=0 go build -o gosplan ./cmd/gosplan
@@ -106,9 +116,20 @@ The SQLite store uses `modernc.org/sqlite`, so the binary builds with
 
 ## Trust boundary
 
-Workers run as the same uid as `gosplan run` until the sandbox is built.
+Workers run in the sandbox below unless you pass `--sandbox off`.
 [docs/trust-until-d7.md](docs/trust-until-d7.md) lists what is defended,
-what is detected and what is still open.
+what is detected and what is still open for `--sandbox off` runs.
+
+## Sandbox
+
+`gosplan run` runs workers, the verify commands on their code and mutation
+runs inside bubblewrap by default, and refuses to start rather than run
+unsandboxed. `--sandbox off` (or `GOSPLAN_SANDBOX=off`) opts out. Set up the
+credential once: run `claude setup-token`, then
+`export CLAUDE_CODE_OAUTH_TOKEN=...` (keep it in a file only you can read,
+sourced by your shell). Needs `bwrap`, and `pasta` and `nft` for the default
+network mode. Everything else, including what the sandbox does not protect, is
+in [docs/sandbox.md](docs/sandbox.md).
 
 `internal/verify`, `internal/gitx` and `testdata/golden` change only by
 human-reviewed commits.
@@ -116,10 +137,10 @@ human-reviewed commits.
 ## Roadmap
 
 1. ~~Merge the budget governor.~~ Done.
-2. Nix: one flake, one pinned `claude`, the project's dev shell as the
-   worker and verifier environment.
-3. Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
-   reach.
+2. ~~Nix: one flake, one pinned `claude`, the project's dev shell as the
+   worker and verifier environment.~~ Done on this branch.
+3. ~~Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
+   reach.~~ Done (IRONCLAD); see [docs/sandbox.md](docs/sandbox.md).
 4. Bisecting integration, fresh-context retries, a stall watchdog, an
    offline evidence bundle.
 5. Open-source release, with `verify` usable on its own.

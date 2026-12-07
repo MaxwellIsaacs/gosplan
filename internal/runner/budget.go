@@ -134,7 +134,7 @@ func newBudgetGate(opt Options, store *state.Store, run, runDir string) (reconci
 	}
 	var prober *window.Prober
 	if opt.UsageProbe {
-		prober = &window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Now: store.Now,
+		prober = &window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Dir: probeDir(opt, runDir), Now: store.Now,
 			MaxAge: bs.cfg.StaleAfter, MinInterval: bs.cfg.ProbeMinInterval}
 	}
 	tasks := map[string]budgetrt.TaskMeta{}

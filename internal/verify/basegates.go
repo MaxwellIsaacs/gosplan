@@ -70,10 +70,12 @@ func RunBaseGates(ctx context.Context, project gitx.Repo, base string, cmds []Co
 			return nil, fmt.Errorf("base gates: interrupted: %w", ctx.Err())
 		}
 		logPath := logPathFor(logDir, "base", c.Name)
-		o := runCommand(ctx, tree, env, c.Shell, MeasureCap(c.Timeout), logPath)
+		o := runCommand(ctx, tree, env, c.Shell, MeasureCap(c.Timeout), logPath, nil)
 		switch {
 		case o.Interrupted:
 			return nil, fmt.Errorf("base gates: interrupted while running %s", c.Name)
+		case o.SandboxErr != nil:
+			return nil, fmt.Errorf("base gates: sandbox for %s did not start: %w", c.Name, o.SandboxErr)
 		case o.Err != nil:
 			return nil, fmt.Errorf("base gates: %s could not start: %w", c.Name, o.Err)
 		}

@@ -20,7 +20,8 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
-const version = "0.2.0"
+// version is stamped at build time: -ldflags "-X main.version=...".
+var version = "0.2.0-dev"
 
 const (
 	exitPass  = 0
@@ -42,6 +43,7 @@ var commands = map[string]func(args []string) int{
 	"verify-attestation": cmdVerifyAttestation, // cmd_attest.go
 	"budget":             cmdBudget,            // cmd_budget.go
 	"lint-spec":          cmdLintSpec,          // cmd_lint_spec.go
+	"sandbox-exec":       cmdSandboxExec,       // cmd_sandbox_exec.go
 }
 
 func main() {
@@ -64,13 +66,38 @@ func dispatch(args []string) int {
 }
 
 func cmdVersion(args []string) int {
-	fmt.Println(version)
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	fs.Usage = usage
+	asJSON := fs.Bool("json", false, "print one line of JSON")
+	if err := fs.Parse(args); err != nil {
+		return exitError
+	}
+	if fs.NArg() > 0 {
+		usage()
+		return exitError
+	}
+	if !*asJSON {
+		fmt.Println(version)
+		return exitPass
+	}
+	claude, source := resolveClaude("", false, os.Getenv)
+	b, err := json.Marshal(struct {
+		Schema       string `json:"schema"`
+		Version      string `json:"version"`
+		Claude       string `json:"claude"`
+		ClaudeSource string `json:"claude_source"`
+	}{"gosplan.version/v1", version, claude, source})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan version:", err)
+		return exitError
+	}
+	fmt.Println(string(b))
 	return exitPass
 }
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--json]
+  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--sandbox-profile FILE] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
   gosplan replay --log FILE --state FILE --check [--budget-log FILE]
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
@@ -84,7 +111,7 @@ func usage() {
   gosplan keygen [--out FILE]
   gosplan attest --verdict FILE --key FILE --out FILE --run ID --attempt N
   gosplan verify-attestation --envelope FILE --pubkey FILE [--tree SHA] [--json]
-  gosplan version`)
+  gosplan version [--json]`)
 }
 
 // multiFlag collects repeated --scope flags.
@@ -107,6 +134,7 @@ func cmdVerify(args []string) int {
 	runID := fs.String("run", "", "run id for the event envelope (default: generated); needs --log")
 	taskBase := fs.String("task-base", "", "base SHA the attempt launched from; writes a launch event; needs --log")
 	attempt := fs.Int("attempt", 0, "attempt number; writes a launch event; needs --log")
+	sandboxProfile := fs.String("sandbox-profile", "", "run every gate command inside the sandbox this profile JSON (written by gosplan run) describes")
 	var scope multiFlag
 	fs.Var(&scope, "scope", "writable path glob for the task (repeatable; omit for unrestricted)")
 	if err := fs.Parse(args); err != nil {
@@ -161,6 +189,14 @@ func cmdVerify(args []string) int {
 	var scopeArg []string
 	if len(scope) > 0 {
 		scopeArg = scope
+	}
+	if *sandboxProfile != "" {
+		p, err := verify.LoadSandboxProfile(*sandboxProfile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gosplan verify: could not verify:", err)
+			return exitError
+		}
+		verify.UseSandbox(p)
 	}
 	repo := gitx.Repo{Dir: *project}
 	// SIGINT/SIGTERM cancel the run; deferred cleanup (export dir, HOME, and

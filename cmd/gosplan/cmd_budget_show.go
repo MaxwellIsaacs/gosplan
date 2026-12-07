@@ -40,6 +40,12 @@ type budgetView struct {
 // exists, else the defaults in mode observe. The config is validated for
 // its own mode.
 func loadBudgetConfig(file, stateDir string) (budget.Config, error) {
+	file, fromEnv := resolveBudgetConfig(file, os.Getenv)
+	cfg, err := loadBudgetConfigAt(file, stateDir)
+	return cfg, envBudgetErr(err, fromEnv)
+}
+
+func loadBudgetConfigAt(file, stateDir string) (budget.Config, error) {
 	explicit := file != ""
 	if !explicit {
 		file = filepath.Join(stateDir, "budget.toml")

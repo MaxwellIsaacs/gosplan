@@ -1,0 +1,386 @@
+// Package sandbox builds the confinement every worker-chosen process of
+// gosplan runs in (OPERATION_IRONCLAD). Task 1.a owns sandbox.go, env.go,
+// seccomp.go and tools_test.go; tier-2 tasks fill probe.go (2.a), net.go
+// (2.c) and cred.go (2.d) and do not edit the files of 1.a.
+//
+// Argv is the only place in the repository that knows bubblewrap and
+// systemd-run syntax (pasta and nft syntax live in net.go, called from Argv).
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Mount is one entry of the view.
+type Mount struct {
+	Src, Dst string
+	RW       bool
+	Symlink  bool // recreate Src as a symlink at Dst (--symlink); Src is the link text
+}
+
+// Scope wraps a launch in a transient systemd user scope (spec §3.4).
+type Scope struct {
+	SystemdRun string // resolved binary
+	Unit       string // gosplan-<run>-<task>-<attempt>[-suffix]
+	MemoryMax  string // "" = not set
+	TasksMax   string // "" = not set
+}
+
+// Profile is everything Argv needs to build one sandboxed argv. It is
+// written to a file for `gosplan verify`, hence the JSON tags.
+type Profile struct {
+	Bwrap     string   `json:"bwrap"`
+	System    []Mount  `json:"system"`  // SystemMounts(), resolved at run start
+	Mounts    []Mount  `json:"mounts"`  // object store, out dir, --sandbox-ro/-rw
+	Workdir   string   `json:"workdir"` // --chdir; bound at its host path
+	WorkdirRO bool     `json:"workdir_ro"`
+	Home      string   `json:"home"`     // host dir bound RW
+	HomeDst   string   `json:"home_dst"` // "" = /home/worker
+	Net       string   `json:"net"`      // "host" | "none" | "pasta"
+	Pasta     string   `json:"pasta"`
+	Nft       string   `json:"nft"`
+	RulesFile string   `json:"rules_file"`
+	UID       int      `json:"uid"`
+	GID       int      `json:"gid"`
+	Scope     *Scope   `json:"scope,omitempty"`
+	Shim      string   `json:"shim"`               // absolute path of the gosplan binary: bound RO at its host path; inner runs as <Shim> sandbox-exec -- <inner>
+	RootRO    bool     `json:"root_ro,omitempty"`  // remount the root tmpfs read-only after the binds (the profiles gosplan run builds all set it)
+	ROBinds   []string `json:"ro_binds,omitempty"` // paths inside Workdir re-bound read-only (verify: locked/protected paths)
+}
+
+// Network modes of Profile.Net.
+const (
+	NetHost  = "host"
+	NetNone  = "none"
+	NetPasta = "pasta"
+)
+
+// DefaultHomeDst is where the home is mounted when Profile.HomeDst is empty
+// (spec §3.3).
+const DefaultHomeDst = "/home/worker"
+
+// ShimCommand is the gosplan subcommand that runs innermost (spec §3.2).
+const ShimCommand = "sandbox-exec"
+
+// scopeUnsetenv are the variables systemd-run needs or adds that must not
+// reach the inside (spec §3.4). Names only.
+var scopeUnsetenv = []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "INVOCATION_ID"}
+
+// Backend is the seam for a later separate-uid backend; Bwrap is the only one.
+type Backend interface {
+	Argv(p Profile, inner []string) ([]string, error)
+	Probe(ctx context.Context, p Profile, claude string, wantNet string, wantScope bool) (Caps, error)
+}
+
+// Bwrap is the bubblewrap backend.
+type Bwrap struct{}
+
+var _ Backend = Bwrap{}
+
+// Argv implements Backend with the package-level Argv.
+func (Bwrap) Argv(p Profile, inner []string) ([]string, error) { return Argv(p, inner) }
+
+// Argv returns the argv that runs inner inside the sandbox p describes,
+// outermost first (spec §3.1): [systemd-run scope] [pasta + nft shim]
+// bwrap <view> -- <Shim> sandbox-exec -- <inner>. It is pure: it reads no
+// file and runs nothing. It never emits --setenv or --clearenv: the
+// environment travels as the process environment (spec §6.5).
+func Argv(p Profile, inner []string) ([]string, error) {
+	if err := validate(p, inner); err != nil {
+		return nil, err
+	}
+	argv := bwrapArgv(p, inner)
+	if p.Net == NetPasta {
+		wrapped, err := netArgv(p, argv)
+		if err != nil {
+			return nil, err
+		}
+		argv = wrapped
+	}
+	if p.Scope != nil {
+		argv = append(scopeArgv(p.Scope), argv...)
+	}
+	return argv, nil
+}
+
+func validate(p Profile, inner []string) error {
+	if p.Bwrap == "" {
+		return errors.New("sandbox: no bwrap binary")
+	}
+	if p.Shim == "" || !filepath.IsAbs(p.Shim) {
+		return fmt.Errorf("sandbox: shim %q is not an absolute path", p.Shim)
+	}
+	if len(inner) == 0 {
+		return errors.New("sandbox: empty inner argv")
+	}
+	if !filepath.IsAbs(inner[0]) {
+		return fmt.Errorf("sandbox: inner argv[0] %q is not an absolute path", inner[0])
+	}
+	switch p.Net {
+	case NetHost, NetNone, NetPasta:
+	default:
+		return fmt.Errorf("sandbox: net %q is not one of host|none|pasta", p.Net)
+	}
+	if p.Workdir == "" || !filepath.IsAbs(p.Workdir) {
+		return fmt.Errorf("sandbox: workdir %q is not an absolute path", p.Workdir)
+	}
+	if p.Home == "" || !filepath.IsAbs(p.Home) {
+		return fmt.Errorf("sandbox: home %q is not an absolute path", p.Home)
+	}
+	if p.HomeDst != "" && !filepath.IsAbs(p.HomeDst) {
+		return fmt.Errorf("sandbox: home destination %q is not an absolute path", p.HomeDst)
+	}
+	if p.UID < 0 || p.GID < 0 {
+		return fmt.Errorf("sandbox: negative uid/gid %d/%d", p.UID, p.GID)
+	}
+	for _, list := range [][]Mount{p.System, p.Mounts} {
+		for _, m := range list {
+			if err := validMount(m); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range p.ROBinds {
+		if !filepath.IsAbs(r) {
+			return fmt.Errorf("sandbox: read-only bind %q is not an absolute path", r)
+		}
+		if !under(filepath.Clean(r), filepath.Clean(p.Workdir)) {
+			return fmt.Errorf("sandbox: read-only bind %q is not inside the workdir %q", r, p.Workdir)
+		}
+	}
+	if s := p.Scope; s != nil {
+		if s.SystemdRun == "" {
+			return errors.New("sandbox: scope without a systemd-run binary")
+		}
+		if s.Unit == "" {
+			return errors.New("sandbox: scope without a unit name")
+		}
+	}
+	return nil
+}
+
+func validMount(m Mount) error {
+	if m.Dst == "" || !filepath.IsAbs(m.Dst) {
+		return fmt.Errorf("sandbox: mount destination %q is not an absolute path", m.Dst)
+	}
+	if m.Src == "" {
+		return fmt.Errorf("sandbox: mount at %q has no source", m.Dst)
+	}
+	if !m.Symlink && !filepath.IsAbs(m.Src) {
+		return fmt.Errorf("sandbox: mount source %q is not an absolute path", m.Src)
+	}
+	return nil
+}
+
+func scopeArgv(s *Scope) []string {
+	argv := []string{s.SystemdRun, "--user", "--scope", "--collect", "--quiet", "--unit", s.Unit}
+	if s.MemoryMax != "" {
+		argv = append(argv, "-p", "MemoryMax="+s.MemoryMax)
+	}
+	if s.TasksMax != "" {
+		argv = append(argv, "-p", "TasksMax="+s.TasksMax)
+	}
+	return append(argv, "--")
+}
+
+func bwrapArgv(p Profile, inner []string) []string {
+	argv := []string{p.Bwrap,
+		"--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
+		"--die-with-parent", "--new-session"}
+	if p.Net == NetNone {
+		argv = append(argv, "--unshare-net")
+	}
+	argv = append(argv, "--uid", strconv.Itoa(p.UID), "--gid", strconv.Itoa(p.GID), "--tmpfs", "/")
+	for _, m := range p.System {
+		argv = appendMount(argv, m)
+	}
+	argv = append(argv, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp")
+	homeDst := p.HomeDst
+	if homeDst == "" {
+		homeDst = DefaultHomeDst
+	}
+	argv = append(argv, tmpParents(p, homeDst)...)
+	argv = append(argv, "--bind", p.Home, homeDst)
+	for _, m := range p.Mounts {
+		argv = appendMount(argv, m)
+	}
+	if p.WorkdirRO {
+		argv = append(argv, "--ro-bind", p.Workdir, p.Workdir)
+	} else {
+		argv = append(argv, "--bind", p.Workdir, p.Workdir)
+	}
+	for _, r := range p.ROBinds {
+		argv = append(argv, "--ro-bind", r, r)
+	}
+	argv = append(argv, "--ro-bind", p.Shim, p.Shim)
+	// The directories bwrap made to reach the binds above live in the root
+	// tmpfs; without this a worker could create files beside the state
+	// directory's contents (SB-FS-STATE). Submounts keep their own mode.
+	if p.RootRO {
+		argv = append(argv, "--remount-ro", "/")
+	}
+	if p.Scope != nil {
+		for _, name := range scopeUnsetenv {
+			argv = append(argv, "--unsetenv", name)
+		}
+	}
+	argv = append(argv, "--chdir", p.Workdir, "--", p.Shim, ShimCommand, "--")
+	return append(argv, inner...)
+}
+
+// tmpParents makes the directories above a bind destination under /tmp
+// read-only (mode 0555). /tmp is a writable tmpfs of its own, so the
+// parents bwrap would create there are writable by the worker: a state
+// directory under /tmp would otherwise look writable (SB-FS-STATE). Only
+// destinations under /tmp need it; root is covered by Profile.RootRO.
+func tmpParents(p Profile, homeDst string) []string {
+	dsts := []string{homeDst, p.Workdir, p.Shim}
+	for _, m := range p.Mounts {
+		dsts = append(dsts, m.Dst)
+	}
+	seen := map[string]bool{}
+	var dirs []string
+	for _, d := range dsts {
+		d = filepath.Clean(d)
+		if !strings.HasPrefix(d, "/tmp/") {
+			continue
+		}
+		for a := filepath.Dir(d); a != "/tmp" && a != "/"; a = filepath.Dir(a) {
+			if !seen[a] {
+				seen[a] = true
+				dirs = append(dirs, a)
+			}
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.Count(dirs[i], "/") < strings.Count(dirs[j], "/") || (strings.Count(dirs[i], "/") == strings.Count(dirs[j], "/") && dirs[i] < dirs[j])
+	})
+	var out []string
+	for _, d := range dirs {
+		out = append(out, "--perms", "0555", "--dir", d)
+	}
+	return out
+}
+
+func appendMount(argv []string, m Mount) []string {
+	switch {
+	case m.Symlink:
+		return append(argv, "--symlink", m.Src, m.Dst)
+	case m.RW:
+		return append(argv, "--bind", m.Src, m.Dst)
+	default:
+		return append(argv, "--ro-bind", m.Src, m.Dst)
+	}
+}
+
+// SystemRoots are the candidate system directories of spec §4's first row.
+// Never /nix as a whole: /nix/var holds the daemon socket and profile state.
+// Tests replace it.
+var SystemRoots = []string{"/nix/store", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/run/current-system"}
+
+// SystemEtc are the candidate /etc entries of spec §4's second row. NixOS
+// /etc entries are symlinks into /etc/static, itself a candidate. Tests
+// replace it.
+var SystemEtc = []string{
+	"/etc/resolv.conf", "/etc/hosts", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf",
+	"/etc/localtime", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/nix", "/etc/static",
+}
+
+// SystemMounts returns the system part of the view detected on this host:
+// each candidate that is a symlink is recreated as the same symlink, each
+// directory or file is bound read-only at its own path, a missing one is
+// skipped.
+func SystemMounts() []Mount {
+	var out []Mount
+	for _, list := range [][]string{SystemRoots, SystemEtc} {
+		for _, path := range list {
+			fi, err := os.Lstat(path)
+			if err != nil {
+				continue
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(path)
+				if err != nil {
+					continue
+				}
+				out = append(out, Mount{Src: target, Dst: path, Symlink: true})
+				continue
+			}
+			out = append(out, Mount{Src: path, Dst: path})
+		}
+	}
+	return out
+}
+
+// Inside reports whether the absolute path is equal to or under a mount's
+// destination in view; for a symlink mount, equal to its destination or
+// under the link's resolved target. path is cleaned first; a relative path
+// is never inside.
+func Inside(path string, view []Mount) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	path = filepath.Clean(path)
+	for _, m := range view {
+		if m.Dst == "" {
+			continue
+		}
+		dst := filepath.Clean(m.Dst)
+		if m.Symlink {
+			if path == dst {
+				return true
+			}
+			target := m.Src
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(dst), target)
+			}
+			if under(path, filepath.Clean(target)) {
+				return true
+			}
+			continue
+		}
+		if under(path, dst) {
+			return true
+		}
+	}
+	return false
+}
+
+// under reports whether path equals dir or lies below it (both cleaned).
+func under(path, dir string) bool {
+	if path == dir || dir == "/" {
+		return true
+	}
+	return strings.HasPrefix(path, dir+"/")
+}
+
+// ViewPath filters a PATH value for the inside (spec §6.2): each absolute
+// entry is resolved with filepath.EvalSymlinks and the resolved directory
+// is kept, in order and without duplicates, if it is Inside the view.
+// Relative and missing entries are dropped.
+func ViewPath(pathEnv string, view []Mount) string {
+	var kept []string
+	seen := map[string]bool{}
+	for _, e := range filepath.SplitList(pathEnv) {
+		if e == "" || !filepath.IsAbs(e) {
+			continue
+		}
+		r, err := filepath.EvalSymlinks(e)
+		if err != nil {
+			continue
+		}
+		if seen[r] || !Inside(r, view) {
+			continue
+		}
+		seen[r] = true
+		kept = append(kept, r)
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}

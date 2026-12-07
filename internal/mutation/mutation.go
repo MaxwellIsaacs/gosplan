@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 	"github.com/MaxwellIsaacs/gosplan/internal/wt"
 )
 
@@ -49,6 +50,13 @@ type Options struct {
 	Timeout           time.Duration // whole run; default 20m
 	WorkDir           string        // parent for the detached worktree and temp files
 	OutPath           string        // where gremlins' JSON is kept
+
+	// Wrap, when set, sandboxes gremlins: it receives the full argv (absolute
+	// binary first), the tree gremlins runs in, its config file (to bind
+	// read-only) and its output directory (to bind read-write), and returns
+	// the argv to exec and the exact environment to give it. nil = gremlins
+	// runs unsandboxed, as before.
+	Wrap func(argv []string, dir, cfgPath, outDir string) (wrapped []string, env []string, err error)
 }
 
 // Mutant is one surviving mutant.
@@ -214,15 +222,44 @@ func run(ctx context.Context, opt Options) Report {
 		return fail(StatusError, "add worktree: %v", err)
 	}
 	defer func() {
-		cctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		_ = g.RemoveDetached(cctx, opt.Project, tree)
+		if opt.Wrap == nil {
+			cctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			_ = g.RemoveDetached(cctx, opt.Project, tree)
+			return
+		}
+		// Sandboxed code wrote in the tree: never run git in it. Remove it
+		// without following symlinks, then prune the project's worktree list.
+		removeTree(tree)
+		_ = gitx.Repo{Dir: opt.Project}.Command("worktree", "prune").Run()
 	}()
 
 	argv := Argv(opt, cfg, out)
 	rctx, cancel := context.WithTimeout(ctx, opt.Timeout)
 	defer cancel()
-	cmd := exec.Command(bin, argv...)
+	execArgv, execEnv := append([]string{bin}, argv...), []string(nil)
+	if opt.Wrap != nil {
+		abs, err := filepath.Abs(bin)
+		if err == nil {
+			abs, err = filepath.EvalSymlinks(abs)
+		}
+		if err != nil {
+			return fail(StatusError, "resolve gremlins: %v", err)
+		}
+		full := append([]string{abs}, argv...)
+		wrapped, env, err := opt.Wrap(full, tree, cfg, filepath.Dir(out))
+		if err != nil {
+			return fail(StatusError, "sandbox: %v", err)
+		}
+		execArgv, execEnv = wrapped, env
+	}
+	cmd := exec.Command(execArgv[0], execArgv[1:]...)
+	if opt.Wrap != nil {
+		cmd.Env = execEnv
+		if cmd.Env == nil {
+			cmd.Env = []string{}
+		}
+	}
 	cmd.Dir = tree
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stderr bytes.Buffer
@@ -289,4 +326,17 @@ func lastLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// removeTree deletes dir without following symlinks. Directories the code
+// inside the sandbox made unwritable get their permission bits restored
+// first, so RemoveAll can empty them.
+func removeTree(dir string) {
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(dir)
 }
