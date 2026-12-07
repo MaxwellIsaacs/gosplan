@@ -47,6 +47,17 @@ type RunStartedRecord struct {
 	events.RunStartedData
 	BaseSHA    string `json:"base_sha"`
 	SpecSHA256 string `json:"spec_sha256"`
+	// Continuation runs only: the ended run this one builds on and the base
+	// it would have had (that run's integration tip). When BaseSHA differs
+	// from OnRunBase, the operator gave --base and it descends from OnRunBase.
+	OnRun     string `json:"on_run,omitempty"`
+	OnRunBase string `json:"on_run_base,omitempty"`
+}
+
+// Continuation describes what a continuation run builds on, for run_started.
+type Continuation struct {
+	OnRun     string // the ended run
+	OnRunBase string // its integration tip (or passed heads merged on its base)
 }
 
 // SpecTasks returns the static part of the task rows ImportRun writes for
@@ -75,8 +86,21 @@ func SpecTasks(run string, sp *spec.Spec) []TaskRow {
 // task_state event per task (from "" to "pending"), in one Immediate tx.
 // It fails if the run id exists.
 func (s *Store) ImportRun(ctx context.Context, runID, project, baseSHA string, sp *spec.Spec) error {
+	return s.ImportRunFrom(ctx, runID, project, baseSHA, sp, nil)
+}
+
+// ImportRunFrom is ImportRun for a continuation run: cont (nil for an
+// ordinary run) is recorded in the run_started event.
+func (s *Store) ImportRunFrom(ctx context.Context, runID, project, baseSHA string, sp *spec.Spec, cont *Continuation) error {
 	now := s.Now()
 	rows := SpecTasks(runID, sp)
+	started := RunStartedRecord{
+		RunStartedData: events.RunStartedData{Spec: sp.Dir, Project: project, GosplanVersion: tasksGosplanVersion},
+		BaseSHA:        baseSHA, SpecSHA256: sp.ContentSHA256,
+	}
+	if cont != nil {
+		started.OnRun, started.OnRunBase = cont.OnRun, cont.OnRunBase
+	}
 	return s.Immediate(ctx, func(tx *sql.Tx) error {
 		var exists int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE id = ?`, runID).Scan(&exists); err != nil {
@@ -94,10 +118,7 @@ func (s *Store) ImportRun(ctx context.Context, runID, project, baseSHA string, s
 			runID, sp.Dir, sp.ContentSHA256, project, baseSHA, core.RunRunning, timestamp(now)); err != nil {
 			return fmt.Errorf("state: import %s: run: %w", runID, err)
 		}
-		if err := AppendEvent(tx, now, runID, "", events.RunStarted, RunStartedRecord{
-			RunStartedData: events.RunStartedData{Spec: sp.Dir, Project: project, GosplanVersion: tasksGosplanVersion},
-			BaseSHA:        baseSHA, SpecSHA256: sp.ContentSHA256,
-		}); err != nil {
+		if err := AppendEvent(tx, now, runID, "", events.RunStarted, started); err != nil {
 			return err
 		}
 		for _, t := range rows {

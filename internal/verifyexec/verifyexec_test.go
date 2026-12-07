@@ -84,11 +84,13 @@ func TestVerifyExecArgsNoCache(t *testing.T) {
 	r := req()
 	r.Scope = []string{"a/**", "--cache", "--cache=/tmp/x", "b/*.go"}
 	r.AllowNewProtected = true
+	r.SupersedesTests = []string{"tests/test_stub.py"}
 	r.EventLog, r.LogsDir = "/l/events.jsonl", "/l/logs"
 	got := Args(r)
 	want := []string{"verify", "--project", "/p", "--task", "t1", "--base", sha1, "--head", sha2,
 		"--scope", "a/**", "--scope", "--cache", "--scope", "--cache=/tmp/x", "--scope", "b/*.go",
-		"--allow-new-protected", "--json", "--log", "/l/events.jsonl", "--run", "r1", "--logs", "/l/logs"}
+		"--allow-new-protected", "--supersedes-tests", "tests/test_stub.py",
+		"--json", "--log", "/l/events.jsonl", "--run", "r1", "--logs", "/l/logs"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("argv\n got %q\nwant %q", got, want)
 	}

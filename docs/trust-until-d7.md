@@ -132,7 +132,7 @@ Where things live:
 
 - Any write to `tasks` or `runs` between two orchestrator steps
   (`state_tampered`).
-- A forged pass that survives into a resume (the re-verify fails).
+- A forged pass that survives into a resume (the re-verify fails). A command gate that fails and then passes on a rerun of the same base and head is accepted as flaky: a forged pass of a tree that really can pass its commands is no gain to the forger.
 - An integration branch moved after integration, or a log/DB tip mismatch
   (`state_inconsistent` at the end of the run, `state_tampered` on resume).
 - A worker holding the SQLite lock: past one minute of `SQLITE_BUSY` the run

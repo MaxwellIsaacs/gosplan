@@ -427,6 +427,7 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	// the spec the same way, from its subset.json.
 	var sub *subset
 	var onBase string
+	var cont *state.Continuation
 	if opt.OnRun != "" {
 		if err := haltStale(ctx, opt, store); err != nil {
 			return Outcome{}, err
@@ -445,8 +446,9 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 		sub, onBase = &subset{OnRun: opt.OnRun, Only: only}, st.base
+		cont = &state.Continuation{OnRun: opt.OnRun, OnRunBase: st.base}
 		if opt.BaseExplicit {
-			if onBase, err = adoptBase(ctx, opt, st.base); err != nil {
+			if onBase, err = adoptBase(ctx, opt, st); err != nil {
 				return Outcome{}, err
 			}
 			sub.Base, sub.RecordedBase = onBase, st.base
@@ -488,11 +490,13 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 
 	run := opt.RunID
 	if run == "" {
-		if err := prepareEnv(ctx, &opt, base); err != nil {
+		pnotes, err := prepareEnv(ctx, &opt, base)
+		if err != nil {
 			return Outcome{}, err
 		}
+		notes = append(notes, pnotes...)
 		run = newRunID(store.Now())
-		if err := store.ImportRun(ctx, run, opt.Project, base, sp); err != nil {
+		if err := store.ImportRunFrom(ctx, run, opt.Project, base, sp, cont); err != nil {
 			return Outcome{}, err
 		}
 		if err := store.ImportBudgetTasks(ctx, run, sp); err != nil {
@@ -543,9 +547,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			}
 			return reportEnded(ctx, opt, store, rr, notes)
 		}
-		if err := prepareEnv(ctx, &opt, rr.BaseSHA); err != nil {
+		pnotes, err := prepareEnv(ctx, &opt, rr.BaseSHA)
+		if err != nil {
 			return Outcome{}, err
 		}
+		notes = append(notes, pnotes...)
 	}
 	runDir := filepath.Join(opt.StateDir, "runs", run)
 	for _, d := range runDirs(opt.StateDir, run) {

@@ -201,8 +201,17 @@ The halt reason in the log or report names what stopped the run
   --answer "<answer>"`, then `--continue <ID>`. The answer and the
   worker's reason go into that task's prompt on every attempt of the
   continuation. If the fix is a wrong prompt, fix the prompt instead; if
-  it is a protected test that cannot pass, neither will help: that is a
-  human commit. `gosplan status` prints the `unblock` line per blocked task.
+  it is a protected or locked test that cannot pass, neither will help:
+  `unblock` refuses an answer that names such a file (`--force` overrides,
+  recorded). That is a human commit on top of the integration tip, then
+  `--continue <ID> --base <fix branch>`; or, when a task should own the
+  test, `supersedes_tests` in its sidecar and `--continue`. `gosplan status`
+  prints the `unblock` line per blocked task.
+- **Preflight refused "spec lint: base-test-asserts-stub"**: a protected
+  test at the base pins the stub of a task in the run.
+  `gosplan lint-spec --spec <op> --project <proj>` names the file, line and
+  owning task; fix the test by hand or add `supersedes_tests` to the task
+  that makes the behaviour real. `--skip-preflight` only hides it.
 
 ## Ship
 
@@ -221,13 +230,18 @@ merged; it is shippable on its own if what is there is coherent.
 ## Clean up
 
 Worktrees live under the state dir but are registered in the project repo.
-After shipping:
+Gosplan never removes them itself (one state dir reached 11 GB). After
+shipping, or when disk runs low:
 
 ```
-git -C <proj> worktree list | grep <state>/worktrees/<run>
-git -C <proj> worktree remove --force <each path>; git -C <proj> worktree prune
+gosplan clean --project <proj>          # dry run: candidates with sizes and reasons
+gosplan clean --project <proj> --yes    # worktrees of merged/passed tasks of ended runs; branches, state, reports stay
 git -C <proj> for-each-ref --format='%(refname:short)' 'refs/heads/gosplan/<run>/' | xargs -r git -C <proj> branch -D
 ```
+
+`clean` never touches a live run (its lock is held, or a lease names a
+living worker). `--run <ID>` limits it to one run; `--older-than 7d` also
+takes the not-passed tasks of runs that ended longer ago.
 
 Keep `<state>/runs/<run>/` (events, verdicts, budget log) for calibration and
 audit; it is small next to the worktrees.

@@ -293,6 +293,33 @@ func LastRejectedReset(path string) (resetsAt int64, ok bool, err error) {
 	}
 }
 
+// EndsWithResult reports whether the last JSON line of a captured stream
+// file is a result line: the worker's turn ended and nothing started after
+// it. Non-JSON lines are skipped, as in LastResult.
+func EndsWithResult(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	last := ""
+	r := bufio.NewReader(f)
+	for {
+		b, rerr := r.ReadBytes('\n')
+		if len(strings.TrimSpace(string(b))) > 0 {
+			if l, derr := Decode(b); derr == nil {
+				last = l.Type
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return false, rerr
+			}
+			return last == "result", nil
+		}
+	}
+}
+
 // LastResult scans a captured stream file and returns the last result line.
 // Lines that are not JSON are skipped; ok is false if there is no result line.
 func LastResult(path string) (Result, bool, error) {

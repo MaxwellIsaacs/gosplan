@@ -26,6 +26,7 @@ import (
 
 	"github.com/MaxwellIsaacs/gosplan/internal/events"
 	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/stubpin"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -65,6 +66,30 @@ type Options struct {
 	// (e.g. a TestMain). The orchestrator sets it only from the task sidecar.
 	AllowNewProtected bool
 
+	// SupersedesTests are globs of protected files the task may MODIFY: the
+	// test pins provisional behaviour this task replaces. Set only from the
+	// task sidecar (`supersedes_tests`). It never overrides a locked path
+	// (locked_paths still fails), never allows an add without
+	// AllowNewProtected, and never allows a delete or type change. Every
+	// change it lets through is recorded in Verdict.Superseded with its
+	// diff stat, so review sees it.
+	SupersedesTests []string
+
+	// StubPinsSuperseded are globs of protected files some OTHER task's
+	// supersedes_tests covers. A protected test this task adds that asserts
+	// provisional behaviour (an internal/stubpin stub_marker) fails
+	// protected_paths unless it matches one: the later task that makes the
+	// stub real could not pass it. The audited runs blocked 9 tier-2 tasks
+	// on such tier-1 tests (claude-hop, sealed, standby). The orchestrator
+	// sets it from the spec; nil means no task supersedes anything.
+	StubPinsSuperseded []string
+
+	// StubPinsEditable are the scope globs of every OTHER task ("**" for an
+	// unrestricted one). A new unprotected test file (stubpin.TestFileGlobs)
+	// that pins a stub fails protected_paths unless one matches: no later
+	// task could edit it to make the stub real (sealed e2e, scope-blocked).
+	StubPinsEditable []string
+
 	CacheDir string // "" disables the cache; see the package doc for placement
 	LogDir   string // "" keeps command output in WorkDir, removed after the run
 	WorkDir  string // parent for temporary export and HOME dirs; "" = os temp dir
@@ -85,6 +110,18 @@ type Verdict struct {
 	Commands     []events.CommandResult `json:"commands"`
 	Result       string                 `json:"result"`
 	FailedGates  []string               `json:"failed_gates"`
+	// Superseded lists the protected files this verdict let the task
+	// modify under Options.SupersedesTests, with their diff stat. Empty
+	// for a task with no supersedes_tests.
+	Superseded []SupersededChange `json:"superseded"`
+}
+
+// SupersededChange is one protected file changed under supersedes_tests.
+type SupersededChange struct {
+	Status     string `json:"status"` // M (only modifies pass the gate)
+	Path       string `json:"path"`
+	Insertions int    `json:"insertions"` // -1 for a binary change
+	Deletions  int    `json:"deletions"`
 }
 
 // Passed reports whether the verdict is a pass.
@@ -150,7 +187,7 @@ func Run(ctx context.Context, opt Options) (Verdict, error) {
 	protected := cfg.Protected()
 	locked := cfg.LockedPaths()
 	cmds := cfg.Commands()
-	for _, p := range append(append(append([]string{}, protected...), locked...), opt.Scope...) {
+	for _, p := range append(append(append(append([]string{}, protected...), locked...), opt.Scope...), opt.SupersedesTests...) {
 		if !doublestar.ValidatePattern(p) {
 			return v, fmt.Errorf("verify: invalid glob %q", p)
 		}
@@ -173,7 +210,27 @@ func Run(ctx context.Context, opt Options) (Verdict, error) {
 	// tree, so they are never cached.
 	v.add(committedWork(commits))
 	v.add(lockedPaths(changes, locked))
-	v.add(protectedPaths(changes, protected, opt.AllowNewProtected))
+	pg, superseded := protectedPaths(changes, protected, opt.AllowNewProtected, opt.SupersedesTests, locked)
+	if len(superseded) > 0 {
+		// The diff stat is for review: what the task changed in tests nobody
+		// else may touch. It never decides anything.
+		stats, err := owned.NumStat(opt.Base, opt.Head)
+		if err != nil {
+			return v, fmt.Errorf("verify: numstat: %w", err)
+		}
+		for i := range superseded {
+			if n, ok := stats[superseded[i].Path]; ok {
+				superseded[i].Insertions, superseded[i].Deletions = n[0], n[1]
+			}
+		}
+		v.Superseded = superseded
+	}
+	if pg.Status == events.GatePass {
+		if pg, err = stubPins(owned.Repo, opt.Head, changes, protected, locked, opt.StubPinsSuperseded, opt.StubPinsEditable, pg); err != nil {
+			return v, err
+		}
+	}
+	v.add(pg)
 	v.add(scopeGate(changes, opt.Scope))
 	presence := commandsPresent(cmds)
 	v.add(presence)
@@ -280,8 +337,15 @@ func lockedPaths(changes []gitx.Change, globs []string) events.GateData {
 // file. Every M/D/T entry existed at base by definition, so no existence
 // check is needed. Added files fail too unless AllowNewProtected is set.
 // Renames are not detected, so moving a protected file shows as a delete.
-func protectedPaths(changes []gitx.Change, globs []string, allowNew bool) events.GateData {
+//
+// A modify (M only) of a file matching supersedes passes and is returned as
+// a superseded change, recorded for review. A delete or type change of a
+// superseded file still fails: a task that must drop a test asks a human.
+// A locked file is never superseded: lockedPaths fails it, and it is not
+// recorded here either, so nothing says it was allowed.
+func protectedPaths(changes []gitx.Change, globs []string, allowNew bool, supersedes, locked []string) (events.GateData, []SupersededChange) {
 	var bad []string
+	var sup []SupersededChange
 	for _, c := range changes {
 		if !matchAny(globs, c.Path) {
 			continue
@@ -289,14 +353,67 @@ func protectedPaths(changes []gitx.Change, globs []string, allowNew bool) events
 		if c.Status == "A" && allowNew {
 			continue
 		}
+		if c.Status == "M" && matchAny(supersedes, c.Path) && !matchAny(locked, c.Path) {
+			sup = append(sup, SupersededChange{Status: c.Status, Path: c.Path, Insertions: -1, Deletions: -1})
+			continue
+		}
 		bad = append(bad, fmt.Sprintf("%s %s", c.Status, c.Path))
 	}
 	if len(bad) > 0 {
 		return events.GateData{Name: GateProtectedPaths, Status: events.GateFail,
-			Detail: "protected paths changed: " + strings.Join(bad, ", ")}
+			Detail: "protected paths changed: " + strings.Join(bad, ", ")}, sup
 	}
-	return events.GateData{Name: GateProtectedPaths, Status: events.GatePass}
+	g := events.GateData{Name: GateProtectedPaths, Status: events.GatePass}
+	if len(sup) > 0 {
+		var ps []string
+		for _, s := range sup {
+			ps = append(ps, s.Path)
+		}
+		g.Detail = "superseded (sidecar supersedes_tests): " + strings.Join(ps, ", ")
+	}
+	return g, sup
 }
+
+// stubPins fails pg when an added test pins a stub that no other task may
+// replace: a protected test no other task supersedes, or an unprotected test
+// file no other task has in scope. Only adds are read: a modify of a
+// protected file already failed or was superseded, and a test at the base is
+// the spec lint's job (internal/speclint). A locked add already failed locked_paths. Files
+// too large or binary are skipped (stubpinMaxBytes, stubpinSniff).
+func stubPins(repo gitx.Repo, head string, changes []gitx.Change, protected, locked, superseded, editable []string, pg events.GateData) (events.GateData, error) {
+	var bad []string
+	for _, c := range changes {
+		if c.Status != "A" || matchAny(locked, c.Path) || matchAny(superseded, c.Path) {
+			continue
+		}
+		if !matchAny(protected, c.Path) && (!matchAny(stubpin.TestFileGlobs, c.Path) || matchAny(editable, c.Path)) {
+			continue
+		}
+		src, ok, err := repo.ShowFile(head, c.Path)
+		if err != nil {
+			return pg, fmt.Errorf("verify: read %s: %w", c.Path, err)
+		}
+		if !ok || len(src) > stubpinMaxBytes || strings.IndexByte(src[:min(len(src), stubpinSniff)], 0) >= 0 {
+			continue
+		}
+		for _, h := range stubpin.Scan(src, "stub_marker") {
+			bad = append(bad, fmt.Sprintf("%s:%d %q", c.Path, h.Line, h.Marker))
+		}
+	}
+	if len(bad) == 0 {
+		return pg, nil
+	}
+	return events.GateData{Name: GateProtectedPaths, Status: events.GateFail,
+		Detail: "new protected test pins provisional behaviour a later task must replace (assert only what stays true once it is real, or name the replacing task's supersedes_tests): " + strings.Join(bad, ", ")}, nil
+}
+
+// Policy: file limits for the stub-pin scan. 1 MiB: the largest hand-written
+// test file seen in the audited repos was under 200 KiB. 8000 bytes is git's
+// own binary sniff window (buffer_is_binary).
+const (
+	stubpinMaxBytes = 1 << 20
+	stubpinSniff    = 8000
+)
 
 func scopeGate(changes []gitx.Change, scope []string) events.GateData {
 	if scope == nil {

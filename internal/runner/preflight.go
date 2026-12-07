@@ -333,14 +333,18 @@ func (e *PreflightError) Error() string {
 	return "preflight failed (fix these, or --skip-preflight):\n  " + strings.Join(e.Problems, "\n  ")
 }
 
+// noteSkippedPreflight is the report note when --skip-preflight bypassed
+// the launch checks, the spec lint among them.
+const noteSkippedPreflight = "Preflight skipped (--skip-preflight): the spec lint, the base gates and the environment checks did not run for this run."
+
 // prepareEnv applies [env] from the config at base, then runs the
 // preflight. It runs before anything is written for a new run, and before
-// a resume takes the run lock.
-func prepareEnv(ctx context.Context, opt *Options, base string) error {
+// a resume takes the run lock. The returned notes go into the report.
+func prepareEnv(ctx context.Context, opt *Options, base string) ([]string, error) {
 	if !opt.envApplied {
 		e, err := LoadEnvConfig(opt.Project, base)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, n := range applyEnv(opt, e) {
 			fmt.Fprintf(opt.Stderr, "gosplan run: env: %s\n", n)
@@ -351,12 +355,12 @@ func prepareEnv(ctx context.Context, opt *Options, base string) error {
 	// base and before anything of the run is written.
 	if opt.sandboxMode() == SandboxOn && opt.sb == nil {
 		if err := decideSandbox(ctx, opt); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	var err error
 	if opt.cleanCfg, err = LoadCleanConfig(opt.Project, base); err != nil {
-		return err
+		return nil, err
 	}
 	if opt.cleanCfg.SweepCachesOnPass || opt.cleanCfg.ReclaimOnDiskLow {
 		fmt.Fprintf(opt.Stderr, "gosplan run: clean: sweep_caches_on_pass=%v reclaim_on_disk_low=%v\n",
@@ -364,16 +368,16 @@ func prepareEnv(ctx context.Context, opt *Options, base string) error {
 	}
 	if opt.SkipPreflight {
 		fmt.Fprintln(opt.Stderr, "gosplan run: preflight skipped (--skip-preflight)")
-		return nil
+		return []string{noteSkippedPreflight}, nil
 	}
 	problems, notes := Preflight(ctx, *opt, base)
 	for _, n := range notes {
 		fmt.Fprintf(opt.Stderr, "gosplan run: preflight: %s\n", n)
 	}
 	if len(problems) > 0 {
-		return &PreflightError{Problems: problems}
+		return nil, &PreflightError{Problems: problems}
 	}
-	return nil
+	return nil, nil
 }
 
 // DryRunPreflight prints the [env] settings and preflight results for a new

@@ -54,7 +54,7 @@ and `gosplan run` prints `halted (<reason>: <detail>)`; the same text is the
 
 | reason | meaning |
 |---|---|
-| `state_tampered` | `gosplan.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. The detail names table, row and fields. |
+| `state_tampered` | `gosplan.db` (a `tasks` or `runs` row) differs from what this process wrote, or on resume the DB disagrees with the spec (task set, static task columns, spec hash), `events.jsonl` (run base, spec hash, statuses, integration tip), the integration branch, or a re-verify. A re-verify that fails only `cmd:*` gates on the recorded base and head is rerun up to 2 more times (`ReverifyFlakyRetries`, policy) and a pass means a flaky test, not tampering; a path or integrity gate, or a command gate failing every time, halts. The detail names table, row and fields. |
 | `state_inconsistent` | the end-of-run self-check failed (log replay, integration tip), a recomputed base differs, or a recorded pass could not be re-verified on resume. |
 | `state_locked` | `gosplan.db` stayed locked by another process (`SQLITE_BUSY`) for over a minute. The clock starts at the first busy result; every 2s poll then probes the write lock (an empty `BEGIN IMMEDIATE`), and a free lock clears it, so only a lock that stays held halts. The run row may still say `running`. |
 | `state_write_failed` | one step's write kept failing for a reason other than a busy lock: 10 failures in a row, or 60s since the first (`reconcile.Config.MaxWriteFailures`, `WriteFailTimeout`; no flag). The detail is `<step>: <error>`, where step is the work-queue key (`task/<id>`, `run`) or `journal` (writing `events.jsonl` / `state.json`). Examples: the attempt row the exit must close was edited, or the run dir turned read-only. |
@@ -84,7 +84,7 @@ gosplan run --spec DIR --project DIR [flags]
   --run ID               resume this run (a crashed or aborted one; an ended run is only reported)
   --continue ID          new run of every task that did not pass in ended run ID, on its passed work
   --on-run ID --only IDS new run of the listed tasks (comma-separated) on ended run ID's passed work
-  --skip-preflight       skip the launch checks (see Preflight)
+  --skip-preflight       skip the launch checks (see Preflight); noted in the report
   --skip-base-gates      skip only the preflight run of every gate at the base
   --min-free-disk SIZE   halt disk_low below this free space; preflight needs max(it, parallel x largest cache) (3G)
   --max-parallel N       tasks running or verifying at once (3)
@@ -198,7 +198,71 @@ later as failed attempts, and exits 2 listing every problem:
 
 `--dry-run --project DIR` prints the same checks for a new run at `--base`
 (its exit status still reports only whether the spec is valid).
-`--skip-preflight` turns them off.
+`--skip-preflight` turns them off; the report then carries the note
+`Preflight skipped (--skip-preflight): the spec lint, the base gates and the
+environment checks did not run for this run.`
+
+## Stub pins added during the run (`protected_paths`)
+
+The spec lint reads prompts and the tests at the base. Most pins audited
+on 2026-11-26 (about 15 of 19 `GOSPLAN_BLOCKED` events) did not exist at
+the base: a tier-1 task wrote them. So
+`gosplan verify` scans every file the task **adds** that is a
+protected test, or an unprotected test file (`internal/stubpin.TestFileGlobs`:
+`*.spec.*`, `*.test.*`, `test_*.py`, `e2e/**`, `__tests__/**` and similar),
+for the `stub_marker` markers. A hit fails `protected_paths` with
+`file:line "marker"`, so the worker rewrites the test on its retry
+instead of tier 2 blocking on it, unless some later task could change it:
+
+- a protected test passes when another task's `supersedes_tests` covers it
+  (`--stub-pins-superseded GLOB`, from the spec);
+- an unprotected test file passes when another task's scope covers it
+  (`--stub-pins-editable GLOB`, `**` for an unrestricted task).
+
+A line containing `stubpin:ok` is skipped: the escape for a test of lasting
+behaviour that reads like a stub (`"not implemented on windows"`), visible
+in review. The markers (`internal/stubpin.Markers`) are `not built yet`,
+`not implemented`, `unimplemented`, `todo!(`, `data-stub`,
+`StatusNotImplemented`/`501`, test names like
+`stubs_are_..._until_tier_two` and `coming soon`; each names the blocked
+run it was taken from. Bare `stub` and `placeholder` are not markers: they
+name test doubles far more often than pins. Files over 1 MiB or binary are
+skipped.
+
+## `supersedes_tests`: protected tests a task replaces
+
+```toml
+# prompts/2.b.task.toml
+deps = ["1.a"]
+scope = ["src/cmd/how.py", "tests/test_how.py"]
+supersedes_tests = ["tests/test_how.py"]
+```
+
+A protected file can be modified by no task (`protected_paths`), which is
+right for tests that state the spec and wrong for a tier-1 test that pins a
+stub the tier-2 task must replace. `supersedes_tests` lists the protected
+files (globs) **this** task may modify. The rules, in `gosplan verify`
+(`--supersedes-tests GLOB`, repeatable, passed from the sidecar):
+
+- Only a **modify** passes. A delete or type change of a superseded file
+  still fails `protected_paths`: a task that must drop a test asks a human.
+- An **add** still needs `allow_new_protected`.
+- A **locked** file is never superseded: `locked_paths` fails it, and it is
+  not recorded as superseded either. Locked paths (`nightrunner.toml`,
+  `.claude/**`, `CLAUDE.md`, the project's `[verify.locked]`) stay human-only.
+- Every superseded change is **recorded**: the verdict JSON's `superseded`
+  lists `{status, path, insertions, deletions}`, the `protected_paths` gate
+  detail says `superseded (sidecar supersedes_tests): <paths>`, and the
+  report, `gosplan status --json` and the run report text show it
+  (`superseded N test(s): path +a/-d`). Review sees which pinned tests were
+  rewritten and by how much.
+- It covers tests added by earlier tasks in the same run too: by the time
+  the task runs, those files are in its base and protected like any other.
+- Globs are validated at import; a bad one refuses the spec.
+
+The globs are read from the spec in memory (as `max_turns` is), not from
+`gosplan.db`: the tasks table is frozen by the conformance suite, and a
+resume already checks the spec's hash against the import.
 
 ## `gosplan lint-spec`: tests that pin a later task's stub
 
@@ -229,7 +293,9 @@ one line per (writer, owner) pair, exit 1 if any, 0 if clean, 2 on errors:
   output that reports its owner (`not_implemented(owner_task)`, `"<owner>"`),
   says nothing against asserting stubs, and gives something in the same
   section (a table row or list item) to a later task Y.
-- `base-test-asserts-stub` (with `--project`): as in preflight above.
+- `base-test-asserts-stub` (with `--project`): as in preflight above. Not
+  reported when the owning task's `supersedes_tests` covers the file (that
+  task may modify it), unless the file is also locked.
 
 "Later" is any other task that is not an ancestor of X. A reviewed pair is
 silenced with `<!-- gosplan-lint: allow stub-owner Y -->` in X's prompt
@@ -289,10 +355,13 @@ an operator commit (a fix to a protected test no task may edit), pass it:
 gosplan run --spec DIR --project DIR --continue <halted run> --base <commit>
 ```
 
-`<commit>` must descend from the recorded base (else the run refuses: it
-would drop passed work). gosplan prints the adopted commits and files, the
-new run's base is `<commit>`, and `subset.json` records `base` and
-`recorded_base`. The ended run's record is not changed. Without `--base`
+`<commit>` must descend from the recorded base, the ended run's integration
+tip (else the run refuses with "does not descend from", before a run is
+imported: it would drop passed work). gosplan prints the adopted commits
+and files, the new run's base is `<commit>`, and `subset.json` records
+`base` and `recorded_base`. The `run_started` event of every continuation
+records `base_sha`, `on_run` and `on_run_base` (the recorded base), so the
+log shows where the base came from. The ended run's record is not changed. Without `--base`
 nothing changes; with `--run` (a resume) `--base` is ignored with a warning.
 
 ### Answering a blocked task
@@ -325,6 +394,25 @@ An answer is prompt text, not a verdict: the task is still verified like
 any other. The state dir is writable by workers until D7
 ([trust-until-d7.md](trust-until-d7.md)), the same as the spec dir.
 
+**The answer must be possible under the task's gates.** An answer that
+tells the worker to edit a locked test, a protected test the task does not
+supersede, or a file outside its scope only blocks the task again. `unblock`
+reads the gates as the verifier will (locked and protected globs from
+`nightrunner.toml` at the run base, the tree at that base, the task's
+`scope`, `allow_new_protected` and `supersedes_tests` from its sidecar),
+extracts the paths the answer names (a word is a path only if it exists at
+the base or matches a gate glob, so "e.g." and "v1.2" are not paths) and
+**refuses** (exit 2, nothing written) with the path and why:
+
+```
+gosplan unblock: the answer names paths task 2.b cannot change; it would block again:
+  tests/test_how.py: protected and not in this task's supersedes_tests: a modify fails protected_paths
+fix the test in a human commit and `gosplan run --continue <run> --base <fix>`, add the file to 2.b's supersedes_tests, or pass --force to record the answer anyway
+```
+
+`--force` records the answer with the problems in the answer file's
+`warnings`. This is text analysis: it catches the answer that names a file
+the task cannot touch, not every impossible instruction.
 ## Cleaning up: `gosplan clean`
 
 Task worktrees are never removed by `gosplan run` (a resume reuses them),
@@ -400,10 +488,11 @@ have freed.
 <state>/runs/<run>/attempts/<task>.<n>.stderr
 <state>/runs/<run>/attempts/<task>.<n>.argv.json      the worker argv (no environment)
 <state>/runs/<run>/verify/<task>.<n>.<seq>/verdict.json | verdict.stderr | verdict.exit
-<state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify)
+<state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify, <n>-resume-2/ and -3/ for its flaky reruns)
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
 <state>/runs/<run>/mutation/<task>.<n>.json
-<state>/runs/<run>/subset.json                   continuation runs only: {on_run, only}
+<state>/runs/<run>/subset.json                   continuation runs only: {on_run, only} and, with --base, {base, recorded_base}
+<state>/runs/<run>/answers/<task>.json           operator answers (gosplan unblock), with any --force warnings
 <state>/runs/<run>/budget.jsonl                  budget events (budget_*; never in events.jsonl)
 <state>/budget.toml                              budget config (optional; read once per run)
 ```
@@ -465,11 +554,17 @@ is verified as usual.
   leader exits: the rest of the group is killed and stdout is read for at
   most 2s more, so a `setsid` child that keeps stdout open cannot hold the
   attempt (it can keep running, though: docs/trust-until-d7.md).
+- **Finished, then silent, is not a failure.** When the stall kill finds
+  the worker's stream ending in a success `result` line (nothing started
+  after it), the turn had ended and the silence was a background Bash,
+  Monitor or ScheduleWakeup left waiting. The attempt is recorded `stalled`
+  but goes to verify like a clean exit; it uses no retry. The 2026-11-26
+  audit found all 8 stall kills on the homelab were this.
 - **SIGINT/SIGTERM** abort the run: workers are killed, `gosplan run` waits at
   most 2s (stdout) + 10s (workers, verifies) and then records the run
   `aborted` and exits 2; with a responsive `gosplan.db` that is within about 15s.
   A second signal ends `gosplan run` at once.
-- A non-zero exit, a stall or a `fail` verdict takes the retry path: back to
+- A non-zero exit, a stall (other than finished-then-silent) or a `fail` verdict takes the retry path: back to
   `pending` with `not_before = now + min(retry-base*2^(n-1), 5m)` while
   attempts remain, else `failed`.
 - **A usage limit does not use up an attempt.** When the worker's final

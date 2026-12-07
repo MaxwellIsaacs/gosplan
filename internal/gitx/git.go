@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -121,6 +122,54 @@ func parseNameStatusZ(out string) ([]Change, error) {
 		changes = append(changes, Change{Status: status[:1], Path: parts[i]})
 	}
 	return changes, nil
+}
+
+// NumStat returns, for every path differing between base and head, its
+// added and deleted line counts (`git diff --numstat`; {-1, -1} for a binary
+// change).
+func (r Repo) NumStat(base, head string) (map[string][2]int, error) {
+	out, err := r.run("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--numstat", "-z", base, head)
+	if err != nil {
+		return nil, err
+	}
+	stats := map[string][2]int{}
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		f := strings.SplitN(rec, "\t", 3)
+		if len(f) != 3 {
+			return nil, fmt.Errorf("gitx: numstat: bad record %q", rec)
+		}
+		n := [2]int{-1, -1}
+		for i := 0; i < 2; i++ {
+			if f[i] == "-" {
+				continue
+			}
+			v, err := strconv.Atoi(f[i])
+			if err != nil {
+				return nil, fmt.Errorf("gitx: numstat: %q: %w", rec, err)
+			}
+			n[i] = v
+		}
+		stats[f[2]] = n
+	}
+	return stats, nil
+}
+
+// ListFiles returns every path in the tree of commit sha.
+func (r Repo) ListFiles(sha string) ([]string, error) {
+	out, err := r.run("ls-tree", "-r", "-z", "--name-only", sha)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" {
+			files = append(files, p)
+		}
+	}
+	return files, nil
 }
 
 // ShowFile returns the blob content of path at commit sha. ok is false if the

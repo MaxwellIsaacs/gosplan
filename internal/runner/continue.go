@@ -41,7 +41,11 @@ type subset struct {
 // it, such as a hand fix to a locked test that no task may edit. Anything
 // else would drop passed work, so it is refused. The adopted commits are
 // printed, and the new run records the base it starts from as usual.
-func adoptBase(ctx context.Context, opt Options, recorded string) (string, error) {
+func adoptBase(ctx context.Context, opt Options, on onRunState) (string, error) {
+	recorded, what := on.base, "base"
+	if on.integrated {
+		what = "integration tip"
+	}
 	sha, err := (wt.Git{}).ResolveCommit(ctx, opt.Project, opt.BaseRef)
 	if err != nil {
 		return "", fmt.Errorf("--base %s: %w", opt.BaseRef, err)
@@ -52,8 +56,8 @@ func adoptBase(ctx context.Context, opt Options, recorded string) (string, error
 	}
 	r := gitx.Repo{Dir: opt.Project}
 	if err := r.Command("merge-base", "--is-ancestor", recorded, sha).Run(); err != nil {
-		return "", fmt.Errorf("--base %s does not descend from run %s's base %s (its passed work): "+
-			"commit the fix on top of %s, or drop --base", short(sha), opt.OnRun, short(recorded), short(recorded))
+		return "", fmt.Errorf("--base %s does not descend from run %s's %s %s (its passed work): "+
+			"commit the fix on top of %s, or drop --base", short(sha), opt.OnRun, what, short(recorded), short(recorded))
 	}
 	log, err := r.Command("log", "--format=%h %s", recorded+".."+sha).Output()
 	if err != nil {
@@ -76,9 +80,10 @@ func adoptBase(ctx context.Context, opt Options, recorded string) (string, error
 
 // onRunState is what a new run builds on: the ended run's passed work.
 type onRunState struct {
-	base      string          // integration tip, or the run base with the passed heads merged in
-	passed    map[string]bool // task -> passed in that run
-	notPassed []string        // every other task, in (tier, id) order
+	base       string          // integration tip, or the run base with the passed heads merged in
+	integrated bool            // base is the run's recorded integration tip
+	passed     map[string]bool // task -> passed in that run
+	notPassed  []string        // every other task, in (tier, id) order
 }
 
 // loadOnRun reads an ended run of the same project and computes the base a
@@ -151,7 +156,7 @@ func readOnRunSeen(ctx context.Context, store *state.Store, stateDir, project, i
 		}
 	}
 	if rr.IntegrationSHA != "" {
-		st.base = rr.IntegrationSHA
+		st.base, st.integrated = rr.IntegrationSHA, true
 		return st, nil
 	}
 	if readOnly {

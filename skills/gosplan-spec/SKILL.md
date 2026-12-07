@@ -191,9 +191,24 @@ Guidelines:
    with another gets a `scope` covering exactly its files.
 8. **Tests and the protected gate.** Every task that adds tests needs
    `allow_new_protected = true`, or its new `*_test.go` / `tests/**` /
-   `testdata/**` files fail the protected gate. No task can modify an
-   existing test file. If the spec needs an existing test changed, that is a
-   human commit before the run, not a task.
+   `testdata/**` files fail the protected gate. By default no task can
+   modify an existing test file, including one an earlier task in the same
+   run added. Two consequences:
+   - **Never pin a stub** (rule 9). Besides the lint, a task that ADDS a
+     test asserting provisional behaviour ("not built yet", a `501`, a
+     `[data-stub]` attribute, `todo!()`) fails `protected_paths` at its
+     verify, unless a later task's `supersedes_tests` (protected tests) or
+     scope (other test files) covers the file.
+   - **When a later task must change an earlier test, say so in its
+     sidecar:** `supersedes_tests = ["tests/test_how.py"]` lets that task,
+     and only that task, modify the listed protected files. The verifier
+     records every superseded file with its diff stat in the verdict and
+     the report. It never allows a delete, never a new file without
+     `allow_new_protected`, and never a locked file (`nightrunner.toml`,
+     `.claude/**`, `CLAUDE.md`, the project's `[verify.locked]`). A
+     pre-existing test that must change and that no task should own is
+     still a human commit before the run (or `--continue --base <fix>`
+     after one), not a task.
 9. **Tests must stay true after later tasks land.** Every test a task adds
    becomes protected for every later task, so a test may assert only what no
    later or concurrent task will change. Three rules:

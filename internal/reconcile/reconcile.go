@@ -1130,6 +1130,19 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		blockedReason, blocked = res.BlockedRequest()
 	}
 	code := exit.Code
+	// Finished, then silent: the stream ends in a success result, so the
+	// turn ended and the silence after it is a background Bash, Monitor or
+	// ScheduleWakeup the worker left waiting, not a hung worker. The group
+	// is already killed; the attempt is recorded stalled (what happened)
+	// but goes to verify like a clean exit, since its work is committed and
+	// the verifier decides. The 2026-11-26 audit found all 8 stall kills
+	// were this, each burning a finished attempt on retry.
+	finishedThenSilent := false
+	if outcome == "stalled" && found && !res.IsError && res.Subtype == "success" && !blocked {
+		if last, err := streamjson.EndsWithResult(lt.streamPath); err == nil && last {
+			finishedThenSilent = true
+		}
+	}
 	// A usage-limit refusal is the plan's window, not the worker: the attempt
 	// is given back and the task waits for the reset (usageLimitPark).
 	usageLimited := found && res.UsageLimited() && code != 0
@@ -1201,7 +1214,7 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 				return err
 			}
 			return state.AppendEvent(x.tx, x.now, r.cfg.Run, t.ID, events.Blocker, events.BlockerData{Reason: blockedReason})
-		case outcome == "exited" && code == 0 && headErr == nil:
+		case (outcome == "exited" && code == 0 || finishedThenSilent) && headErr == nil:
 			toVerify = true
 			zero := 0
 			if err := x.transition(t.ID, core.StatusRunning, core.StatusVerifying, ""); err != nil {
@@ -1472,8 +1485,11 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			req: core.VerifyRequest{
 				Project: r.cfg.Project, Run: r.cfg.Run, Task: t.ID, Attempt: ref.Attempt,
 				Base: base, Head: t.HeadSHA, Scope: t.Scope, AllowNewProtected: t.AllowNewProtected,
-				EventLog: r.cfg.EventLog,
-				LogsDir:  filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
+				SupersedesTests:    r.supersedesTests(t.ID),
+				StubPinsSuperseded: r.othersSupersede(t.ID),
+				StubPinsEditable:   r.othersScope(t.ID),
+				EventLog:           r.cfg.EventLog,
+				LogsDir:            filepath.Join(r.cfg.RunDir, "verify-logs", t.ID, fmt.Sprint(ref.Attempt)),
 			},
 		}
 		r.mu.Lock()
@@ -2067,4 +2083,56 @@ func firstLine(s string) string {
 		s = s[:i]
 	}
 	return headBytes(s, 200)
+}
+
+// othersSupersede returns the supersedes_tests globs of every task but this
+// one: a test this task adds may pin a stub only where a later task is
+// declared to replace it.
+func (r *Reconciler) othersSupersede(task string) []string {
+	if r.cfg.Spec == nil {
+		return nil
+	}
+	var out []string
+	for _, t := range r.cfg.Spec.Tasks {
+		if t.ID != task {
+			out = append(out, t.SupersedesTests...)
+		}
+	}
+	return out
+}
+
+// othersScope returns the scope globs of every task but this one, "**" for
+// an unrestricted task: a new test file this task adds may pin a stub only
+// where some other task could edit it.
+func (r *Reconciler) othersScope(task string) []string {
+	if r.cfg.Spec == nil {
+		return nil
+	}
+	var out []string
+	for _, t := range r.cfg.Spec.Tasks {
+		switch {
+		case t.ID == task:
+		case t.Scope == nil:
+			out = append(out, "**")
+		default:
+			out = append(out, t.Scope...)
+		}
+	}
+	return out
+}
+
+// supersedesTests returns the task's sidecar supersedes_tests globs from the
+// spec in memory (like max_turns: the tasks table has no column for it, and
+// the spec's hash is checked against the import on every resume). Nil when
+// the reconciler runs without a spec (tests) or the task has none.
+func (r *Reconciler) supersedesTests(task string) []string {
+	if r.cfg.Spec == nil {
+		return nil
+	}
+	for _, t := range r.cfg.Spec.Tasks {
+		if t.ID == task {
+			return t.SupersedesTests
+		}
+	}
+	return nil
 }

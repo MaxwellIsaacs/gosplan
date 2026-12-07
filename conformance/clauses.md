@@ -20,6 +20,7 @@ a table row. `<file>` is the contract file the clause is quoted from:
 | `OPERATION_VITTLES/spec.md` | `~/specs/OPERATION_VITTLES/spec.md` (budget: pools, admission, breakers, surfaces) |
 | `OPERATION_BODYGUARD/spec.md` | `~/specs/OPERATION_BODYGUARD/spec.md` (D7a: worker sandbox, workspace as a repository of its own) |
 | `OPERATION_IRONCLAD/spec.md` | `~/specs/OPERATION_IRONCLAD/spec.md` (D7a + D7b + D7c: the complete sandbox, default on, verify commands sandboxed) |
+| `docs/gosplan-run.md` | `docs/gosplan-run.md` in this repo (fix/stub-pinning: `supersedes_tests`, stub pins at verify, `--continue --base`, the `unblock` gate check, `gosplan clean`) |
 
 Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by design (a later operation builds it). DYNAMO's clauses went G at a5d0e0a, OPERATION_VITTLES's and the amended DY-SQLITE-WAL at e67a773; the 10 OPERATION_BODYGUARD clauses and the 17 OPERATION_IRONCLAD clauses are R.
 
@@ -149,6 +150,18 @@ Kind: **G** = green now (M1, DYNAMO or VITTLES implements it), **R** = red by de
 | `OPERATION_VITTLES/spec.md#BG-REPORT` | G | `report.json` / `gosplan status --json` carry an additive `budget` block (mode, pools, reservations, breakers, estimates, decisions by rule, halt, notes); `gosplan status` text prints a `budget:` line. | §15.4 |
 | `OPERATION_VITTLES/spec.md#BG-CLAIMS` | G | Help text and report notes say estimates are estimates, window numbers are undocumented, `--max-budget-usd` does not cap plan usage, and defaults are policy. | §3 |
 | `OPERATION_VITTLES/spec.md#BG-REPLAY` | G | `gosplan replay --check` recomputes every budget decision from its recorded inputs (`ok: … budget decisions recomputed`); a tampered decision exits 1 with `budget drift`. | §16 |
+
+## Stub pinning (fix/stub-pinning; green since it merged)
+
+| clause | kind | statement | source |
+|---|---|---|---|
+| `docs/gosplan-run.md#SP-SUPERSEDES` | G | A sidecar `supersedes_tests` glob (passed as `gosplan verify --supersedes-tests`) lets the task modify a matching protected file: `protected_paths` passes with a `superseded` detail and the verdict's `superseded` lists each path with status `M` and its diff stat (insertions, deletions); the report and `gosplan status --json` carry the list. Without it the same modify fails `protected_paths`. | Protected tests a task supersedes |
+| `docs/gosplan-run.md#SP-SUPERSEDES-LIMITS` | G | `supersedes_tests` never allows a delete or type change (`protected_paths` fails), never an add without `--allow-new-protected`, and never a change to a locked file (`locked_paths` fails); nothing is recorded as superseded in those cases. | Protected tests a task supersedes |
+| `docs/gosplan-run.md#SP-VERIFY-PIN` | G | A protected test a task adds whose text matches a stub marker fails `protected_paths` with `file:line`, unless `--stub-pins-superseded` covers it; an unprotected test file (`*.spec.*` and similar) the task adds fails the same way unless `--stub-pins-editable` covers it; a line holding `stubpin:ok` is skipped. Bare `stub` names a test double and is not a marker. | Stub pins added during the run |
+| `docs/gosplan-run.md#SP-STALL-AFTER-RESULT` | G | A worker whose stream ends in a success `result` line and then stays silent past `--stall-timeout` has its group killed; the attempt is recorded `stalled` and the task goes to verify and passes on that attempt, with no retry. A worker silent with no result still takes the retry path (DY-STALL). | Retry, backoff and stall rules |
+| `docs/gosplan-run.md#SP-CONTINUE-BASE` | G | `--continue ID --base REF` (and `--on-run`) uses REF as the new run's base when REF descends from the ended run's integration tip; otherwise it is refused (exit 2, "does not descend from") before a run is imported. The `run_started` event records `base_sha`, `on_run` and `on_run_base`. | Continuing a halted run |
+| `docs/gosplan-run.md#SP-UNBLOCK-GATES` | G | `gosplan unblock` refuses (exit 2, no answer written) an answer that names a path the task cannot change: locked, protected and not in its `supersedes_tests`, protected and new without `allow_new_protected`, or outside its scope; the message names the path and why. `--force` records it with the problems as `warnings` in the answer file. | Answering a blocked task |
+| `docs/gosplan-run.md#SP-CLEAN` | G | `gosplan clean --yes` removes the task worktrees of passed tasks of ended runs (`git worktree list` no longer shows them) and keeps the task and integration branches, `gosplan.db`, `events.jsonl` and `report.json`; without `--yes` it is a dry run and removes nothing; a run whose lock is held is live and is kept. | Cleaning up: gosplan clean |
 
 ## The suite's own rules
 

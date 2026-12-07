@@ -97,12 +97,12 @@ func cmdVersion(args []string) int {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--cache DIR] [--logs DIR] [--sandbox-profile FILE] [--json]
+  gosplan verify --project DIR --task ID --base SHA --head SHA [--scope GLOB ...] [--allow-new-protected] [--supersedes-tests GLOB ...] [--stub-pins-superseded GLOB ...] [--stub-pins-editable GLOB ...] [--cache DIR] [--logs DIR] [--sandbox-profile FILE] [--json]
             [--log FILE [--run ID] [--task-base SHA] [--attempt N]]
   gosplan replay --log FILE --state FILE --check [--budget-log FILE]
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
   gosplan status [--project DIR | --state-dir DIR] [--run ID] [--json]
-  gosplan unblock [--project DIR | --state-dir DIR] [--run ID] --task ID (--answer TEXT | --answer-file FILE)
+  gosplan unblock [--project DIR | --state-dir DIR] [--run ID] --task ID (--answer TEXT | --answer-file FILE) [--force]
   gosplan lint-spec --spec DIR [--project DIR [--base REF]] [--on-run RUN [--state-dir DIR]]
   gosplan clean [--project DIR | --state-dir DIR] [--yes] [--older-than DUR] [--run ID] [--caches-only] [--into REF ...] [--json]
   gosplan budget [--project DIR | --state-dir DIR] [--json]
@@ -135,8 +135,11 @@ func cmdVerify(args []string) int {
 	taskBase := fs.String("task-base", "", "base SHA the attempt launched from; writes a launch event; needs --log")
 	attempt := fs.Int("attempt", 0, "attempt number; writes a launch event; needs --log")
 	sandboxProfile := fs.String("sandbox-profile", "", "run every gate command inside the sandbox this profile JSON (written by gosplan run) describes")
-	var scope multiFlag
+	var scope, supersedes, stubPinsSup, stubPinsEd multiFlag
 	fs.Var(&scope, "scope", "writable path glob for the task (repeatable; omit for unrestricted)")
+	fs.Var(&stubPinsEd, "stub-pins-editable", "scope glob of another task (\"**\" if unrestricted): a new unprotected test there may pin a stub (repeatable; from the spec)")
+	fs.Var(&stubPinsSup, "stub-pins-superseded", "protected test glob another task's supersedes_tests covers: a new test there may pin a stub (repeatable; from the spec)")
+	fs.Var(&supersedes, "supersedes-tests", "protected test glob the task may modify (repeatable; from the task sidecar; never overrides locked paths)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
 	}
@@ -205,7 +208,7 @@ func cmdVerify(args []string) int {
 	defer stop()
 	v, err := verify.Run(ctx, verify.Options{
 		Repo: repo, Task: *task, Base: *base, Head: *head,
-		Scope: scopeArg, AllowNewProtected: *allowNew,
+		Scope: scopeArg, AllowNewProtected: *allowNew, SupersedesTests: []string(supersedes), StubPinsSuperseded: []string(stubPinsSup), StubPinsEditable: []string(stubPinsEd),
 		CacheDir: *cache, LogDir: *logs,
 	})
 	if err != nil {
@@ -248,6 +251,9 @@ func printHuman(v verify.Verdict) {
 	}
 	if v.Unrestricted {
 		fmt.Println("  note: scope unrestricted (no --scope given)")
+	}
+	for _, s := range v.Superseded {
+		fmt.Printf("  superseded: %s %s (+%d/-%d)\n", s.Status, s.Path, s.Insertions, s.Deletions)
 	}
 	fmt.Printf("result: %s\n", strings.ToUpper(v.Result))
 }

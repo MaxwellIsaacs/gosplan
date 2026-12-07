@@ -107,16 +107,19 @@ type Launcher interface {
 
 // VerifyRequest is one `gosplan verify` invocation.
 type VerifyRequest struct {
-	Project           string
-	Run               string
-	Task              string
-	Attempt           int
-	Base              string   // full SHA, tasks.base_sha
-	Head              string   // full SHA, resolved branch tip
-	Scope             []string // nil = unrestricted
-	AllowNewProtected bool
-	EventLog          string // passed as --log
-	LogsDir           string // passed as --logs
+	Project            string
+	Run                string
+	Task               string
+	Attempt            int
+	Base               string   // full SHA, tasks.base_sha
+	Head               string   // full SHA, resolved branch tip
+	Scope              []string // nil = unrestricted
+	AllowNewProtected  bool
+	SupersedesTests    []string // passed as --supersedes-tests: protected test globs the task may modify
+	StubPinsSuperseded []string // passed as --stub-pins-superseded: other tasks' supersedes_tests
+	StubPinsEditable   []string // passed as --stub-pins-editable: other tasks' scopes ("**" = unrestricted)
+	EventLog           string   // passed as --log
+	LogsDir            string   // passed as --logs
 }
 
 // VerifyOutcome is what the orchestrator learns from `gosplan verify`.

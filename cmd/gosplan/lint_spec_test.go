@@ -36,6 +36,15 @@ func TestLintSpecE2E(t *testing.T) {
 	if !strings.Contains(res.stdout, "base-test-asserts-stub: tests/foundation_api.rs:5") || !strings.Contains(res.stdout, "task 3.a") {
 		t.Errorf("base finding missing:\n%s", res.stdout)
 	}
+	// The owner's supersedes_tests covers the file: 3.a may modify it, so it
+	// pins nothing.
+	side, err := os.ReadFile(filepath.Join(f.spec, "prompts", "3.a.task.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, f.spec, "prompts/3.a.task.toml", string(side)+"supersedes_tests = [\"tests/foundation_api.rs\"]\n")
+	f.mustExit(f.exec(nil, "lint-spec", "--spec", f.spec, "--project", f.project), 0)
+	write(t, f.spec, "prompts/3.a.task.toml", string(side))
 	// The same test at an older base is not there to find.
 	f.mustExit(f.exec(nil, "lint-spec", "--spec", f.spec, "--project", f.project, "--base", f.master), 0)
 
@@ -57,7 +66,8 @@ func TestLintSpecE2E(t *testing.T) {
 
 // TestRunE2EPreflightSpecLint: `gosplan run` refuses to start when a
 // protected test at the base pins the stub of a task in the run, before
-// anything is imported; --skip-preflight is the escape hatch.
+// anything is imported; --skip-preflight is the escape hatch, and the
+// report says it was used.
 func TestRunE2EPreflightSpecLint(t *testing.T) {
 	f := runNewFix(t, "e2e-spec")
 	write(t, f.project, "tests/foundation_api.rs", stubTest)
@@ -71,5 +81,16 @@ func TestRunE2EPreflightSpecLint(t *testing.T) {
 		if ents, _ := os.ReadDir(filepath.Join(f.state, "runs")); len(ents) > 0 {
 			t.Errorf("a refused run left run dirs: %v", ents)
 		}
+	}
+
+	// Bypass: the run starts and the report carries the note.
+	f.mustExit(f.run("--mutation", "off", "--skip-preflight"), 0)
+	noted := false
+	notes := f.report().Notes
+	for _, n := range notes {
+		noted = noted || strings.Contains(n, "Preflight skipped (--skip-preflight)")
+	}
+	if !noted {
+		t.Errorf("report notes lack the skipped-preflight note: %v", notes)
 	}
 }

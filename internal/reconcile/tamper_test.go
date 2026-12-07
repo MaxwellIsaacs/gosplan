@@ -578,3 +578,121 @@ func TestReconcileBusyClockProbes(t *testing.T) {
 		t.Fatalf("lock held: reason %q, want state_locked", o.Reason)
 	}
 }
+
+// The resume re-verify passes the same stub-pin waivers as the first
+// verify: a test 1.a added under a waiver (2.a supersedes or scopes it)
+// must not re-verify as a fail and halt state_tampered.
+func TestReconcileResumeReverifyKeepsStubPinWaivers(t *testing.T) {
+	b := task("2.a", 2, "1.a")
+	b.Scope, b.SupersedesTests = []string{"src/**", "e2e/**"}, []string{"pkg/*_test.go"}
+	h := newHarness(t, task("1.a", 1), b)
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.l.script = func(id string, n int) step {
+		if id == "2.a" && n == 1 {
+			return step{hang: true, heartbeat: 50 * time.Millisecond}
+		}
+		return okStep
+	}
+	go func() {
+		for h.launched("2.a") == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if st, _ := r.Run(ctx); st != core.RunAborted {
+		t.Fatalf("first run = %s", st)
+	}
+	h.cfg.Resume = true
+	if o := h.runOutcome(); o.Status != core.RunComplete {
+		t.Fatalf("resume = %+v", o)
+	}
+	vc := h.v.callsFor("1.a")
+	if len(vc) != 2 {
+		t.Fatalf("1.a verified %d times, want 2", len(vc))
+	}
+	for i, c := range vc {
+		if !reflect.DeepEqual(c.StubPinsSuperseded, []string{"pkg/*_test.go"}) || !reflect.DeepEqual(c.StubPinsEditable, []string{"src/**", "e2e/**"}) {
+			t.Errorf("1.a verify %d: stub-pin waivers = %v / %v", i, c.StubPinsSuperseded, c.StubPinsEditable)
+		}
+	}
+}
+
+// resumeAfterAbort runs 1.a to a pass, aborts while 2.a hangs, then
+// resumes with verify scripted by reverify for 1.a's resume calls (n is
+// the 1-based resume call). It returns the resume outcome.
+func resumeAfterAbort(t *testing.T, reverify func(n int) core.VerifyOutcome) (*harness, Outcome) {
+	t.Helper()
+	h := newHarness(t, task("1.a", 1), task("2.a", 2, "1.a"))
+	h.l.script = func(id string, n int) step {
+		if id == "2.a" && n == 1 {
+			return step{hang: true, heartbeat: 50 * time.Millisecond}
+		}
+		return okStep
+	}
+	resuming := false
+	resumeCalls := 0
+	h.v.outcomeReq = func(req core.VerifyRequest) core.VerifyOutcome {
+		if req.Task != "1.a" || !resuming {
+			return passOutcome
+		}
+		resumeCalls++
+		return reverify(resumeCalls)
+	}
+	r, err := New(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for h.launched("2.a") == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if st, err := r.Run(ctx); err != nil || st != core.RunAborted {
+		t.Fatalf("first run = %s, %v", st, err)
+	}
+	resuming = true
+	h.cfg.Resume = true
+	return h, h.runOutcome()
+}
+
+// A recorded pass whose re-verify fails only a command gate once, then
+// passes, is a flake: the resume continues (claude-hop TestHostIdleStop).
+func TestReconcileResumeFlakyReverifyContinues(t *testing.T) {
+	h, o := resumeAfterAbort(t, func(n int) core.VerifyOutcome {
+		if n == 1 {
+			return failOutcome("cmd:custom[0]")
+		}
+		return passOutcome
+	})
+	if o.Status != core.RunComplete {
+		t.Fatalf("resume = %+v, want complete", o)
+	}
+	if n := len(h.v.callsFor("1.a")); n != 3 {
+		t.Errorf("1.a verified %d times, want 3 (run, failed re-verify, passing rerun)", n)
+	}
+}
+
+// A path gate failing on re-verify is never a flake: halt on the first.
+func TestReconcileResumePathGateReverifyHaltsAtOnce(t *testing.T) {
+	h, o := resumeAfterAbort(t, func(int) core.VerifyOutcome { return failOutcome("protected_paths") })
+	wantHalt(t, o, ReasonTampered, "task 1.a is recorded passed, but re-verifying")
+	if n := len(h.v.callsFor("1.a")); n != 2 {
+		t.Errorf("1.a verified %d times, want 2 (no rerun for a path gate)", n)
+	}
+}
+
+// A command gate failing every rerun is still tampering, after
+// 1+ReverifyFlakyRetries tries.
+func TestReconcileResumeConsistentReverifyFailHalts(t *testing.T) {
+	h, o := resumeAfterAbort(t, func(int) core.VerifyOutcome { return failOutcome("cmd:test") })
+	wantHalt(t, o, ReasonTampered, "fails 3 times in a row")
+	if n := len(h.v.callsFor("1.a")); n != 2+ReverifyFlakyRetries {
+		t.Errorf("1.a verified %d times, want %d", n, 2+ReverifyFlakyRetries)
+	}
+}
