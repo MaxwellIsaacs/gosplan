@@ -338,21 +338,21 @@ func prepareEnv(ctx context.Context, opt *Options, base string) error {
 }
 
 // DryRunPreflight prints the [env] settings and preflight results for a new
-// run at opt.BaseRef to w. It writes nothing, and problems are printed, not
-// returned: a dry-run's exit status is about the spec.
-func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) error {
+// run at opt.BaseRef to w. It writes nothing and returns the number of
+// problems, which would make gosplan run refuse to start.
+func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) (int, error) {
 	opt, err := opt.withDefaults()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	base, err := (wt.Git{}).ResolveCommit(ctx, opt.Project, opt.BaseRef)
 	if err != nil {
 		fmt.Fprintf(opt.Stderr, "gosplan run: dry-run: preflight skipped: %v\n", err)
-		return nil
+		return 0, nil
 	}
 	e, err := LoadEnvConfig(opt.Project, base)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	fmt.Fprintf(w, "preflight at %s (%s):\n", opt.BaseRef, short(base))
 	for _, n := range applyEnv(&opt, e) {
@@ -368,5 +368,5 @@ func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) error {
 	if len(problems) > 0 {
 		fmt.Fprintf(w, "  %d preflight problem(s): gosplan run would refuse to start\n", len(problems))
 	}
-	return nil
+	return len(problems), nil
 }

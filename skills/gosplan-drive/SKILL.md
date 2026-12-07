@@ -27,8 +27,10 @@ All of these, every time:
 
 1. **Spec validates.**
    `gosplan run --spec <op> --project <proj> --dry-run`
-   prints every task with its deps and the waves it would run in. Exit 0
-   and no `unknown key` warnings.
+   prints every task with its deps, the waves it would run in, and `lint:`
+   findings (stub-pinning tests, scope gaps, shared scope, old-harness
+   prompts). Exit 0: no `unknown key` warnings and no lint. Exit 1 means
+   lint; fix the spec, each finding is a likely block or failed attempt.
 2. **`nightrunner.toml` is committed at the base.** The verifier reads it
    from the base commit (`--base`, default `HEAD`), never from the working
    tree. `git -C <proj> show <base>:nightrunner.toml` must print it. A

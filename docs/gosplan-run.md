@@ -112,8 +112,21 @@ gosplan run --spec DIR --project DIR [flags]
 ```
 
 `--dry-run` prints every task with its tier, deps and deps source, then the
-waves in which tasks become ready if every task passes. It opens no
-database and creates no worktree.
+waves in which tasks become ready if every task passes, then lint findings:
+spec mistakes that validate but cost attempts at run time. It opens no
+database and creates no worktree. The lint flags:
+
+- a test section in a task others depend on that asserts placeholder
+  behaviour (`501`, `not implemented`, `data-stub`, `todo!`): the test is
+  protected once that task merges, and blocks the task that replaces the stub;
+- a path the prompt grants under its files section that `scope` does not cover;
+- a scope that covers protected test paths without `allow_new_protected`;
+- `DONE.md` / `TESTS.md` in a prompt (old harness: the worker writes them and
+  fails `scope`);
+- a literal scope entry shared by tasks that can run at the same time.
+
+Exit status: 0 clean, 1 lint findings, 2 an invalid spec or (with
+`--project`) a preflight problem.
 
 ## Preflight
 
@@ -137,7 +150,7 @@ later as failed attempts, and exits 2 listing every problem:
   least `--min-free-disk` free (a warning under twice it).
 
 `--dry-run --project DIR` prints the same checks for a new run at `--base`
-(its exit status still reports only whether the spec is valid).
+and exits 2 if any fails.
 `--skip-preflight` turns them off.
 
 ## `[env]`: pin the environment in the config

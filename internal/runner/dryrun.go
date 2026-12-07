@@ -10,11 +10,12 @@ import (
 
 // DryRun loads and validates the spec in dir and prints each task (tier,
 // deps, deps source), then the waves in which tasks become ready if every
-// task passes. It touches no database, worktree or branch.
-func DryRun(dir string, w io.Writer) error {
+// task passes, then the lint findings. It touches no database, worktree or
+// branch. It returns the number of lint findings.
+func DryRun(dir string, w io.Writer) (int, error) {
 	sp, err := spec.Load(dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, x := range sp.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", x)
@@ -28,7 +29,14 @@ func DryRun(dir string, w io.Writer) error {
 	for i, wave := range readyWaves(sp) {
 		fmt.Fprintf(w, "  %d: %s\n", i+1, strings.Join(wave, " "))
 	}
-	return nil
+	lint := Lint(sp)
+	for _, f := range lint {
+		fmt.Fprintf(w, "lint: %s\n", f)
+	}
+	if len(lint) > 0 {
+		fmt.Fprintf(w, "%d lint finding(s): each is a likely block, scope failure or conflict\n", len(lint))
+	}
+	return len(lint), nil
 }
 
 // readyWaves simulates a run in which every task passes: each wave is the set

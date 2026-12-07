@@ -124,16 +124,24 @@ func cmdRun(args []string) int {
 			fmt.Fprintln(os.Stderr, "gosplan run: --spec is required")
 			return exitError
 		}
-		if err := runner.DryRun(o.SpecDir, os.Stdout); err != nil {
+		lint, err := runner.DryRun(o.SpecDir, os.Stdout)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "gosplan run:", err)
 			return exitError
 		}
 		if o.Project != "" && !o.SkipPreflight {
 			o.Stderr = os.Stderr
-			if err := runner.DryRunPreflight(context.Background(), o, os.Stdout); err != nil {
+			problems, err := runner.DryRunPreflight(context.Background(), o, os.Stdout)
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "gosplan run:", err)
 				return exitError
 			}
+			if problems > 0 {
+				return exitError
+			}
+		}
+		if lint > 0 {
+			return exitFail
 		}
 		return exitPass
 	}

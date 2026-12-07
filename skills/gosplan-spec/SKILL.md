@@ -186,6 +186,24 @@ Guidelines:
    existing test file. If the spec needs an existing test changed, that is a
    human commit before the run, not a task.
 
+   **Never pin a stub in a test.** This is the top cause of blocked tasks
+   (claude-hop, standby, sealed, plates). A foundation test that asserts
+   placeholder behaviour (`exits 1 "not implemented"`, `501`, `data-stub`,
+   `Err("todo")`) becomes protected, and the later task that replaces the
+   stub cannot pass it. Foundation tests assert only what stays true after
+   every later task: wiring, routing to the right handler, shapes,
+   signatures. Same for existing tests that pin an exact set (all tables,
+   all routes, all commands) the spec grows: find them in Phase 0 and have
+   the human relax them in a commit before the run. Check: for every
+   foundation test, ask "does any later task change this result?"
+
+9. **Scope covers everything the task must touch.** Include the task's own
+   new tests, snapshots (`__snapshots__/**`) and fixtures. A shared config a
+   task needs (`tsconfig*.json`, a manifest, an include list) is written in
+   full by the foundation, already covering later paths; do not make a later
+   task depend on another lane editing it. Workers that write `DONE.md` /
+   `TESTS.md` fail scope: old-harness prompts, rewrite them.
+
 #### Worked example: dispatcher-style CLI
 
 A CLI with subcommands `scrape`, `normalize`, `serve`, one per parallel task
@@ -344,6 +362,11 @@ Operator-facing; gosplan does not read it:
   is installed. It validates the spec and prints each task's deps and the
   waves in which tasks become ready. Fix any warning about unknown keys.
 - Check that every task that adds tests has `allow_new_protected = true`.
+- `gosplan run --spec <dir> --dry-run` exits 0. Exit 1 lists `lint:`
+  findings; fix every one or say in the hand-off why it is a false positive.
+- Grep the foundation prompts' test sections for `501`, `not implemented`,
+  `stub`, `exit 1`, `exactly`; each hit that a later task changes is a
+  guaranteed block (rule 8).
 - Check that every pair of concurrent tasks has disjoint `scope`.
 - Check that no prompt says "see the spec", "see 1.a's handoff" or
   "write DONE.md".
