@@ -84,15 +84,28 @@ type onRunState struct {
 // loadOnRun reads an ended run of the same project and computes the base a
 // continuation starts from. Its passed heads are taken as recorded: they
 // were verified by that run, and the new run verifies only its own tasks.
-func loadOnRun(ctx context.Context, store *state.Store, project, id string) (onRunState, error) {
-	return readOnRun(ctx, store, project, id, false)
+//
+// When that run is itself a continuation (it has a subset.json), the tasks
+// it did not include passed in the run it built on, and their work is in
+// its base: they count as passed here too, so a --continue of a
+// continuation does not demand that they run again.
+func loadOnRun(ctx context.Context, store *state.Store, stateDir, project, id string) (onRunState, error) {
+	return readOnRun(ctx, store, stateDir, project, id, false)
 }
 
 // readOnRun is loadOnRun; readOnly also accepts a run that is still running
 // and never computes the base (that writes git objects), for callers (lint,
 // dry-run) that only look at what passed. An empty project skips the
 // project check.
-func readOnRun(ctx context.Context, store *state.Store, project, id string, readOnly bool) (onRunState, error) {
+func readOnRun(ctx context.Context, store *state.Store, stateDir, project, id string, readOnly bool) (onRunState, error) {
+	return readOnRunSeen(ctx, store, stateDir, project, id, readOnly, map[string]bool{})
+}
+
+func readOnRunSeen(ctx context.Context, store *state.Store, stateDir, project, id string, readOnly bool, seen map[string]bool) (onRunState, error) {
+	if seen[id] {
+		return onRunState{}, fmt.Errorf("--on-run %s: continuation cycle", id)
+	}
+	seen[id] = true
 	rr, err := store.GetRun(ctx, id)
 	if err != nil {
 		return onRunState{}, fmt.Errorf("--on-run %s: %w", id, err)
@@ -114,6 +127,20 @@ func readOnRun(ctx context.Context, store *state.Store, project, id string, read
 		return tasks[i].ID < tasks[j].ID
 	})
 	st := onRunState{passed: map[string]bool{}}
+	if sub, ok, err := readSubset(filepath.Join(stateDir, "runs", id)); err != nil {
+		return onRunState{}, fmt.Errorf("--on-run %s: %w", id, err)
+	} else if ok && sub.OnRun != "" {
+		// Only what passed there is needed, never its base.
+		prev, err := readOnRunSeen(ctx, store, stateDir, project, sub.OnRun, true, seen)
+		if err != nil {
+			return onRunState{}, err
+		}
+		for t := range prev.passed {
+			if !containsStr(sub.Only, t) {
+				st.passed[t] = true
+			}
+		}
+	}
 	var heads []string
 	for _, t := range tasks {
 		if t.Status == core.StatusPassed && t.HeadSHA != "" {

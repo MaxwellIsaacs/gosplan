@@ -284,7 +284,7 @@ func ContinuationSpec(ctx context.Context, stateDir, project string, sp *spec.Sp
 		return nil, nil, err
 	}
 	defer store.Close()
-	st, err := readOnRun(ctx, store, project, onRun, false)
+	st, err := readOnRun(ctx, store, stateDir, project, onRun, false)
 	if err != nil {
 		return nil, nil, err
 	}
