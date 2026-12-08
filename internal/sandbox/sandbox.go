@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -293,13 +294,49 @@ var SystemEtc = []string{
 	"/etc/localtime", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/nix", "/etc/static",
 }
 
-// SystemMounts returns the system part of the view detected on this host:
-// each candidate that is a symlink is recreated as the same symlink, each
-// directory or file is bound read-only at its own path, a missing one is
-// skipped.
+// SystemMounts returns the system part of the view detected on this host,
+// in candidate order (SystemRoots, then SystemEtc):
+//
+//   - a missing candidate is skipped;
+//   - a directory or file is bound read-only at its own path;
+//   - a SystemRoots symlink is recreated as the same symlink;
+//   - a SystemEtc symlink is recreated as the same symlink when it dangles
+//     on the host (filepath.EvalSymlinks fails) or when its fully resolved
+//     target is Inside the mounts of every other candidate (NixOS
+//     /etc/passwd -> /etc/static/passwd resolves into /nix/store, Arch
+//     /etc/localtime into /usr). Otherwise the link would dangle inside
+//     (Ubuntu /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf,
+//     /run is not in the view), so a target that is a regular file, or a
+//     directory with no unix socket anywhere below it, is bound read-only
+//     from its resolved path at the link's path; any other target (socket,
+//     fifo, device, a directory holding a socket or one that cannot be
+//     fully walked) leaves the candidate out of the view.
+//
+// Security: only the resolved file (or socket-free directory) is bound,
+// never its parent: /run/systemd/resolve/ holds systemd-resolved's varlink
+// socket (io.systemd.Resolve) and stays out, so no host unix socket enters
+// the view. The bind is read-only, and its source is chosen by root's
+// /etc, not by the worker and not by --sandbox-ro; it is a file the host
+// already lets every user read. Residual risk: if root points one of these
+// candidates into the operator's home or the state directory, that file
+// becomes readable inside; the operator-path refusals of --sandbox-ro do
+// not apply to system mounts.
+//
+// Inside is unchanged by this: the system part of a view now holds a
+// recreated link whose target is missing from the view only when the link
+// dangles on the host too, and nothing under such a target exists on the
+// host, so no host path the probe or ViewPath asks about is wrongly
+// reported inside.
+//
+// Timing: the resolved path is fixed when this runs (once, at run start)
+// and bwrap binds it by path at each launch. A resolver that renames a new
+// file into place is picked up by the next launch; a target that
+// disappears mid-run makes later launches fail to start (bwrap cannot bind
+// a missing source).
 func SystemMounts() []Mount {
 	var out []Mount
-	for _, list := range [][]string{SystemRoots, SystemEtc} {
+	var etc []int // indexes in out of SystemEtc symlink mounts
+	for li, list := range [][]string{SystemRoots, SystemEtc} {
 		for _, path := range list {
 			fi, err := os.Lstat(path)
 			if err != nil {
@@ -310,14 +347,79 @@ func SystemMounts() []Mount {
 				if err != nil {
 					continue
 				}
+				if li == 1 {
+					etc = append(etc, len(out))
+				}
 				out = append(out, Mount{Src: target, Dst: path, Symlink: true})
 				continue
 			}
 			out = append(out, Mount{Src: path, Dst: path})
 		}
 	}
-	return out
+	if len(etc) == 0 {
+		return out
+	}
+	// Decide every SystemEtc link against the step-one mounts, then apply.
+	repl := map[int]*Mount{} // nil value: drop
+	for _, i := range etc {
+		link := out[i].Dst
+		resolved, err := filepath.EvalSymlinks(link)
+		if err != nil {
+			continue // dangling on the host or a loop: keep the link
+		}
+		others := make([]Mount, 0, len(out)-1)
+		others = append(others, out[:i]...)
+		others = append(others, out[i+1:]...)
+		if Inside(resolved, others) {
+			continue
+		}
+		if bindableEtcTarget(resolved) {
+			repl[i] = &Mount{Src: resolved, Dst: link}
+		} else {
+			repl[i] = nil
+		}
+	}
+	final := make([]Mount, 0, len(out))
+	for i, m := range out {
+		r, ok := repl[i]
+		switch {
+		case !ok:
+			final = append(final, m)
+		case r != nil:
+			final = append(final, *r)
+		}
+	}
+	return final
 }
+
+// bindableEtcTarget reports whether a resolved SystemEtc target outside the
+// view may be bound read-only: a regular file, or a directory with no unix
+// socket anywhere below it. A directory that cannot be fully walked counts
+// as unknown and is not bindable.
+func bindableEtcTarget(path string) bool {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	switch {
+	case fi.Mode().IsRegular():
+		return true
+	case !fi.IsDir():
+		return false
+	}
+	err = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSocket != 0 {
+			return errSocketBelow
+		}
+		return nil
+	})
+	return err == nil
+}
+
+var errSocketBelow = errors.New("unix socket below")
 
 // Inside reports whether the absolute path is equal to or under a mount's
 // destination in view; for a symlink mount, equal to its destination or
