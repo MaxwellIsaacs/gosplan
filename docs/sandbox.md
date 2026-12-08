@@ -86,7 +86,7 @@ The root is an empty tmpfs. Nothing is visible unless a row puts it there.
 | inside | source | mode |
 |---|---|---|
 | each of `/nix/store /usr /bin /sbin /lib /lib64 /opt /run/current-system` that exists on the host (never `/nix` as a whole) | same path; a host symlink such as Arch's `/bin -> usr/bin` is recreated as the same symlink | read-only |
-| each of `/etc/{resolv.conf,hosts,passwd,group,nsswitch.conf,localtime,ssl,ca-certificates,pki,nix,static}` that exists | same path | read-only |
+| each of `/etc/{resolv.conf,hosts,passwd,group,nsswitch.conf,localtime,ssl,ca-certificates,pki,nix,static}` that exists | same path; a symlinked entry is recreated as the same symlink when its resolved target is inside the view (or it dangles on the host), and bound from its resolved target otherwise (see below) | read-only |
 | `/proc`, `/dev` | new | |
 | `/tmp` | tmpfs | read-write |
 | home | per profile, created empty by `gosplan run` (0700) | read-write |
@@ -104,6 +104,41 @@ working tree, refs and config, your `HOME` (and in it `~/.claude` and
 Binding a path at its host path makes bwrap create its parents as empty mount
 points. A worker can see that `<state>/worktrees/<run>/<task>` exists, and
 nothing beside it.
+
+### Symlinked `/etc` entries
+
+A host `/etc` entry is often a symlink. NixOS `/etc/passwd -> /etc/static/passwd`
+resolves into `/nix/store` and Arch `/etc/localtime` into `/usr`: both
+targets are in the view, so the link is recreated as is. Ubuntu
+`/etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf` is not: `/run` is
+never in the view, and a recreated link would dangle (DNS inside falls back to
+localhost). For such an entry, `gosplan run` resolves the link fully at run
+start and checks the target against the mounts of every other candidate. If
+it is outside them, a regular file, or a directory with no unix socket
+anywhere below it, is bound read-only from its resolved path at the link's
+path. Anything else (a socket, fifo or device, a directory holding a socket
+or one that cannot be fully walked) is left out of the view. A link that
+dangles on the host is recreated unchanged.
+
+- **Security.** Only the resolved file (or socket-free directory) is bound,
+  never its parent: `/run/systemd/resolve/` holds systemd-resolved's varlink
+  socket (`io.systemd.Resolve`) and stays out, so no host unix socket enters
+  the view. The bind is read-only. The target is chosen by root's `/etc`, not
+  by the worker and not by `--sandbox-ro`, and it is a file the host already
+  lets every user read. Residual risk: if root points one of these
+  candidates into your home or the state directory, that file becomes
+  readable inside; the operator-path refusals of `--sandbox-ro` do not apply
+  to system mounts.
+- **`Inside` and the probe.** The inside-the-view test (`Inside`, used by the
+  `PATH` rule and the probe) is unchanged. After this rule, the system part of
+  a view holds a recreated link whose target is missing from the view only
+  when the link dangles on the host too; nothing under such a target exists
+  on the host, so no host path the probe or the `PATH` filter asks about can
+  be wrongly reported inside. The probe needs no change.
+- **Timing.** The resolved path is fixed at run start and bound by path at
+  each launch: a resolver that renames a new file into place is picked up by
+  the next launch; a target that disappears mid-run makes later launches fail
+  to start (bwrap cannot bind a missing source).
 
 ### `--sandbox-ro` and `--sandbox-rw`
 
@@ -526,6 +561,13 @@ Every probe failure is one `gosplan run: sandbox unavailable: <reason>` line.
 - **Expired token:** `sandbox credential: access token expires at <time>; run
   "claude setup-token" and export CLAUDE_CODE_OAUTH_TOKEN`. Do the one-time
   setup above; it removes this class of failure.
+- **A symlinked `/etc` entry is missing inside** (for example
+  `/etc/resolv.conf` does not exist in the worker's view): its host target is
+  outside the view and is a socket, fifo or device, or a directory with a
+  unix socket below it (or one gosplan cannot fully read), so it is left out
+  on purpose. `readlink -f /etc/<entry>` on the host shows the target. Point
+  the entry at a regular file, or give what the worker needs with
+  `--sandbox-ro`.
 - **A `--sandbox-ro/-rw` path is refused**: the message names the rule
   (state dir, socket below it, on `PATH`, ...). Narrow the path.
 
