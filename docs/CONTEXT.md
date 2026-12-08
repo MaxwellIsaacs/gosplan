@@ -1,6 +1,6 @@
 # gosplan: full context for a fresh session
 
-Paste this into a new Claude session instead of reading the code. It describes gosplan on `main` after the December 2026 consolidation (sandbox, Nix flake, `supersedes_tests`, spec lint, `clean`, `unblock`). Module `github.com/MaxwellIsaacs/gosplan`, Go 1.26, about 30k lines of non-test Go. Deeper pages: `docs/gosplan-run.md`, `docs/sandbox.md`, `docs/gosplan-budget.md`, `docs/nix.md`, `docs/trust-until-d7.md`.
+Paste this into a new Claude session instead of reading the code. It describes gosplan on `main` after the December 2026 consolidation (sandbox, Nix flake, `supersedes_tests`, spec lint, `clean`, `unblock`) and OPERATION_TOUCHSTONE (merge and tip gates, the verify cache, prompt snapshots and `argv_sha256`, the credential park, `synchronous=FULL`, SLSA VSA consumer checks, `exact-set-pin` and scope-conflict lint, `gosplan stats`). Module `github.com/MaxwellIsaacs/gosplan`; `go.mod` declares `go 1.26.0`, the minimum toolchain (the dev machine builds it with Go 1.27); about 30k lines of non-test Go. Deeper pages: `docs/gosplan-run.md`, `docs/sandbox.md`, `docs/gosplan-budget.md`, `docs/nix.md`, `docs/trust-until-d7.md`.
 
 ## 1. What it is
 
@@ -13,10 +13,10 @@ Build: `CGO_ENABLED=0 go build -o gosplan ./cmd/gosplan` (no cgo; `go test -race
 | Package | Job |
 |---|---|
 | `cmd/gosplan` | CLI dispatch (the `commands` map in `main.go`), one `cmd_*.go` per verb |
-| `internal/runner` | assembles a run: options, preflight, continue/stale logic, the sandbox decision and profiles (`sandbox.go`), wiring (`runner.go` `Run`) |
-| `internal/reconcile` | the loop and state machine (`reconcile.go`, 2070 lines); `memory.go` holds the in-memory copy and halts; `resume.go` |
-| `internal/state` | SQLite store, events outbox, state dir path |
-| `internal/spec`, `internal/speclint` | spec loader; lint for tests that pin a later task's stub, and the advisory scope checks of `--dry-run` |
+| `internal/runner` | assembles a run: options, preflight, continue/stale logic, the sandbox decision and profiles (`sandbox.go`), wiring (`runner.go` `Run`); the merge/tip gate runner (`gates.go`), the verify cache partition (`verifycache.go`), the prompt snapshot (`prompts.go`), the credential park (`credpark.go`), the base-aware lint and scope conflicts (`dryrun_lint.go`) |
+| `internal/reconcile` | the loop and state machine (`reconcile.go`); merge and tip gates with bisection (`gates.go`); `ArgvSHA256` (`argv.go`); `memory.go` holds the in-memory copy and halts; `resume.go` |
+| `internal/state` | SQLite store (`synchronous=FULL`, refused otherwise), events outbox (reads `events.jsonl` once per process), state dir path |
+| `internal/spec`, `internal/speclint` | spec loader; lint for tests that pin a later task's stub, the advisory scope checks of `--dry-run`, `exact-set-pin` (`pins.go`) and scope conflicts and glob overlaps (`overlap.go`) |
 | `internal/sandbox`, `internal/wsclone` | bubblewrap argv builder, probe, pasta/nft network, seccomp shim; the worker's own repository per attempt and the extraction of its commits |
 | `internal/stubpin` | stub markers the verifier looks for in tests a task adds |
 | `internal/verify`, `internal/verifyexec`, `internal/gitx` | the verifier, its subprocess wrapper, hardened git and clean export |
@@ -24,7 +24,7 @@ Build: `CGO_ENABLED=0 go build -o gosplan ./cmd/gosplan` (no cgo; `go test -race
 | `internal/driver`, `internal/streamjson` | worker process groups, stall kill, stream-json parsing |
 | `internal/budget` (pure), `internal/budgetrt`, `internal/budgetlog`, `internal/window` | budget governor and usage-window observation |
 | `internal/clean` | disk reclaim |
-| `internal/report`, `internal/attest`, `internal/mutation`, `internal/events` | status/report, DSSE signing, advisory gremlins, `events.jsonl` |
+| `internal/report`, `internal/attest`, `internal/mutation`, `internal/events` | status/report, baseline `metrics` and `gosplan stats` (`metrics.go`, `stats.go`), DSSE signing and the SLSA VSA consumer checks (`attest.Expect`), advisory gremlins, `events.jsonl` |
 | `conformance/` | black-box suite with `fakeclaude` (a scripted stand-in for `claude`) |
 
 Locked for agents (human-reviewed only, `nightrunner.toml` `[verify.locked]`): `internal/gitx`, `internal/events`, `internal/core`, `internal/attest`, `internal/state/schema.sql`, `internal/reconcile/{memory,resume}.go`, `internal/verify/config.go`, `conformance/`, `testdata/golden`, `flake.nix`, `flake.lock`, `go.mod`, `go.sum`, `scripts/ironclad-gate.sh`, and agent configuration anywhere in the tree.
@@ -79,9 +79,10 @@ What the worker sees: gosplan's preamble (`internal/reconcile/prompt.go`), then 
 1. `gosplan run --spec S --project P`: load spec, open `<state>/gosplan.db`, resolve `--base` (default `HEAD`) to a SHA once.
 2. Preflight (section 8). A refusal exits 2 and leaves no run row.
 3. New run id `YYYYMMDD-HHMMSS-<4 hex>` (UTC), rows imported, `runs/<run>/lock` flocked for the life of the process.
+   At import every task's prompt file is snapshotted into `runs/<run>/prompts/<sha256>.md` with `prompts/index.json` ({task: sha256}); workers get their prompt only from the snapshot, so a spec-dir edit mid-run changes nothing. A resume whose spec hash changed is refused naming each changed prompt.
 4. Reconcile loop (`internal/reconcile/reconcile.go`). A work queue with keys `task/<id>` and `run`, 2 queue goroutines, re-poll every 2 s. Decisions read an in-memory copy; every DB transaction first checks the DB still matches it, else halt `state_tampered`.
-5. Per task: `pending` -> dispatch when all deps passed and fewer than `--max-parallel` (default 3) tasks are running or verifying -> worktree prepared at base = run base merged with dep heads -> worktree reset (`git reset --hard`, `git clean -fdx`) -> worker launched -> on exit 0 with commits, `verifying` -> verdict.
-6. When nothing is running or ready: descendants of failed/blocked tasks become `abandoned`; passed heads are merged in (tier, id) order onto `gosplan/<run>/integration` with `git merge-tree` plumbing; the run ends `complete` or `halted`.
+5. Per task: `pending` -> (sandboxed runs with a token credential: the credential park, below) -> (a task with two or more deps: the **merge gate**, the `[verify]` commands on its merged base unless that tree is already green; red after `--merge-gate-reruns` reruns -> `blocked` with `merge_gate: ...`, no attempt) -> dispatch when all deps passed and fewer than `--max-parallel` (default 3) tasks are running or verifying -> worktree prepared at base = run base merged with dep heads -> worktree reset (`git reset --hard`, `git clean -fdx`) -> worker launched (the `launch` event carries `argv_sha256`; the argv is saved to `attempts/<task>.<n>.claude-argv.json`) -> on exit 0 with commits, `verifying` -> verdict.
+6. When nothing is running or ready: descendants of failed/blocked tasks become `abandoned`; passed heads are merged in (tier, id) order onto `gosplan/<run>/integration` with `git merge-tree` plumbing; then the **tip gate** runs the `[verify]` commands on the tip. Red: binary search over the merge sequence for the first merge that turns it red, that task `blocked`, the branch moved back to the last green merge, halt `tip_gate`. The run ends `complete` or `halted`. Gate records: `runs/<run>/merge-gates/<tree>.json` and logs under `merge-gates/<tree>/<k>/`. Cost: one suite run per distinct non-green merged base and one at the tip. `--merge-gates off` disables both.
 7. End: in-process replay self-check, `events.jsonl` flushed, `state.json` and `report.json` written, report printed. Exit 0 complete, 1 halted, 2 error or aborted (SIGINT/SIGTERM).
 
 Worker command (built in `internal/runner/runner.go`; with the sandbox on it is wrapped in the sandbox argv, section 14):
@@ -111,6 +112,8 @@ Attempt outcomes: `exited`, `stalled`, `killed`, `start_failed`, `lost`. Verdict
 
 Run states: `running`, `complete`, `halted`, `aborted`. `halted` and `complete` are ended for good; `aborted` and a crashed `running` can be resumed.
 
+Credential park (sandbox on, `--sandbox-credential token`): before each dispatch the credential source is re-read; with no credential, or a `.credentials.json` token with less than `--sandbox-token-min-life` (30m) left, the task stays `pending` with no attempt row, the source is re-read every `--sandbox-credential-recheck` (1m, policy) and refreshed in the background, and the run resumes by itself. The fix for good: `claude setup-token`, then `export CLAUDE_CODE_OAUTH_TOKEN`.
+
 Usage limit hit by a worker: the attempt is refunded, the task returns to `pending`, and every pending task gets `not_before` = the reset time. The run sleeps through the window by itself; it does not halt.
 
 ## 5. The verifier and its gates
@@ -134,9 +137,9 @@ Commands run with `bash -c` in a fresh export of head (no `.git`), fresh empty `
 
 Verdict JSON: `task, base, head, tree_sha, scope_unrestricted, cache_hit, gates[{name,status,detail,duration_ms}], commands[...], result ("pass"|"fail"), failed_gates[], superseded[{status,path,insertions,deletions}]`. Stored at `runs/<run>/verify/<task>.<attempt>.<seq>/verdict.json`; gate logs at `runs/<run>/verify-logs/<task>/<attempt>/<seq>/<task>.<gate>.log`.
 
-There is a verdict cache (`verify --cache DIR`, keyed on tree + commands + globs) but `gosplan run` NEVER passes `--cache` (`internal/verifyexec/verifyexec.go`, `Args`). So an identical tree is fully re-verified on every retry, resume and continuation.
+The verify cache (`verify --cache DIR`): `gosplan run` passes `--cache <state>/verify-cache/<partition>/` when `--verify-cache` is on (`auto`, the default, = on exactly when `--sandbox on`; `internal/runner/verifycache.go`). Key: the tree, the gate commands with their timeouts, the locked, protected and scope globs and `verify.CacheVersion`, inside a partition hashing the gosplan binary, the gate PATH and the normalised verify sandbox profile. Only passes are cached, and only the `clean_checkout` and `cmd:*` gates; the history gates always run. Merge and tip gate runs use it too. A resume's re-verification never does (it is the tamper check). What a hit trusts: with the sandbox on, nothing a worker or gate command can write (the state dir is outside their view); with `--sandbox off --verify-cache on`, the workers, which run as your uid and can write the cache, unchecked by `state_tampered` (it covers the DB and the log). Hence `auto` is off without the sandbox. A toolchain a gate fetches at run time is not in the key.
 
-Mutation (`--mutation advisory`, default) runs `gremlins` after a pass and only records a number. Attestation (`--attest-key`) signs verdicts as DSSE/ed25519. Neither decides anything.
+Mutation (`--mutation advisory`, default) runs `gremlins` after a pass and only records a number. Attestation (`--attest-key`) signs verdicts as an in-toto statement with an SLSA VSA predicate in a DSSE/ed25519 envelope. Neither decides anything. `gosplan verify-attestation` checks the VSA consumer steps: signature, predicate type, `--tree` (subject), `--verifier` (default `https://gosplan.local/gosplan-verify`), `--resource-uri` (when given), `verificationResult` PASSED (`--allow-failed` to inspect a FAILED one), every repeatable `--level` in `verifiedLevels`. Exit 0 ok, 1 invalid or any unmet expectation (`REJECTED:` lines), 2 usage; `--json` is always one object with `ok` and `failures`.
 
 Trust: the sandbox is on by default (section 14). With `--sandbox off` workers run with the orchestrator's whole view; `docs/trust-until-d7.md` lists what is then defended, detected and open.
 
@@ -145,9 +148,10 @@ Trust: the sandbox is on by default (section 14). With `--sandbox off` workers r
 Path: `$XDG_STATE_HOME` (or `~/.local/state`) + `/gosplan/<basename(project)>-<first 12 hex of sha256(abs project path)>` (`internal/state/statedir.go`). `--state-dir` overrides.
 
 ```
-<state>/gosplan.db                      SQLite, WAL, one writer, BEGIN IMMEDIATE
+<state>/gosplan.db                      SQLite, WAL, synchronous=FULL (refused otherwise), one writer, BEGIN IMMEDIATE
 <state>/budget.toml                     optional, operator-written
 <state>/preflight/base-gates-<key>.json base-gate pass cache
+<state>/verify-cache/<partition>/       verify cache (passes only; written only when --verify-cache is on)
 <state>/worktrees/<run>/<task>/         task worktree, branch gosplan/<run>/<task>
 <state>/runs/<run>/lock                 flock held by the live orchestrator
 <state>/runs/<run>/events.jsonl         append-only event log
@@ -158,12 +162,17 @@ Path: `$XDG_STATE_HOME` (or `~/.local/state`) + `/gosplan/<basename(project)>-<f
 <state>/runs/<run>/budget.jsonl         budget decisions
 <state>/runs/<run>/sandbox.json         the sandbox decision of the run
 <state>/runs/<run>/attempts/<task>.<n>.{stream.jsonl,stderr,argv.json}
+<state>/runs/<run>/attempts/<task>.<n>.claude-argv.json   the claude argv argv_sha256 hashes (0600)
+<state>/runs/<run>/prompts/index.json, prompts/<sha256>.md the prompt snapshot (0600)
+<state>/runs/<run>/merge-gates/<tree>.json, merge-gates/<tree>/<k>/   merge and tip gate records and logs
 <state>/runs/<run>/verify/..., verify-logs/..., attest/..., mutation/...
 ```
 
+`synchronous=FULL` closes a false `state_tampered` on resume after a power loss (with `NORMAL`, WAL could drop the last commits while the fsynced `events.jsonl` kept their events). That is asserted by the pragma and the open-time refusal, not tested: a power-loss test needs a VM or dm-flakey.
+
 SQLite tables (schema v2, `internal/state/schema.sql`, `schema_v2.sql`): `specs`, `runs` (id, project, base_sha, status, started_at, finished_at, integration_branch, integration_sha), `tasks` (run_id, id, tier, status, scope_json, allow_new_protected, not_before, base_sha, branch, worktree, head_sha, attempts_used, verify_errors, last_failure, blocked_reason), `task_deps`, `attempts` (n, session_id, model, outcome, exit_code, num_turns, duration_ms, cost_usd_estimate, usage_json, head_sha, verdict_result, verdict_json, failed_gates_json, mutation_json), `leases` (owner, pid, pgid, nonce, start_time, heartbeat_at), `events` (outbox), `window_observations`, and budget tables `budget_tasks`, `budget_runs`, `budget_reservations`, `budget_parks`, `budget_breakers`, `budget_events`. The DB stores no orchestrator pid; liveness is the run lock.
 
-Events (`events.jsonl`, envelope `v, seq, ts, run, task, type, data`): `run_started` (a continuation also records `on_run` and `on_run_base`), `task_state` (from, to, reason), `launch`, `attempt_result`, `gate`, `verdict`, `blocker`, `run_finished` (status, reason). The halt reason lives in the last `run_finished`. On resume the log is replayed and must match the DB.
+Events (`events.jsonl`, envelope `v, seq, ts, run, task, type, data`): `run_started` (a continuation also records `on_run` and `on_run_base`), `task_state` (from, to, reason), `launch` (with `argv_sha256`: sha256 of the claude argv's elements joined by NUL bytes, recomputable from `claude-argv.json`), `attempt_result`, `gate`, `verdict`, `blocker`, `run_finished` (status, reason). The halt reason lives in the last `run_finished`. On resume the log is replayed and must match the DB.
 
 ## 7. CLI
 
@@ -171,15 +180,16 @@ Events (`events.jsonl`, envelope `v, seq, ts, run, task, type, data`): `run_star
 |---|---|
 | `run` | launch, resume (`--run`), continue (`--continue`, `--on-run --only`), `--dry-run` |
 | `status [--project P\|--state-dir D] [--run ID] [--json] [--write-report]` | read-only; newest run by default; prints a `why:` block for a non-complete run |
+| `stats [--project P\|--state-dir D] [--json]` | read-only; the baseline `metrics` of every run and their `total` (rates recomputed from summed numerators and denominators); same keys as `report.json`'s `metrics` |
 | `unblock --project P --run ID --task T (--answer TEXT \| --answer-file F\|-) [--force]` | record an answer for a blocked or failed task of an ended run; refuses an answer naming paths the task's gates would reject, unless `--force` |
-| `lint-spec --spec S [--project P [--base REF]] [--on-run RUN]` | exit 1 on findings |
+| `lint-spec --spec S [--project P [--base REF]] [--on-run RUN]` | exit 1 on findings; with `--project`, scope conflicts are findings and `exact-set-pin` prints advisory `lint:` lines |
 | `clean [--project P] [--yes] [--caches-only] [--older-than 7d] [--run ID] [--into REF]` | dry run unless `--yes` |
 | `verify`, `replay --log F [--state F --check]` | verifier; fold an event log |
 | `budget`, `budget explain TASK`, `budget calibrate` | budget views, all read-only |
-| `keygen`, `attest`, `verify-attestation`, `version` | signing; an unstamped build prints `0.2.0-dev` |
+| `keygen`, `attest`, `verify-attestation [--tree T] [--verifier ID] [--resource-uri U] [--level L]... [--allow-failed] [--json]`, `version` | signing and its SLSA VSA check (section 5); an unstamped build prints `0.2.0-dev` |
 | `sandbox-exec` | internal: the seccomp shim `gosplan run` puts inside the sandbox |
 
-`run` flags (defaults): `--spec`, `--project`, `--state-dir`, `--base HEAD`, `--run`, `--continue`, `--on-run`, `--only`, `--dry-run`, `--max-parallel 3`, `--max-attempts 3`, `--model sonnet`, `--retry-model opus`, `--max-turns 200`, `--stall-timeout 5m`, `--stall-quiet-max 15m`, `--retry-base 10s`, `--verify-timeout 2h`, `--max-verify-errors 3`, `--min-free-disk 3G`, `--skip-preflight`, `--skip-base-gates`, `--claude claude`, `--gosplan-bin`, `--usage-probe true`, `--mutation advisory`, `--gremlins`, `--attest-key`, `--require-attest`, `--budget off|observe|enforce`, `--budget-config`, `--deadline HH:MM|RFC3339`, `--cap-window POOL=FRACTION`, `--cap-usd-estimate`, and the sandbox flags of section 14. A zero or negative number silently becomes the default (so `--max-parallel 0` is 3).
+`run` flags (defaults): `--spec`, `--project`, `--state-dir`, `--base HEAD`, `--run`, `--continue`, `--on-run`, `--only`, `--dry-run`, `--max-parallel 3`, `--max-attempts 3`, `--model sonnet`, `--retry-model opus`, `--max-turns 200`, `--stall-timeout 5m`, `--stall-quiet-max 15m`, `--retry-base 10s`, `--verify-timeout 2h`, `--max-verify-errors 3`, `--min-free-disk 3G`, `--skip-preflight`, `--skip-base-gates`, `--claude claude`, `--gosplan-bin`, `--usage-probe true`, `--mutation advisory`, `--gremlins`, `--attest-key`, `--require-attest`, `--budget off|observe|enforce`, `--budget-config`, `--deadline HH:MM|RFC3339`, `--cap-window POOL=FRACTION`, `--cap-usd-estimate`, `--merge-gates on|off` (on), `--merge-gate-reruns 1` (policy, no observed basis), `--verify-cache auto|on|off` (auto), and the sandbox flags of section 14 (including `--sandbox-credential-recheck 1m`, policy). A zero or negative number silently becomes the default (so `--max-parallel 0` is 3).
 
 Usual launch (from the gosplan-drive skill):
 ```
@@ -196,12 +206,12 @@ Runs before a new run is created; any FAIL refuses the launch (exit 2). `--skip-
 3. The first program of each `[verify]` command is on PATH (else every verify would exit 127).
 4. Disk: FAIL if free < floor (`--min-free-disk`, 3 GiB), or free < `min(max-parallel, tasks) x largest build cache seen under <state>/worktrees`. WARNING under twice the floor. Measured on the state dir (scaled) and the project (floor only). A build dir outside the worktrees (a shared `CARGO_TARGET_DIR`) is invisible to this.
 5. Stale runs: notes any `running` row with no live orchestrator.
-6. Spec lint (same as `lint-spec`): any finding is a FAIL.
+6. Spec lint (same as `lint-spec`): any finding is a FAIL. Then **scope conflicts**: two tasks with no dependency path whose scopes both cover a file of the base tree, or both list the same literal path for a file not in it, refuse the run (`scope conflict: tasks 1.a (...) and 1.b (...) can run at the same time and both cover ...`). Tasks without a scope are not considered. Override: `--skip-preflight` (or add a dependency / split the scopes). Then the advisory `exact-set-pin` lint (`lint:` lines, never a refusal).
 7. Base gates: every `[verify]` command is run once at the base commit in a clean export (outside the sandbox: it runs before the run's sandbox is set up). FAIL on non-zero exit or if it took longer than its timeout; WARNING above 2/3 of the timeout. Passes are cached per (base tree, commands, timeouts, PATH). Costs one full suite run on a new base. Greenfield bases that cannot pass need `--skip-base-gates`. Not re-run on `--run` resume.
 
-`--dry-run` validates the spec and prints tasks, ready waves and advisory `lint:` lines (a prompt path outside `scope`, a scope reaching tests without `allow_new_protected`, `DONE.md`/`TESTS.md` in a prompt, a scope entry shared by concurrent tasks); with `--project` it also runs the preflight, prints the sandbox profile, and writes nothing. It exits 0 even when preflight problems are printed, so read the text for `FAIL:`.
+`--dry-run` validates the spec and prints tasks, ready waves and advisory `lint:` lines (a prompt path outside `scope`, a scope reaching tests without `allow_new_protected`, `DONE.md`/`TESTS.md` in a prompt, a scope entry shared by concurrent tasks, a literal scope entry matched by a concurrent task's glob); with `--project` it also runs the preflight (scope conflicts included) and prints the advisory `lint: exact-set-pin` lines, prints the sandbox profile, and writes nothing. It exits 0 even when preflight problems are printed, so read the text for `FAIL:`.
 
-Spec lint rules (`internal/speclint`): `test-asserts-stub` (a task's prompt asks for a test of placeholder behaviour that a later task replaces; the test becomes protected and the later task cannot change it), `stub-names-owner`, `base-test-asserts-stub` (same thing found in protected test files at base; not reported when the owning task's `supersedes_tests` covers the file). Silence a reviewed pair with `<!-- gosplan-lint: allow stub-owner 3.a -->` in the writer's prompt.
+Spec lint rules (`internal/speclint`): `test-asserts-stub` (a task's prompt asks for a test of placeholder behaviour that a later task replaces; the test becomes protected and the later task cannot change it), `stub-names-owner`, `base-test-asserts-stub` (same thing found in protected test files at base; not reported when the owning task's `supersedes_tests` covers the file). Silence a reviewed pair with `<!-- gosplan-lint: allow stub-owner 3.a -->` in the writer's prompt. Advisory, base-aware: `exact-set-pin` (a protected test asserts a collection equals an exact literal list whose elements are tokens of a file family, such as `migrations/502_*.sql`, `503_*.sql`, and a task names a new member of that family). Known gaps: an exact-set pin of an in-code enum with no file family is not caught, nor a prompt that names the new member without a path.
 
 ## 9. Halt reasons
 
@@ -218,11 +228,14 @@ The reason is the first word of the `run_finished` reason; `gosplan status` show
 | `verifier_error` | 3 could-not-verify results in a row | read verify stderr, `--continue` |
 | `no_progress` | a task stuck 2 min with nothing running, verifying or waiting | usually host overload; `--continue` with lower `--max-parallel` |
 | `state_locked` / `state_write_failed` | DB locked over 1 min / writes failing (often a full disk) | fix cause, `--continue` |
+| `tip_gate` | the integration tip fails the `[verify]` gates; bisection blocked the first merge that turns it red and moved the branch back to the last green merge (or the run base itself is red) | read `runs/<run>/merge-gates/`; fix the interaction between the culprit and the earlier merges, `--continue` |
 | `state_tampered` / `state_inconsistent` | DB, log or branch differ from what the orchestrator wrote | understand it first |
 | `deadline`, `cap:usd_estimate`, `cap:window:<pool>` | budget run flags | `--continue` later or with a higher cap |
 | `orchestrator_dead` | written by the next `--continue` when a `running` run has no live orchestrator | nothing; it is bookkeeping |
 
 A run aborted by SIGINT/SIGTERM is `aborted` (reason `context cancelled`), not halted.
+
+Not a halt: a task whose merged base fails the merge gate is `blocked` with `blocked_reason` `merge_gate: base of <task> merging <deps> (...) fails cmd:<gate> in N run(s); log: ...`; the run goes on and ends `not passed: ...`. The fault is in its dependencies' combination: fix it there and `--continue`.
 
 ## 10. Resume vs continue: the exact procedure
 
@@ -278,7 +291,13 @@ Shipping: review `git -C P log --stat <base>..gosplan/<run>/integration`, run th
 | A flaky test on resume re-verify | a failure of only `cmd:*` gates is rerun twice before `state_tampered` |
 | Wrong `claude` or missing tool on PATH | preflight + `[env]` + `environment` halt |
 | Rate limit burned attempts | fixed: refund and park |
-| Agents and verify both run the full suite; identical trees re-verified | open: prompts should scope self-tests; runner never uses `--cache` |
+| Agents and verify both run the full suite; identical trees re-verified | partly closed: the verify cache (on with the sandbox) reuses passing verifies and gate runs by tree across runs; prompts should still scope self-tests |
+| Two passing tasks whose merge is red (a red merged base) | merge gate: the dependent task is blocked before any attempt is spent |
+| Passed tasks that integrate cleanly but break the suite together (a red tip) | tip gate: bisected to the breaking merge, branch moved to the last green merge, halt `tip_gate` |
+| A protected test pins an exact set a later task grows (MATERIA: `vec![502, 503]` vs migration 601) | advisory `exact-set-pin` lint at preflight and `lint-spec --project`; in-code enum pins are not caught |
+| Prompt drift: a prompt edited mid-run, so attempts of one run got different text | prompts are dispatched from the run's snapshot; a resume names the changed prompt; `argv_sha256` ties each launch to its argv |
+| Two concurrent tasks scoped over the same existing file | refused at preflight (`scope conflict:`) |
+| Operator token expires mid-run and burns attempts as start failures | credential park: attempts wait, none spent |
 | Worktree passes, clean export fails (untracked or built artifacts) | spec/prompt issue; check with a manual `gosplan verify` |
 | Nobody restarts a halted run for hours | open: no supervisor, no notification |
 
@@ -289,7 +308,7 @@ On by default, fails closed: `--sandbox on|off` (default `on`; `GOSPLAN_SANDBOX=
 - What runs inside bubblewrap: the `claude` worker, the extraction of its commits, every verify command, and mutation runs. Four profiles (worker, extract, verify, mutation), one argv builder (`internal/sandbox`).
 - View: an allowlist. The system roots and an `/etc` subset read-only, the worker's own workspace and an empty home, the project's object store read-only (worker and extract only). Not in the view: the state dir, the spec dir, the operator's home, other tasks' workspaces, the attest key. `--sandbox-ro PATH` / `--sandbox-rw PATH` add paths (a toolchain under `~` needs `--sandbox-ro`); exposing a protected path or a socket directory is refused.
 - Workspace: each attempt gets a repository of its own (`internal/wsclone`), not a worktree of the project. Commits come back as a bundle extracted in a sandbox and fetched with fsck; the orchestrator never runs git in a directory a worker wrote.
-- Credential: exactly one inference credential (`--sandbox-credential token|none`): `CLAUDE_CODE_OAUTH_TOKEN` from the environment (`claude setup-token`), or a credentials-file token that must be valid for `--sandbox-token-min-life` (30m). Nothing secret is in argv or the state dir. `--sandbox-env NAME` passes other variables.
+- Credential: exactly one inference credential (`--sandbox-credential token|none`): `CLAUDE_CODE_OAUTH_TOKEN` from the environment (`claude setup-token`), or a credentials-file token that must be valid for `--sandbox-token-min-life` (30m; when it is not, new attempts park, section 4). Nothing secret is in argv or the state dir. `--sandbox-env NAME` passes other variables.
 - Network: `--sandbox-net auto|pasta|none|host` (default `auto`, which never falls back to host). pasta gives NAT to the internet with host loopback, host addresses and private ranges dropped by an nft ruleset; `--sandbox-net-deny CIDR` adds more. `--sandbox-verify-net same|pasta|none|host` for verify and mutation.
 - Limits and kill: a PID namespace per launch, so everything dies with the attempt, `setsid()` included; optional systemd scope limits (`--sandbox-memory-max`, `--sandbox-tasks-max`).
 - Tools: `bwrap`, and for the pasta network `pasta` and `nft`; `systemd-run` for limits. Paths via `--sandbox-bwrap`, `--sandbox-pasta`, `--sandbox-nft`, `--sandbox-systemd-run`.

@@ -271,6 +271,29 @@ sandbox credential: access token expires at <time>; run "claude setup-token" and
 The file is read at every launch, never cached and never written by
 `gosplan run`.
 
+**Mid-run: the credential park.** Before every dispatch of a sandboxed run
+with `--sandbox-credential token`, the credential source is re-read. If
+there is no credential, or the `.credentials.json` token has less than
+`--sandbox-token-min-life` left, the run parks instead of letting launches
+fail and spend the task's attempts: the task stays `pending` with no
+attempt row and nothing charged, every other pending task meets the same
+check (so the run waits while its running tasks finish), and the source is
+re-read every `--sandbox-credential-recheck` (default `1m`, policy). While
+parked, `gosplan run` also runs the `claude -p /usage` refresh in the
+background, at most once per recheck interval. It says so once per run on
+stderr:
+
+```
+gosplan run: sandbox credential: the access token expires at <time>, less than --sandbox-token-min-life 30m0s away: new attempts wait (none is spent) and the source is re-read every 1m0s; to end this for good run "claude setup-token" once and export CLAUDE_CODE_OAUTH_TOKEN in the shell that launches gosplan
+```
+
+and `sandbox credential: a token valid until <time> appeared; resuming` when
+a usable credential is back. A launch that passed this check and still fails
+in the launcher (the token crossed the threshold in between) fails to start
+as before. The one-time fix is the box above: `claude setup-token`, then
+`export CLAUDE_CODE_OAUTH_TOKEN` in the shell that launches gosplan (an
+environment token has no expiry gosplan can read, so it never parks).
+
 **Why `~/.claude` is never mounted.** A bound `~/.claude` lets a worker write
 `~/.claude/settings.json` hooks, skills and `CLAUDE.md`, which then run
 **unsandboxed in your next interactive session**. It also exposes every
@@ -452,7 +475,8 @@ New `gosplan run` flags:
 | `--sandbox-ro PATH`, `--sandbox-rw PATH` | none | repeatable, see [the view](#sandbox-ro-and-sandbox-rw) |
 | `--sandbox-env NAME` | none | repeatable; names an environment variable passed in when set |
 | `--sandbox-credential token\|none` | `token` | see [Credential](#credential) |
-| `--sandbox-token-min-life DUR` | `30m` | |
+| `--sandbox-token-min-life DUR` | `30m` | policy; see [Credential](#credential) |
+| `--sandbox-credential-recheck DUR` | `1m` | policy; how often a run parked on a short-lived credential re-reads the source |
 | `--sandbox-net auto\|pasta\|none\|host` | `auto` | see [Network](#network) |
 | `--sandbox-verify-net same\|pasta\|none\|host` | `same` | |
 | `--sandbox-net-deny CIDR` | none | repeatable, IPv4 or IPv6 |

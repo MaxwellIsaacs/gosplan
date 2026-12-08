@@ -189,6 +189,18 @@ Guidelines:
    Then **encode the result as `scope`**. The verifier enforces scope; a
    sentence in the prompt does not. Every task that can run concurrently
    with another gets a `scope` covering exactly its files.
+
+   Overlap is checked mechanically. `gosplan run --dry-run` prints a
+   `lint:` line for a literal scope entry shared by concurrent tasks, and
+   for one matched by a concurrent task's glob (`tests/**` of 1.b matches
+   `tests/guard.txt` of 1.a). With `--project`, preflight goes further and
+   **refuses** the run (`scope conflict: ...`, exit 2) when two tasks with
+   no dependency path both have scopes covering a file of the base tree,
+   or both list the same new file: their merges would conflict. Tasks with
+   no `scope` are not considered. Fix with a dep or by splitting the
+   scopes; `--skip-preflight` overrides, and is almost never right. So a
+   broad glob such as `tests/**` on two concurrent tasks is refused as
+   soon as `tests/` has a file.
 8. **Tests and the protected gate.** Every task that adds tests needs
    `allow_new_protected = true`, or its new `*_test.go` / `tests/**` /
    `testdata/**` files fail the protected gate. By default no task can
@@ -209,6 +221,19 @@ Guidelines:
      pre-existing test that must change and that no task should own is
      still a human commit before the run (or `--continue --base <fix>`
      after one), not a task.
+   - **Never pin an exact set a later task grows.** A protected test that
+     asserts a collection equals an exact list (`assert_eq!(run(),
+     vec![502, 503])` over `migrations/502_*.sql`, `503_*.sql`) blocks the
+     task that adds `migrations/601_*.sql`: it cannot pass without editing
+     the test. Assert membership or a lower bound instead (`contains`,
+     `len() >= 2`). This now has a lint: `exact-set-pin`, printed as an
+     advisory `lint:` line by `gosplan lint-spec --project` and by the
+     preflight of `gosplan run` (and `--dry-run --project`). It fires only
+     when the pinned elements are tokens of a file family in one directory
+     and a task names a new member of it by path (in its scope or backticked
+     in its prompt). It does not catch an exact pin of an in-code enum, or
+     a prompt that says "add migration 601" without a path: audit those by
+     hand.
 9. **Tests must stay true after later tasks land.** Every test a task adds
    becomes protected for every later task, so a test may assert only what no
    later or concurrent task will change. Three rules:
@@ -429,7 +454,10 @@ Operator-facing; gosplan does not read it:
   waves in which tasks become ready. Fix any warning about unknown keys.
 - Run `gosplan lint-spec --spec <op_dir> --project <project>` (exit 0 is
   clean; exit 1 prints one line per test that pins a later task's stub,
-  naming both tasks: fix each, rule 9).
+  naming both tasks: fix each, rule 9; and one `scope conflict:` line per
+  pair of concurrent tasks whose scopes cover the same base file: rule 7).
+  Read its advisory `lint: exact-set-pin` lines too (rule 8): they do not
+  change the exit status but each is a likely block.
 - Check the base gates: on an existing codebase every `[verify]` command
   must pass at the base commit, inside its timeout, in a clean export (the
   `--dry-run --project` above runs them and prints `FAIL:` with the fix:

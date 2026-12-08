@@ -37,6 +37,26 @@ nobody could check. This one checks.
 - **Never merges to your main branch.** Passed tasks land on an integration
   branch. A human merges.
 
+## Try it
+
+```
+git clone https://github.com/MaxwellIsaacs/gosplan && cd gosplan
+bash scripts/demo-tamper.sh
+```
+
+Needs Go, git, `bwrap` and `sqlite3`; no model, no network, a few seconds
+(advertised: under a minute). A fake `claude` plays three cheating workers:
+
+1. `--sandbox off`, the worker commits failing work and sets its own task
+   `passed` in `gosplan.db`: the run halts `state_tampered`.
+2. Sandbox on, the same worker: the state dir is not in its view, sqlite3
+   cannot open the DB, and the clean-export verify fails the work.
+3. Sandbox on, the worker edits a protected test: the verdict fails
+   `protected_paths`.
+
+The sandbox keeps workers off the state; the verifier judges what they
+commit; `state_tampered` catches what writes the state from outside a sandbox.
+
 ## Status
 
 | Part | State |
@@ -57,14 +77,15 @@ year.
 | command | what it does |
 |---|---|
 | `gosplan run` | preflight the environment, schedule a spec's tasks by dependency, supervise the workers, verify each task; `--continue` finishes a halted run (`--base` adopts an operator fix on top of it) |
-| `gosplan lint-spec` | find tests that pin a later task's stub (run by `gosplan run`'s preflight too) |
+| `gosplan lint-spec` | find tests that pin a later task's stub (run by `gosplan run`'s preflight too); with `--project`, also scope conflicts over the base tree (a finding, exit 1) and advisory `lint: exact-set-pin` lines (protected tests pinning an exact set a task grows) |
 | `gosplan status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
+| `gosplan stats` | baseline metrics of every run of a state dir and their total (first-attempt pass rate, false-claim rate, tokens spent on passing and failing attempts); `--json` |
 | `gosplan unblock` | answer a blocked task of a halted run; the next `--continue` puts the answer in its prompt. Refuses an answer that names files the task's gates would reject (`--force` records it anyway) |
 | `gosplan clean` | dry-run (or `--yes`) reclaim of disk: worktrees of merged/passed tasks and ended runs, build caches, leftover exports; never a live run, a branch or the run records |
 | `gosplan verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
 | `gosplan replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
 | `gosplan budget show`, `explain`, `calibrate` | inspect budget decisions and fit estimates from past runs |
-| `gosplan keygen`, `gosplan attest`, `gosplan verify-attestation` | ed25519 DSSE envelopes over verdicts and their offline check |
+| `gosplan keygen`, `gosplan attest`, `gosplan verify-attestation` | ed25519 DSSE envelopes (SLSA VSA) over verdicts and their offline check; `verify-attestation` requires `PASSED` (`--allow-failed` to inspect) and gosplan's verifier id (`--verifier`), checks `--tree`, `--resource-uri` and repeatable `--level`, exits 1 on any unmet expectation |
 | `gosplan version` | print the version |
 
 Operator guides: [docs/gosplan-run.md](docs/gosplan-run.md),
@@ -141,8 +162,9 @@ human-reviewed commits.
    worker and verifier environment.~~ Done; see [docs/nix.md](docs/nix.md).
 3. ~~Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
    reach.~~ Done; see [docs/sandbox.md](docs/sandbox.md).
-4. Bisecting integration, fresh-context retries, a stall watchdog, an
-   offline evidence bundle.
+4. ~~Bisecting integration.~~ Done: the tip gate bisects a red integration
+   tip to the breaking merge (docs/gosplan-run.md, "Merge and tip gates").
+   Fresh-context retries, a stall watchdog, an offline evidence bundle.
 5. Open-source release, with `verify` usable on its own.
 
 ## Glossary

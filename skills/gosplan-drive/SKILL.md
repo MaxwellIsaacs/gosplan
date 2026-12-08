@@ -169,7 +169,28 @@ log. Then read the evidence, not the worker's account of it:
    use up attempts.
 
 The halt reason in the log or report names what stopped the run
-(`docs/gosplan-run.md`, Halt reasons).
+(`docs/gosplan-run.md`, Halt reasons). Two come from the merge and tip
+gates (`docs/gosplan-run.md`, "Merge and tip gates"):
+
+- **A task `blocked` with `merge_gate: base of <task> merging <deps> ...
+  fails cmd:<gate>`** (no attempt was spent; the run is not halted by it):
+  the deps each passed on their own, but their merge fails the `[verify]`
+  commands. The log path is in the reason
+  (`<run>/merge-gates/<tree>/<k>/`, record `<run>/merge-gates/<tree>.json`).
+  The fix belongs to the deps (or the spec: they needed a dependency between
+  them). Fix on top of the run and `--continue <run> --base <fix>`.
+- **Halt `tip_gate: task <id> (head ..) turns cmd:<gate> red on the
+  integration tip; not integrated: ...`**: every task passed and merged
+  cleanly, but the tip fails the suite. Bisection blamed the first merge
+  that turns it red; that task is `blocked` and the integration branch was
+  moved back to the last green merge, so the branch is green. Read
+  `<run>/merge-gates/*.json` (`why.tip_prefix`) for the gate runs. `tip_gate:
+  the run base fails ...` means the base itself is red (the base gates were
+  skipped or the environment changed).
+- A run that seems idle with tasks `pending` and no attempts may be **parked
+  on the credential** (stderr: `sandbox credential: ... new attempts wait`):
+  the `.credentials.json` token is near expiry. It resumes by itself;
+  `claude setup-token` plus `export CLAUDE_CODE_OAUTH_TOKEN` ends it for good.
 
 ## Resume or re-run
 
@@ -250,6 +271,12 @@ audit; it is small next to the worktrees.
 
 ## Cost and budget
 
+- **Baseline first.** `gosplan stats --project <proj>` (or `--state-dir`,
+  `--json`) prints every run's `metrics` and the total: first-attempt pass
+  rate, false-claim rate (worker said done, verifier said fail), tokens on
+  passing vs not-passing attempts, waste per passed task, interventions.
+  Record it before changing models, prompts or budget settings, and compare
+  after; the same block is in each `report.json` under `metrics`.
 - `gosplan status` and `report.json` carry per-attempt tokens and the
   client-side `cost_usd_estimate` (list price, not plan usage).
 - `gosplan budget --project <proj>` shows pools, headroom at the horizon,

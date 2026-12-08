@@ -96,8 +96,11 @@ Where things live:
   DB's integration tip must equal the one the log's `run_finished` records
   (and the branch), and each task's `base_sha` must equal the base its last
   `launch` event names. Then every task recorded `passed` is verified again
-  by SHA against its recomputed base. `gosplan run` never passes `--cache` to
-  `gosplan verify`, so no cached verdict is consulted, on resume or otherwise.
+  by SHA against its recomputed base. That re-verification never passes
+  `--cache` to `gosplan verify`, so no cached verdict is consulted on resume.
+  During a run, `gosplan run` passes `--cache <state>/verify-cache/...` only
+  when the verify cache is on, and its default (`--verify-cache auto`) is off
+  with `--sandbox off`; see the open item below for `--verify-cache on`.
   Any failure halts `state_tampered` or `state_inconsistent`.
 - **End of run.** `gosplan run` runs the `gosplan replay --check` logic in-process:
   the DB must still equal memory, `events.jsonl` must replay to memory's
@@ -220,6 +223,14 @@ Where things live:
   during the reset, outside the worker's process group and lifetime. That
   gives it nothing it could not already do as the same uid, but it is a
   way to run code after the attempt ends.
+- **`--verify-cache on` with `--sandbox off`.** The verify cache lives in
+  `<state>/verify-cache/`, which a worker running as your uid can write. A
+  forged entry for a tree makes a later verify of that tree (in this run or
+  a later one) report the cached clean-checkout and command gates as passed
+  without running them, and `state_tampered` does not cover the cache (it
+  checks `gosplan.db` and `events.jsonl`). A resume's re-verification never
+  reads it. That is why `--verify-cache auto` keeps it off without the
+  sandbox; turning it on there trusts the workers.
 - **The attest key file** is readable by the worker if it is anywhere the
   user can read. A signed verdict means only that the key holder made the
   statement.

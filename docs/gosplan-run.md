@@ -22,20 +22,27 @@ Workers run in the sandbox by default ([sandbox.md](sandbox.md)); with
 2. Loads and validates the spec (`prompts/sequence.txt`, `prompts/<id>.md`,
    optional `prompts/<id>.task.toml`). An invalid spec is refused before
    anything is written.
-3. Opens `<state>/gosplan.db` (SQLite, WAL) and imports the run, or resumes
-   `--run ID` after checking that the spec content hash is unchanged
-   ("spec changed since import" otherwise, exit 2).
+3. Opens `<state>/gosplan.db` (SQLite, WAL, `synchronous=FULL`; it refuses
+   to open a DB that reads back any other `synchronous` value) and imports
+   the run, taking a content-addressed snapshot of every task's prompt into
+   `<run>/prompts/`, or resumes `--run ID` after checking that the spec
+   content hash is unchanged ("spec changed since import" otherwise, exit 2,
+   naming each prompt that changed on disk against the snapshot).
 4. If `--usage-probe` is on and the newest window observation is stale, runs
    the $0 `claude -p /usage` probe (failures are warnings).
-5. Runs the reconciler: dispatches ready tasks up to `--max-parallel`,
-   launches workers, kills stalled ones, verifies finished ones, retries with
+5. Runs the reconciler: dispatches ready tasks up to `--max-parallel`
+   (a task with two or more deps first passes the merge gate on its merged
+   base; see "Merge and tip gates"), launches workers with their prompt from
+   the run's snapshot, kills stalled ones, verifies finished ones, retries with
    backoff, abandons descendants of failed/blocked tasks. Decisions read the
    orchestrator's in-memory copy of the run; every DB transaction first
    checks that `gosplan.db` still says what this process wrote
    ([trust-until-d7.md](trust-until-d7.md)).
 6. When every task is terminal, merges the passed tasks' verified head SHAs
-   in (tier, id) order into `gosplan/<run>/integration` from the run base, then
-   finishes the run. A conflict blocks the task and halts the run.
+   in (tier, id) order into `gosplan/<run>/integration` from the run base,
+   runs the tip gate on the result, then finishes the run. A conflict blocks
+   the task and halts the run; a red tip blocks the merge that broke it and
+   halts `tip_gate`.
 7. Runs the `gosplan replay --check` logic in-process (DB, log and integration
    tip must agree with memory), waits for in-flight mutation runs, flushes
    `events.jsonl`, writes `state.json` and `report.json`, prints the report
@@ -67,7 +74,13 @@ and `gosplan run` prints `halted (<reason>: <detail>)`; the same text is the
 | `cap:usd_estimate`, `cap:window:<pool>` | the budget gate's drain halt at a per-run cap: no new attempt starts, running ones finish and are verified, then the run ends with `parked <ids>`. |
 | `environment` | a verify gate's command exited 126/127 (not executable / not found, e.g. `nix` not on PATH), or a worker exited 126/127 or rejected gosplan's flags (an old `claude`). The attempt is refunded and the task is back to `pending`: fix the environment, then `--continue`. |
 | `disk_low` | free space on the state dir's or the project's filesystem fell under `--min-free-disk` (3G). The run stops while `gosplan.db` and the logs can still be written; `--continue` finishes it once there is room (`gosplan clean` makes some). With `[clean] reclaim_on_disk_low` the run first tries sweeping passed tasks' caches. |
+| `tip_gate` | the integration tip fails the `[verify]` gate commands (after `--merge-gate-reruns` reruns). The merge sequence is bisected to the first merge that turns it red; that task becomes `blocked` (`tip_gate: merging <task> (head ..) onto .. turns cmd:<gate> red; not integrated: ...`), the integration branch is moved back to the last green merge, and the detail names the task, the red gates and the tasks not integrated. If the run base itself is red: `tip_gate: the run base fails ...; no merge to blame`. See "Merge and tip gates". |
 | `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
+
+Not a halt: a task whose merged base fails the merge gate becomes `blocked`
+with the blocked reason `merge_gate: base of <task> merging <deps> (<base>)
+fails cmd:<gate> in N run(s); log: <run>/merge-gates/<tree>`, with no attempt
+spent. The run goes on with the other tasks and ends `not passed: ...` (exit 1).
 
 `gosplan run` never writes `main`, `master` or the project's checked-out branch.
 Task branches are `gosplan/<run>/<task>`; the integration branch is
@@ -87,6 +100,9 @@ gosplan run --spec DIR --project DIR [flags]
   --on-run ID --only IDS new run of the listed tasks (comma-separated) on ended run ID's passed work
   --skip-preflight       skip the launch checks (see Preflight); noted in the report
   --skip-base-gates      skip only the preflight run of every gate at the base
+  --merge-gates on|off   gate a multi-dep task's merged base before dispatch and the integration tip after the merges (on)
+  --merge-gate-reruns N  reruns of a red merge or tip gate before it counts as red (1; policy, no observed basis)
+  --verify-cache auto|on|off  reuse passing verify and gate results across runs from <state>/verify-cache (auto: on exactly when --sandbox on)
   --min-free-disk SIZE   halt disk_low below this free space; preflight needs max(it, parallel x largest cache) (3G)
   --max-parallel N       tasks running or verifying at once (3)
   --max-attempts N       attempts per task (3)
@@ -117,7 +133,8 @@ gosplan run --spec DIR --project DIR [flags]
   --sandbox-rw PATH      expose PATH read-write inside the sandbox (repeatable)
   --sandbox-env NAME     pass environment variable NAME to the worker when set (repeatable)
   --sandbox-credential token|none  how the worker gets its inference credential (token)
-  --sandbox-token-min-life DUR     least remaining life of a token read from .credentials.json (30m)
+  --sandbox-token-min-life DUR     least remaining life of a token read from .credentials.json (30m; policy)
+  --sandbox-credential-recheck DUR how often a run parked on a short-lived credential re-reads its source (1m; policy)
   --sandbox-net auto|pasta|none|host  worker network (auto: pasta or refuse)
   --sandbox-verify-net same|pasta|none|host  verify and mutation network (same as the worker's)
   --sandbox-net-deny CIDR  add a CIDR to the network deny list (repeatable)
@@ -145,6 +162,15 @@ start:
 gosplan run: unsandboxed: workers run as you, with your files (see docs/sandbox.md)
 ```
 
+**Credential park.** With the sandbox on and `--sandbox-credential token`,
+a credential that is missing, or a `.credentials.json` token with less than
+`--sandbox-token-min-life` left, parks new attempts mid-run: tasks stay
+`pending` with no attempt spent, the source is re-read every
+`--sandbox-credential-recheck` (1m, policy) and refreshed in the background,
+and the run resumes by itself once a usable credential appears. The one-time
+fix is `claude setup-token`, then `export CLAUDE_CODE_OAUTH_TOKEN` in the
+shell that launches gosplan ([sandbox.md](sandbox.md#credential)).
+
 `--dry-run` prints every task with its tier, deps and deps source, then the
 waves in which tasks become ready if every task passes, then advisory
 `lint:` lines: scope mistakes that validate but cost attempts at run time.
@@ -157,9 +183,17 @@ It opens no database and creates no worktree. The lint flags:
   fails `scope`);
 - a literal scope entry shared by tasks that can run at the same time.
 
+- a literal scope entry of one task matched by a glob of another task that
+  can run at the same time (`scope entry X of 1.a is matched by tests/** of
+  1.b, which can run at the same time`). Spec only: it cannot tell an
+  existing file from a new one; preflight refuses the existing ones (see
+  "Preflight", scope conflicts).
+
 These lines do not change the exit status and `gosplan run` does not refuse
 on them. Tests that pin a stub are the spec lint's job (`gosplan lint-spec`,
-and preflight).
+and preflight). With `--project`, `--dry-run` also prints the base-aware
+advisory lint (`lint: exact-set-pin ...`, see `gosplan lint-spec`) and the
+preflight checks, scope conflicts included.
 
 ## Preflight
 
@@ -194,6 +228,21 @@ later as failed attempts, and exits 2 listing every problem:
   a `501` status, `todo!(`, `"stub"`) and the quoted id of a task in the run
   (`"3.a"`) refuses the run, because that task cannot pass without editing
   a protected file.
+- **Scope conflicts.** Two tasks with no dependency path between them
+  (neither is an ancestor of the other, so they can run at the same time)
+  whose scopes both cover a file of the base tree, or both list the same
+  literal path for a file not in it, are refused: their merges would
+  conflict, and one of them would block at integration after both spent
+  their attempts. The line reads `scope conflict: tasks 1.a (<entry>) and
+  1.b (<entry>) can run at the same time and both cover <path> (N file(s) of
+  the base tree): ...`. Tasks without a `scope` are not considered (an
+  unscoped task may touch anything; the integration conflict path still
+  catches a real collision). Fix by adding a dependency or splitting the
+  scopes; `--skip-preflight` overrides. `gosplan lint-spec --project` reports
+  the same conflicts as findings.
+- **Advisory lint.** The `exact-set-pin` rule over the protected files at
+  the base (see `gosplan lint-spec`) prints `lint:` lines and a count; it
+  never refuses.
 - **Base gates.** Every `[verify]` command runs once at the base commit
   (clean export, fresh `HOME`, as verify runs it), each capped at
   timeout + min(timeout, 10 min) so a slow suite is measured, not
@@ -277,6 +326,84 @@ The globs are read from the spec in memory (as `max_turns` is), not from
 `gosplan.db`: the tasks table is frozen by the conformance suite, and a
 resume already checks the spec's hash against the import.
 
+## Merge and tip gates
+
+Every task is verified on its own base only, so two tasks that each pass
+can fail the `[verify]` commands once merged. Two gates close that, on by
+default (`--merge-gates on|off`):
+
+- **Merge gate.** Before a task with two or more deps is dispatched, the
+  `[verify]` gate commands of `nightrunner.toml` at the run base run on its
+  merged base (the merge of its deps' verified heads). Red: the task is
+  `blocked` with no attempt and no worker (the fault is its dependencies'),
+  blocked reason `merge_gate: base of <task> merging <deps> (<base>) fails
+  cmd:<gate> in N run(s); log: <run>/merge-gates/<tree>`. The run is not
+  halted by it; the task's descendants are abandoned as for any block.
+- **Tip gate.** After the merges, the same commands run on the integration
+  tip. Red: the merge sequence is bisected to the first merge that turns it
+  red; that task is blocked, the integration branch is moved back to the
+  last green merge (that merge and every later one are left out), and the
+  run halts `tip_gate` (see Halt reasons). A red run base halts `tip_gate`
+  with no merge to blame.
+
+**The green set.** A per-run, in-memory set of trees known green (trees of
+pass verdicts, trees a gate run found green, the run base's tree when the
+preflight base gates passed in this process) keeps a tree from being gated
+twice. A finished gate run is reused by tree for the rest of the run, red as
+well as green; concurrent requests for one tree share one gate run. So a
+task with one dep (its base is the dep's verified tree) is never gated.
+
+**Reruns.** A red gate run is rerun up to `--merge-gate-reruns` times (1)
+and counts as red only if every run is red; the first green run ends it. The
+default 1 is policy: there is no observed flake-rate data behind it. An
+infrastructure error (export failed, sandbox did not start) is neither red
+nor green: the request is retried after the verify retry delay.
+
+**Records.** `<run>/merge-gates/<tree>.json` holds each gate run's inputs
+and result (`commit`, `tree`, `why` (the task and its deps, or the tip
+prefix), `reruns`, `runs[]` with each command's exit code, duration, timeout
+and `cached`, `result` green, red or error); the logs are under
+`<run>/merge-gates/<tree>/<k>/`.
+
+**Sandbox.** With the sandbox on, gate commands run sandboxed like verify
+commands (same verify profile and network). They use the verify cache
+(below) when it is on.
+
+**Cost.** One suite run per distinct merged base of a multi-dep task that is
+not already green, and one at the tip (more when bisecting a red tip: a
+binary search over the merge sequence, about log2 of the number of merges). A spec of single-dep chains pays only
+the tip run. `--merge-gates off` turns both gates off.
+
+## The verify cache
+
+`gosplan run` passes `--cache <state>/verify-cache/<partition>/` to `gosplan
+verify` when the cache is on (`--verify-cache auto|on|off`; `auto`, the
+default, is on exactly when `--sandbox on`). Merge and tip gate runs use it
+too.
+
+- **Key.** `gosplan verify`'s own cache key: the tree, the gate commands
+  with their timeouts, the locked, protected and scope globs, and
+  `verify.CacheVersion`; inside a partition named by the sha256 of the
+  gosplan binary that runs verify, the PATH gate commands get, and the run's
+  verify sandbox profile with its run-specific fields normalised.
+- **What is cached.** Only passes, and of a pass only the clean-checkout and
+  command gates. The gates that depend on history (committed work, scope,
+  protected and locked paths) are never cached and always run.
+- **Resume.** A resume's re-verification of a passed task never uses the
+  cache: it is the tamper check.
+- **What a hit trusts.** That the entry was written by a verify (or gate
+  run) of that tree under the same commands, globs, binary, PATH and sandbox
+  profile, and that nothing wrote the cache dir since. With the sandbox on,
+  nothing a worker or a gate command can write: the state dir is outside
+  their view. With `--sandbox off` and `--verify-cache on`, a hit trusts the
+  workers themselves: they run as your uid and can write
+  `<state>/verify-cache`, and `state_tampered` covers `gosplan.db` and
+  `events.jsonl`, not the cache. That is why `auto` keeps it off without the
+  sandbox.
+- **Not in the key.** A toolchain a gate fetches at run time (`nix shell
+  nixpkgs#go -c ...`): a changed toolchain can still hit a cached pass.
+  `--verify-cache off`, or deleting the directory, clears it.
+
 ## `gosplan lint-spec`: tests that pin a later task's stub
 
 ```
@@ -314,6 +441,38 @@ one line per (writer, owner) pair, exit 1 if any, 0 if clean, 2 on errors:
 silenced with `<!-- gosplan-lint: allow stub-owner Y -->` in X's prompt
 (without `Y`, all of X's pairs). It does not find a test whose owner the
 writer's prompt never names (an owner given only in `spec.md`).
+
+With `--project`, two more checks run over the base tree:
+
+- **Scope conflicts** (findings, exit 1): the preflight refusal above,
+  printed as `scope conflict: ...` lines.
+- **Advisory lint** (printed as `lint: ...`, never changes the exit
+  status). Rule `exact-set-pin`: a protected test pins an exact collection
+  that a task grows, so the task cannot pass without editing the test. It
+  fires only when three mechanical facts hold at once:
+  1. *pin*: a protected test line asserts equality between an expression
+     and a literal collection of two or more scalars (`assert_eq!` with
+     `vec![..]`/`[..]`/`&[..]`; `reflect.DeepEqual`, `slices.Equal`,
+     `cmp.Equal` with a `[]T{..}`; `strings.Join(x, "sep")` compared with a
+     string; Python `assert x == [..]` and `assertEqual`; JS/TS
+     `expect(x).toEqual([..])`);
+  2. *family*: at least two of its elements are each the token at the same
+     position of distinct non-protected files of one directory whose
+     basenames share the tokens before it and the extension
+     (`migrations/502_sale_photos.sql`, `migrations/503_sale_photos_index.sql`);
+  3. *growth*: a task names, in its scope or backticked in its prompt, a new
+     path of that family with a new token at that position
+     (`migrations/601_*.sql`).
+
+  Known gaps: an exact-set pin of an in-code enum with no file family (say
+  `[RATE_LIMITED RETRY_STORM SAME_FAILURE]` in a Go test) is not caught,
+  and neither is a prompt that says "add migration 601" without naming a
+  path. Flagging every exact collection assertion instead gave 57 findings
+  on Gosplan's own tree, so the rule stays narrow.
+
+`gosplan run --dry-run` (spec only) also prints `lint:` lines for scope
+entries that overlap between concurrent tasks, literal or through a glob;
+see Flags.
 
 ## `[env]`: pin the environment in the config
 
@@ -500,6 +659,10 @@ have freed.
 <state>/runs/<run>/attempts/<task>.<n>.stream.jsonl   raw stream-json from the worker
 <state>/runs/<run>/attempts/<task>.<n>.stderr
 <state>/runs/<run>/attempts/<task>.<n>.argv.json      the worker argv (no environment)
+<state>/runs/<run>/attempts/<task>.<n>.claude-argv.json  the claude argv argv_sha256 hashes (before any sandbox wrapping), mode 0600
+<state>/runs/<run>/prompts/index.json            {task: sha256 of its prompt} at import
+<state>/runs/<run>/prompts/<sha256>.md           the prompt snapshot, one file per distinct content, mode 0600; workers get their prompt only from here
+<state>/runs/<run>/merge-gates/<tree>.json       one merge or tip gate run (inputs, runs, result); logs in merge-gates/<tree>/<k>/
 <state>/runs/<run>/verify/<task>.<n>.<seq>/verdict.json | verdict.stderr | verdict.exit
 <state>/runs/<run>/verify-logs/<task>/<n>/<seq>/          (<n>-resume/<seq>/ for a resume re-verify, <n>-resume-2/ and -3/ for its flaky reruns)
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
@@ -508,7 +671,28 @@ have freed.
 <state>/runs/<run>/answers/<task>.json           operator answers (gosplan unblock), with any --force warnings
 <state>/runs/<run>/budget.jsonl                  budget events (budget_*; never in events.jsonl)
 <state>/budget.toml                              budget config (optional; read once per run)
+<state>/verify-cache/<partition>/                verify cache (see "The verify cache"); only written when it is on
+<state>/preflight/                               preflight base-gate passes and failure logs
 ```
+
+`gosplan.db` opens with `synchronous=FULL` (every commit fsyncs the WAL), and
+`gosplan run` refuses a DB that reads back anything else (`synchronous is N,
+want 2 (FULL)`): with `NORMAL`, a power loss could drop the last commits
+while `events.jsonl` (fsynced on every append) kept their events, and the
+resume would halt `state_tampered` on a false alarm. This is asserted by the
+pragma and its refusal, not tested: a power-loss test needs a VM or
+dm-flakey, and none is in the suite. The orchestrator's event outbox reads
+`events.jsonl` once per process and then appends, re-reading only when the
+file was replaced or truncated.
+
+**The prompt snapshot.** At import every task's prompt file is copied into
+`<run>/prompts/<sha256>.md` and indexed in `<run>/prompts/index.json`.
+Workers get their prompt only from the snapshot, so an edit to the spec dir
+mid-run (by a worker or anyone) does not change what later attempts get. A
+resume whose spec hash changed is refused with each changed prompt named
+(`prompt changed on disk: 1.a (snapshot <sha>, now <sha>)`; or "the sequence
+or a sidecar changed"): restore the file, or start a new run or a
+continuation.
 
 Every `gosplan verify` invocation gets its own `<seq>` (the lowest free one,
 claimed with an atomic mkdir), so a verify left running by a crashed
@@ -650,9 +834,10 @@ is verified as usual.
 ## Verdicts
 
 The verdict comes only from `gosplan verify --base <recomputed task base> --head
-<head SHA resolved at worker exit>`, run as a subprocess, never with
-`--cache`. A pass counts only if its JSON names that same base and head.
-Nothing in the worktree (`DONE.md`, `VERDICT`, ...) counts.
+<head SHA resolved at worker exit>`, run as a subprocess, with `--cache` only
+when the verify cache is on (see "The verify cache"; never for a resume's
+re-verification). A pass counts only if its JSON names that same base and
+head. Nothing in the worktree (`DONE.md`, `VERDICT`, ...) counts.
 
 ## Signing: what a signature does and does not mean
 
@@ -677,8 +862,28 @@ Check an envelope offline:
 
 ```
 gosplan verify-attestation --envelope <state>/runs/<run>/attest/<task>.<n>.dsse.json \
-  --pubkey <key>.pub [--tree <tree_sha from the verdict>] [--json]
+  --pubkey <key>.pub [--tree <tree_sha>] [--verifier ID] [--resource-uri URI] \
+  [--level L ...] [--allow-failed] [--json]
 ```
+
+It follows the consumer steps of the SLSA VSA spec ("How to verify"):
+
+1. the DSSE signature with `--pubkey` (always);
+2. the subject: the statement is about git tree `--tree` (when given);
+3. the predicate type is the SLSA VSA (always);
+4. `verifier.id` equals `--verifier`, default gosplan's own
+   (`https://gosplan.local/gosplan-verify`); it must not be empty;
+5. `resourceUri` equals `--resource-uri` (checked only when given);
+6. `verificationResult` is `PASSED`; `--allow-failed` accepts `FAILED`, to
+   inspect a failed verdict's statement;
+7. `verifiedLevels` contains every `--level` (repeatable).
+
+Exit 0 when the signature is valid and every expectation is met; 1 when the
+envelope is invalid (`INVALID: ...`) or any expectation is unmet (one
+`REJECTED: ...` line per unmet expectation); 2 on usage errors or unreadable
+files. `--json` always prints one object: `ok` (true only on exit 0),
+`failures` (every unmet expectation, or the invalid-envelope error), and,
+for a valid signature, `valid`, `result`, `tree_sha` and `commit_sha`.
 
 ## Mutation (advisory)
 
@@ -774,5 +979,42 @@ gosplan budget --state-dir <state> [--json]                  # pools, headroom a
 gosplan budget explain TASK --state-dir <state> [--run ID]   # why a task is or is not admitted now
 gosplan budget calibrate --state-dir <state> [--json]        # estimate and projection checks
 gosplan verify-attestation --envelope ... --pubkey ... --tree ...
+gosplan stats --state-dir <state> [--json]                   # baseline metrics of every run, and their total
 git -C <project> log gosplan/<run>/integration
 ```
+
+### Baseline metrics (`metrics`, `gosplan stats`)
+
+`report.json` has a `metrics` block, computed only from what gosplan already
+records (attempt and task rows, the run dir's `subset.json` and `answers/`).
+`gosplan stats` prints it for every run of a state dir, oldest first, and a
+`total` that sums every count and token object and recomputes each rate from
+the summed numerator and denominator (`--json`: schema `gosplan.stats/v1`
+with `runs[]` and `total`; it opens the DB read-only).
+
+| key | definition |
+|---|---|
+| `attempts`, `passed_attempts` | attempts of the run; those whose verdict is pass |
+| `first_attempts`, `first_attempt_passes`, `first_attempt_pass_rate` | attempts numbered 1; those that passed; their ratio (null when `first_attempts` is 0) |
+| `verified_attempts` | attempts with a pass or fail verdict (not could-not-verify, not never verified) |
+| `false_claims`, `false_claim_rate` | attempts whose worker said done (exit 0, no `GOSPLAN_BLOCKED`) and whose verdict is fail; over `verified_attempts` (null when 0) |
+| `tokens_passing`, `tokens_not_passing` | token sums of passing and of all other attempts, each `{input, output, cache_read, cache_create}`; never weighted into one number (weights are prices, which are policy) |
+| `tasks`, `tasks_passed` | tasks of the run; those that passed |
+| `interventions` | 1 if the run is a continuation, plus each operator answer copied into it from another run (`gosplan unblock`) |
+| `waste_per_passed_task` | `tokens_not_passing / tasks_passed` per component (null when no task passed) |
+| `by_model[]` | the attempt counters and token sums per model |
+
+### `argv_sha256`
+
+Every `launch` event in `events.jsonl` carries `argv_sha256`: the lowercase
+hex sha256 of the worker's claude argv (the one in
+`attempts/<task>.<n>.claude-argv.json`, before any sandbox wrapping) with
+its elements joined by single NUL bytes, no trailing NUL. Recompute it:
+
+```
+jq -j 'join("\u0000")' <state>/runs/<run>/attempts/1.a.1.claude-argv.json | sha256sum
+```
+
+The argv includes the prompt, so this ties each launch to the exact prompt
+text from the snapshot. Secrets reach a worker through its environment,
+never its argv.
