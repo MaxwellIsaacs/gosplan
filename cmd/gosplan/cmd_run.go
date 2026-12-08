@@ -98,7 +98,12 @@ func cmdRun(args []string) int {
 	only := fs.String("only", "", "comma-separated task ids to run (with --on-run)")
 	budgetFlags(fs, &o)
 	sandboxMode := sandboxFlags(fs, &o)
+	resolveGates := gateFlags(fs, &o)
 	if err := fs.Parse(args); err != nil {
+		return exitError
+	}
+	if err := resolveGates(); err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan run:", err)
 		return exitError
 	}
 	if err := resolveSandboxFlags(fs, &o, *sandboxMode, os.Getenv); err != nil {
@@ -356,4 +361,42 @@ func resolveSandboxFlags(fs *flag.FlagSet, o *runner.Options, flagValue string, 
 		return fmt.Errorf("--%s needs --sandbox on", bad[0])
 	}
 	return nil
+}
+
+// gateFlags registers the OPERATION_TOUCHSTONE flags of gosplan run on fs:
+// --merge-gates, --merge-gate-reruns and --verify-cache. The returned
+// function, called after Parse, refuses bad values and sets o.
+func gateFlags(fs *flag.FlagSet, o *runner.Options) func() error {
+	gates := fs.String("merge-gates", runner.MergeGatesOn, "on|off: run the [verify] gate commands on the merged base of a task with two or more deps "+
+		"before it is dispatched (red: the task is blocked, no attempt), and on the integration tip after the merges (red: the merge sequence is bisected, "+
+		"the first merge that turns it red is blocked and the run halts tip_gate)")
+	reruns := fs.Int("merge-gate-reruns", runner.DefaultMergeGateReruns, "N: how many times a red merge or tip gate is rerun before it counts as red "+
+		"(policy, not a measurement: there is no flake-rate data behind the default)")
+	// What a cache hit trusts (internal/runner/verifycache.go): an entry
+	// written by a verify of that tree under the same commands, globs,
+	// binary, PATH and sandbox profile, and nothing writing the cache dir
+	// since. With the sandbox off every worker can write it (it runs as the
+	// operator's uid), so auto is off then; a toolchain a gate fetches at run
+	// time is not in the key.
+	cache := fs.String("verify-cache", runner.VerifyCacheAuto, "auto|on|off: reuse passing verify and gate results across runs from <state>/verify-cache, "+
+		"keyed on the tree, the gate commands, the locked and protected globs, the gosplan binary, PATH and the sandbox profile; "+
+		"auto = on with --sandbox on, off with it off (without the sandbox a worker could write the cache). A resume's re-verification never uses it")
+	return func() error {
+		switch *gates {
+		case runner.MergeGatesOn, runner.MergeGatesOff:
+		default:
+			return fmt.Errorf("--merge-gates must be on or off, got %q", *gates)
+		}
+		if *reruns < 0 {
+			return fmt.Errorf("--merge-gate-reruns must be 0 or more, got %d", *reruns)
+		}
+		switch *cache {
+		case runner.VerifyCacheAuto, runner.VerifyCacheOn, runner.VerifyCacheOff:
+		default:
+			return fmt.Errorf("--verify-cache must be auto, on or off, got %q", *cache)
+		}
+		n := *reruns
+		o.MergeGates, o.MergeGateReruns, o.VerifyCache = *gates, &n, *cache
+		return nil
+	}
 }

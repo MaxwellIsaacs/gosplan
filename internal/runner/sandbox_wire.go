@@ -226,9 +226,14 @@ func sandboxConfig(opt Options, cfg reconcile.Config, run, runDir string, store 
 		Root:           cfg.WorktreeRoot,
 	})
 	cfg.ResetWorktree = nil
+	profile := filepath.Join(runDir, verifyProfileFile)
 	cfg.Verifier = verifyexec.Exec{
 		GosplanBin: opt.GosplanBin, Timeout: opt.VerifyTimeout, OutDir: filepath.Join(runDir, "verify"),
-		SandboxProfile: filepath.Join(runDir, verifyProfileFile),
+		SandboxProfile: profile,
 	}
+	// The cached verifier and the merge and tip gates use the same verify
+	// profile; cfg.Verifier stays uncached (resume re-verifies with it).
+	cacheDir := applyVerifyCache(opt, &cfg, profile)
+	applyGates(opt, &cfg, store, run, profile, cacheDir)
 	return cfg
 }
