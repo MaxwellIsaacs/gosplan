@@ -17,8 +17,28 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - name: Install the sqlite3 CLI (the conformance suite reads gosplan.db through it)
-        run: sudo apt-get update -q && sudo apt-get install -y -q sqlite3
+      # sqlite3: the conformance suite reads gosplan.db through it.
+      # bubblewrap, passt (pasta), nftables: the worker sandbox, which the
+      # conformance suite and the sandbox tests run for real.
+      - name: Install the sqlite3 CLI and the sandbox tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q sqlite3 bubblewrap passt nftables
+      - name: Let the sandbox start on the runner
+        run: |
+          # Ubuntu's AppArmor policy denies unprivileged user namespaces
+          # (bwrap, pasta need them) and confines pasta.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo aa-teardown >/dev/null 2>&1 || true
+          # systemd-run --user (the sandbox's limits) needs a user manager.
+          sudo loginctl enable-linger "$(id -un)"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          for i in $(seq 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 1; done
+      - name: Probe the sandbox tools
+        run: |
+          bwrap --ro-bind / / true
+          pasta --version
+          nft --version
+          systemd-run --user --scope --quiet true
       - name: gofmt
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: vet
