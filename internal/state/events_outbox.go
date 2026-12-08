@@ -79,6 +79,24 @@ func AppendEvent(tx *sql.Tx, now time.Time, run, task string, t events.Type, dat
 	return nil
 }
 
+// openLog and readLog are events.Open and events.ReadFile; tests wrap them
+// to count how often FlushEvents opens and reads the log.
+var (
+	openLog = events.Open
+	readLog = events.ReadFile
+)
+
+// logKey names one cached event log: a run's events.jsonl at one path.
+type logKey struct{ run, path string }
+
+// cachedLog is an event log FlushEvents keeps open between calls.
+type cachedLog struct {
+	log  *events.Log
+	fi   os.FileInfo // the file as opened (after the owner-only chmod), for os.SameFile
+	size int64       // file size after the last append (or at open)
+	pos  int64       // highest outbox id known to be in the file
+}
+
 // FlushEvents appends this run's unflushed outbox rows, in id order, to the
 // events.jsonl at logPath using events.Open/Append, then marks them flushed.
 // Each appended payload carries an extra "eid": <events.id> key. Before
@@ -88,6 +106,17 @@ func AppendEvent(tx *sql.Tx, now time.Time, run, task string, t events.Type, dat
 //
 // Rows are marked one at a time right after their append, so a crash leaves
 // at most one appended-but-unmarked row, which the next call skips.
+//
+// The file is read only on the first flush of (run, logPath) in this
+// process. The Store then keeps the log open, with the file's identity, its
+// size after the last append and the highest outbox id known to be in it.
+// A later flush only stats the path: if the file was replaced (not
+// os.SameFile, or its mode changed) or truncated (smaller than after the
+// last append), it closes the cached log and starts over with a full read.
+// Otherwise an unflushed row whose id is at most the known position was
+// appended but not marked: it is marked, not appended again. An append
+// error drops the cached log, so the next flush re-reads the file. Close
+// closes the cached logs.
 func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, error) {
 	if s.readOnly {
 		return 0, errReadOnly
@@ -95,43 +124,25 @@ func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, erro
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
 
-	// Open first: it repairs a torn tail, which ReadFile would reject.
-	log, err := events.Open(logPath, run)
-	if err != nil {
-		return 0, fmt.Errorf("state: flush: open log: %w", err)
-	}
-	defer log.Close()
-	if fi, err := os.Stat(logPath); err == nil && fi.Mode().Perm()&0o077 != 0 {
-		_ = os.Chmod(logPath, fi.Mode().Perm()&0o700) // hygiene: owner only
-	}
-	evs, err := events.ReadFile(logPath)
-	if err != nil {
-		return 0, fmt.Errorf("state: flush: read log: %w", err)
-	}
-	var present []int64
-	for _, ev := range evs {
-		if ev.Run != run {
-			continue
-		}
-		var d struct {
-			EID *int64 `json:"eid"`
-		}
-		if err := json.Unmarshal(ev.Data, &d); err == nil && d.EID != nil {
-			present = append(present, *d.EID)
+	key := logKey{run, logPath}
+	c := s.logs[key]
+	if c != nil {
+		fi, err := os.Stat(logPath)
+		if err != nil || !os.SameFile(fi, c.fi) || fi.Mode() != c.fi.Mode() || fi.Size() < c.size {
+			s.dropLog(key)
+			c = nil
 		}
 	}
-	if len(present) > 0 {
-		err := s.Immediate(ctx, func(tx *sql.Tx) error {
-			for _, id := range present {
-				if _, err := tx.ExecContext(ctx, `UPDATE events SET flushed = 1 WHERE id = ? AND run_id = ? AND flushed = 0`, id, run); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return 0, fmt.Errorf("state: flush: mark present: %w", err)
+	fresh := c == nil
+	if fresh {
+		var err error
+		if c, err = s.openCachedLog(ctx, run, logPath); err != nil {
+			return 0, err
 		}
+		if s.logs == nil {
+			s.logs = map[logKey]*cachedLog{}
+		}
+		s.logs[key] = c
 	}
 
 	type row struct {
@@ -159,6 +170,14 @@ func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, erro
 
 	n := 0
 	for _, r := range pending {
+		// After a fresh open every row found in the file is already marked,
+		// so the position test applies to cached logs only.
+		if !fresh && r.id <= c.pos {
+			if _, err := s.writer.ExecContext(ctx, `UPDATE events SET flushed = 1 WHERE id = ?`, r.id); err != nil {
+				return n, fmt.Errorf("state: flush: mark event %d: %w", r.id, err)
+			}
+			continue
+		}
 		var payload map[string]any
 		if err := json.Unmarshal([]byte(r.data), &payload); err != nil {
 			return n, fmt.Errorf("state: flush: event %d: %w", r.id, err)
@@ -167,15 +186,86 @@ func (s *Store) FlushEvents(ctx context.Context, run, logPath string) (int, erro
 			return n, fmt.Errorf("state: flush: event %d: data is not a JSON object", r.id)
 		}
 		payload["eid"] = r.id
-		if _, err := log.Append(r.task, events.Type(r.typ), payload); err != nil {
+		if _, err := c.log.Append(r.task, events.Type(r.typ), payload); err != nil {
+			s.dropLog(key)
 			return n, fmt.Errorf("state: flush: append event %d: %w", r.id, err)
 		}
 		n++
+		if r.id > c.pos {
+			c.pos = r.id
+		}
+		if fi, err := os.Stat(logPath); err == nil {
+			c.size = fi.Size()
+		}
 		if _, err := s.writer.ExecContext(ctx, `UPDATE events SET flushed = 1 WHERE id = ?`, r.id); err != nil {
 			return n, fmt.Errorf("state: flush: mark event %d: %w", r.id, err)
 		}
 	}
 	return n, nil
+}
+
+// dropLog closes and forgets the cached log of key. Caller holds flushMu.
+func (s *Store) dropLog(key logKey) {
+	if c := s.logs[key]; c != nil {
+		_ = c.log.Close()
+		delete(s.logs, key)
+	}
+}
+
+// openCachedLog opens the log at logPath, reads it once and marks as flushed
+// every row of run whose eid is in it. Caller holds flushMu.
+func (s *Store) openCachedLog(ctx context.Context, run, logPath string) (_ *cachedLog, err error) {
+	// Open first: it repairs a torn tail, which ReadFile would reject.
+	log, err := openLog(logPath, run)
+	if err != nil {
+		return nil, fmt.Errorf("state: flush: open log: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			log.Close()
+		}
+	}()
+	if fi, err := os.Stat(logPath); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(logPath, fi.Mode().Perm()&0o700) // hygiene: owner only
+	}
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		return nil, fmt.Errorf("state: flush: stat log: %w", err)
+	}
+	evs, err := readLog(logPath)
+	if err != nil {
+		return nil, fmt.Errorf("state: flush: read log: %w", err)
+	}
+	var present []int64
+	var pos int64
+	for _, ev := range evs {
+		if ev.Run != run {
+			continue
+		}
+		var d struct {
+			EID *int64 `json:"eid"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err == nil && d.EID != nil {
+			present = append(present, *d.EID)
+			if *d.EID > pos {
+				pos = *d.EID
+			}
+		}
+	}
+	if len(present) > 0 {
+		err := s.Immediate(ctx, func(tx *sql.Tx) error {
+			for _, id := range present {
+				if _, err := tx.ExecContext(ctx, `UPDATE events SET flushed = 1 WHERE id = ? AND run_id = ? AND flushed = 0`, id, run); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("state: flush: mark present: %w", err)
+		}
+	}
+	return &cachedLog{log: log, fi: fi, size: fi.Size(), pos: pos}, nil
 }
 
 // WriteStateJSON writes {task: status} for the run to path (via temp file +
