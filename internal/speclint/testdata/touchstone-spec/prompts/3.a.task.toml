@@ -1,0 +1,2 @@
+deps = ["1.a", "1.b", "1.c", "1.d", "1.e", "1.f", "2.a"]
+scope = ["scripts/demo-tamper.sh", "README.md", "docs/**", "skills/**", "internal/attest/**", "internal/reconcile/**", "internal/report/**", "internal/runner/**", "internal/sandbox/**", "internal/state/**", "internal/verify/**", "internal/verifyexec/verifyexec.go", "cmd/gosplan/cmd_run.go", "cmd/gosplan/main.go", "internal/speclint/**", "cmd/gosplan/cmd_lint_spec.go"]

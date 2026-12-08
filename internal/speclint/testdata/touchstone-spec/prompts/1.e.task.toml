@@ -1,0 +1,3 @@
+deps = []
+scope = ["internal/reconcile/reconcile.go", "internal/reconcile/gates.go", "internal/reconcile/gates*_test.go", "internal/verify/basegates.go", "internal/verify/exec.go", "internal/verify/gates*_test.go", "internal/verifyexec/verifyexec.go", "internal/verifyexec/cache*_test.go", "internal/runner/runner.go", "internal/runner/gates.go", "internal/runner/gates*_test.go", "internal/runner/verifycache.go", "internal/runner/verifycache*_test.go", "internal/runner/sandbox_wire.go", "cmd/gosplan/cmd_run.go", "cmd/gosplan/merge_gates*_test.go"]
+allow_new_protected = true

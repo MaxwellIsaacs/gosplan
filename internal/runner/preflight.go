@@ -177,6 +177,16 @@ func Preflight(ctx context.Context, opt Options, base string) (problems, notes [
 	if opt.spec != nil {
 		p, n := lintSpec(opt, base)
 		problems, notes = append(problems, p...), append(notes, n...)
+
+		// scope conflicts: concurrent tasks whose scopes both cover a file
+		// of the base tree, or both name the same new file.
+		if cs, err := ScopeConflicts(opt.Project, base, opt.spec); err != nil {
+			problems = append(problems, "scope conflict check: "+err.Error())
+		} else {
+			for _, c := range cs {
+				problems = append(problems, c.Msg)
+			}
+		}
 	}
 
 	// base gates: the project's own gates, once, at the base.
@@ -418,6 +428,14 @@ func DryRunPreflight(ctx context.Context, opt Options, w io.Writer) error {
 	}
 	if len(problems) > 0 {
 		fmt.Fprintf(w, "  %d preflight problem(s): gosplan run would refuse to start\n", len(problems))
+	}
+	if lint, err := advisoryLint(opt, base); err != nil {
+		fmt.Fprintf(w, "lint: advisory lint skipped: %v\n", err)
+	} else if len(lint) > 0 {
+		for _, f := range lint {
+			fmt.Fprintf(w, "lint: %s\n", f)
+		}
+		fmt.Fprintf(w, "%d advisory lint finding(s) at %s: likely blocks (advisory)\n", len(lint), short(base))
 	}
 	return nil
 }

@@ -1,0 +1,3 @@
+deps = []
+scope = ["cmd/gosplan/cmd_attest.go", "internal/attest/attest.go", "internal/attest/expect*_test.go", "cmd/gosplan/verify_attestation*_test.go"]
+allow_new_protected = true

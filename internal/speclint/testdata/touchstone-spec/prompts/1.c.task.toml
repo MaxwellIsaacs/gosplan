@@ -1,0 +1,3 @@
+deps = []
+scope = ["internal/sandbox/sandbox.go", "internal/sandbox/etc*_test.go", "docs/sandbox.md"]
+allow_new_protected = true

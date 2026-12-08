@@ -1,0 +1,3 @@
+deps = []
+scope = ["src/api/photos.rs", "tests/api_photos.rs"]
+allow_new_protected = true

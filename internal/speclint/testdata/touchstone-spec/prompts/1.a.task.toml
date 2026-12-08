@@ -1,0 +1,3 @@
+deps = []
+scope = ["internal/state/db.go", "internal/state/events_outbox.go", "internal/state/durability*_test.go"]
+allow_new_protected = true
