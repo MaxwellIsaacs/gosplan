@@ -345,7 +345,7 @@ func probeScopeEnv(t *testing.T) []string {
 	if x == "" {
 		x = fmt.Sprintf("/run/user/%d", os.Getuid())
 		if _, err := os.Stat(x); err != nil {
-			t.Fatalf("infra: no XDG_RUNTIME_DIR and %s missing", x)
+			t.Skipf("no XDG_RUNTIME_DIR and %s missing (no systemd user manager): sandbox integration test skipped", x)
 		}
 	}
 	env = append(env, "XDG_RUNTIME_DIR="+x)

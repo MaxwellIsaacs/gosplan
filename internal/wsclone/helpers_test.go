@@ -2,6 +2,7 @@ package wsclone
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,14 +16,35 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/sandbox"
 )
 
+// needTool resolves name on PATH. A missing or unusable bwrap skips the
+// test (a machine without the sandbox tools cannot run these); a missing go
+// or git fails it as an infrastructure error.
 func needTool(t *testing.T, name string) string {
 	t.Helper()
 	p, err := exec.LookPath(name)
 	if err != nil {
-		t.Fatalf("infra: %s not found on PATH", name)
+		if name != "bwrap" {
+			t.Fatalf("infra: %s not found on PATH", name)
+		}
+		t.Skipf("%s not found on PATH: sandbox integration test skipped", name)
+	}
+	if name == "bwrap" {
+		bwrapOnce.Do(func() {
+			if out, err := exec.Command(p, "--ro-bind", "/", "/", "true").CombinedOutput(); err != nil {
+				bwrapErr = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
+			}
+		})
+		if bwrapErr != "" {
+			t.Skipf("bwrap cannot start a sandbox on this host (%s): sandbox integration test skipped", bwrapErr)
+		}
 	}
 	return p
 }
+
+var (
+	bwrapOnce sync.Once
+	bwrapErr  string
+)
 
 var (
 	shimOnce sync.Once

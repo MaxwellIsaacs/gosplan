@@ -41,13 +41,16 @@ func vsbGosplan(t *testing.T) string {
 	return vsbGosplanBin
 }
 
-// vsbProfile is a working sandbox template; it fails the test as infra when
-// bwrap is missing.
+// vsbProfile is a working sandbox template; it skips the test when bwrap is
+// missing or cannot start (a machine without the sandbox tools).
 func vsbProfile(t *testing.T) *sandbox.Profile {
 	t.Helper()
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
-		t.Fatalf("infra: bwrap not found on PATH")
+		t.Skip("bwrap not found on PATH: sandbox integration test skipped")
+	}
+	if out, err := exec.Command(bwrap, "--ro-bind", "/", "/", "true").CombinedOutput(); err != nil {
+		t.Skipf("bwrap cannot start a sandbox on this host (%v: %s): sandbox integration test skipped", err, strings.TrimSpace(string(out)))
 	}
 	return &sandbox.Profile{
 		Bwrap:  bwrap,

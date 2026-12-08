@@ -5,23 +5,48 @@ package sandbox
 // them.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
 
-// needTool resolves name on PATH or fails the test as an infrastructure
-// error. Never a skip.
+// needTool resolves name on PATH. A missing sandbox tool (bwrap, pasta, nft,
+// systemd-run, claude, ...) skips the test: a machine without the tools
+// cannot run the sandbox's integration tests, and says so. bwrap must also
+// be able to start (unprivileged user namespaces). The conformance suite,
+// which may not skip, is where a missing tool fails. go and sh are needed
+// by every test here; without them the test fails as an infrastructure
+// error.
 func needTool(t *testing.T, name string) string {
 	t.Helper()
 	p, err := exec.LookPath(name)
 	if err != nil {
-		t.Fatalf("infra: %s not found on PATH", name)
+		if name == "go" || name == "sh" {
+			t.Fatalf("infra: %s not found on PATH", name)
+		}
+		t.Skipf("%s not found on PATH: sandbox integration test skipped", name)
+	}
+	if name == "bwrap" {
+		bwrapOnce.Do(func() {
+			if out, err := exec.Command(p, "--ro-bind", "/", "/", "true").CombinedOutput(); err != nil {
+				bwrapErr = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
+			}
+		})
+		if bwrapErr != "" {
+			t.Skipf("bwrap cannot start a sandbox on this host (%s): sandbox integration test skipped", bwrapErr)
+		}
 	}
 	return p
 }
+
+var (
+	bwrapOnce sync.Once
+	bwrapErr  string
+)
 
 // buildHelper writes src as a main package to a temp dir, builds it with
 // CGO_ENABLED=0 and returns the binary's path. src is built as a single
