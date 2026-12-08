@@ -253,6 +253,13 @@ Guidelines:
       that passed in that run are skipped, as `gosplan run --continue`
       skips them. Do not add allow comments to a passed task's prompt.
 
+10. **Scope covers everything the task must touch.** Include the task's own
+    new tests, snapshots (`__snapshots__/**`) and fixtures. A shared config a
+    task needs (`tsconfig*.json`, a manifest, an include list) is written in
+    full by the foundation, already covering later paths; do not make a later
+    task depend on another lane editing it. Workers that write `DONE.md` /
+    `TESTS.md` fail scope: old-harness prompts, rewrite them.
+
 #### Worked example: dispatcher-style CLI
 
 A CLI with subcommands `scrape`, `normalize`, `serve`, one per parallel task
@@ -327,6 +334,7 @@ One `prompts/N.L.task.toml` per task. Keys (unknown keys are a warning):
 | `deps = ["1.a"]` | the task's dependencies; `[]` = none. Write it on every task |
 | `scope = ["src/x/**"]` | globs the task may change; omitted = unrestricted |
 | `allow_new_protected = true` | the task may **add** test/testdata files |
+| `supersedes_tests = ["tests/x.py"]` | protected test files (globs) this task may **modify** (rule 8); never a delete, never a locked file |
 | `class = "normal"` | budget class for admission (default `normal`) |
 | `prefer = ["sonnet"]` | budget routing: models in preference order |
 | `max_turns = 300` | overrides the run's `--max-turns` for this task |
@@ -433,6 +441,9 @@ Operator-facing; gosplan does not read it:
   largest build cache seen in a task worktree; for Rust/Node projects put
   `[clean] sweep_caches_on_pass = true` in `nightrunner.toml.example`.
 - Check that every task that adds tests has `allow_new_protected = true`.
+- `gosplan run --spec <dir> --dry-run` prints no `lint:` line (scope gaps,
+  shared scope, old-harness prompts); fix every one or say in the hand-off
+  why it is a false positive.
 - Check that every pair of concurrent tasks has disjoint `scope`.
 - Check that no prompt says "see the spec", "see 1.a's handoff" or
   "write DONE.md".

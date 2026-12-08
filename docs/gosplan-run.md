@@ -145,8 +145,20 @@ gosplan run: unsandboxed: workers run as you, with your files (see docs/sandbox.
 ```
 
 `--dry-run` prints every task with its tier, deps and deps source, then the
-waves in which tasks become ready if every task passes. It opens no
-database and creates no worktree.
+waves in which tasks become ready if every task passes, then advisory
+`lint:` lines: scope mistakes that validate but cost attempts at run time.
+It opens no database and creates no worktree. The lint flags:
+
+- a path the prompt grants under its files section ("Files you may
+  change") that `scope` does not cover;
+- a scope that covers protected test paths without `allow_new_protected`;
+- `DONE.md` / `TESTS.md` in a prompt (old harness: the worker writes them and
+  fails `scope`);
+- a literal scope entry shared by tasks that can run at the same time.
+
+These lines do not change the exit status and `gosplan run` does not refuse
+on them. Tests that pin a stub are the spec lint's job (`gosplan lint-spec`,
+and preflight).
 
 ## Preflight
 

@@ -6,11 +6,13 @@ import (
 	"strings"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/speclint"
 )
 
 // DryRun loads and validates the spec in dir and prints each task (tier,
 // deps, deps source), then the waves in which tasks become ready if every
-// task passes. It touches no database, worktree or branch.
+// task passes, then the advisory scope findings (speclint.Scopes). It
+// touches no database, worktree or branch.
 func DryRun(dir string, w io.Writer) error {
 	sp, err := spec.Load(dir)
 	if err != nil {
@@ -27,6 +29,13 @@ func DryRun(dir string, w io.Writer) error {
 	fmt.Fprintln(w, "ready order if every task passes:")
 	for i, wave := range readyWaves(sp) {
 		fmt.Fprintf(w, "  %d: %s\n", i+1, strings.Join(wave, " "))
+	}
+	lint := speclint.Scopes(sp)
+	for _, f := range lint {
+		fmt.Fprintf(w, "lint: %s\n", f)
+	}
+	if len(lint) > 0 {
+		fmt.Fprintf(w, "%d lint finding(s): each is a likely scope failure or conflict (advisory)\n", len(lint))
 	}
 	return nil
 }
