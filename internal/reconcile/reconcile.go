@@ -224,7 +224,7 @@ type Reconciler struct {
 	mem         *memState
 	haltReason  string
 	busySince   time.Time
-	stuckSince  map[string]time.Time
+	stuckSince  map[string]stuckAt
 	finalReason string // run_finished reason of a normal finish
 	infra       int    // infrastructure failures since the last launch
 	writeFails  map[string]*writeFail
@@ -334,7 +334,7 @@ func New(cfg Config) (*Reconciler, error) {
 		live:       map[string]*liveTask{},
 		verifies:   map[string]*verifyTask{},
 		verifyAt:   map[string]time.Time{},
-		stuckSince: map[string]time.Time{},
+		stuckSince: map[string]stuckAt{},
 		writeFails: map[string]*writeFail{},
 		infraTask:  map[string]int{},
 		finished:   make(chan struct{}),
@@ -2084,19 +2084,29 @@ func (r *Reconciler) liveness(snap *memState) string {
 			delete(r.stuckSince, t.ID)
 			continue
 		}
-		since, ok := r.stuckSince[t.ID]
-		if !ok {
-			r.stuckSince[t.ID] = now
+		// The clock is per condition: a task that moved on (running with
+		// no worker yet, then verifying, then a verdict that cannot be
+		// recorded) made progress, so a new condition starts a new clock,
+		// and the halt names the condition that actually lasted.
+		st, ok := r.stuckSince[t.ID]
+		if !ok || st.why != why {
+			r.stuckSince[t.ID] = stuckAt{why: why, since: now}
 			continue
 		}
-		if now.Sub(since) > r.cfg.ProgressTimeout {
-			stuck = append(stuck, fmt.Sprintf("%s (%s for %s)", t.ID, why, now.Sub(since).Round(time.Second)))
+		if now.Sub(st.since) > r.cfg.ProgressTimeout {
+			stuck = append(stuck, fmt.Sprintf("%s (%s for %s)", t.ID, why, now.Sub(st.since).Round(time.Second)))
 		}
 	}
 	if len(stuck) == 0 {
 		return ""
 	}
 	return ReasonNoProgress + ": " + strings.Join(stuck, ", ")
+}
+
+// stuckAt is the condition liveness last saw a task in, and since when.
+type stuckAt struct {
+	why   string
+	since time.Time
 }
 
 // withIntegration appends the integration tip to a run_finished reason, so
