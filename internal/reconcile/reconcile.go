@@ -1047,7 +1047,15 @@ func (r *Reconciler) parkNotReady(ctx context.Context, id string, retryAt time.T
 	if err := r.afterStep(ctx); err != nil {
 		return Result{}, err
 	}
-	return Result{RequeueAfter: retryAt.Sub(r.cfg.Now())}, nil
+	// Measured after the write: when the write took longer than the park,
+	// the remainder is <= 0, and a zero RequeueAfter drops the key (nothing
+	// else Adds a parked task's key), so the task would never be asked
+	// again. Requeue at once instead; reconcilePending re-checks not_before.
+	d := retryAt.Sub(r.cfg.Now())
+	if d <= 0 {
+		d = time.Millisecond
+	}
+	return Result{RequeueAfter: d}, nil
 }
 
 // supervise runs the driver Supervisor (heartbeat + stall kill), stores the
