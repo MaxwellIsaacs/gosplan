@@ -75,7 +75,26 @@ type Config struct {
 
 	Store    *state.Store
 	Launcher core.Launcher
+	// Verifier verifies an attempt. It is never cached: the locked resume.go
+	// uses only it, so a resume's re-verification of a passed task (the
+	// tamper check) always runs the commands.
 	Verifier core.Verifier
+	// CachedVerifier, when non-nil, is used by normal verifies instead of
+	// Verifier (`gosplan verify --cache`, the verify cache).
+	CachedVerifier core.Verifier
+	// Gates runs the [verify] commands on one commit for the merge gates
+	// (the base of a task with two or more deps, before dispatch) and the
+	// tip gate (the integration tip). nil turns both off.
+	Gates GateRunner
+	// GateReruns is how many times a red merge or tip gate run is rerun
+	// before it counts as red (a policy value, no flake-rate data behind
+	// it). Unlike most counts here, 0 is meaningful: no rerun; there is no
+	// default, the runner always passes its resolved value.
+	GateReruns int
+	// RunBaseGreen puts the run base's tree in the merge and tip gates'
+	// green set: the runner sets it when preflight's base gates passed on
+	// it in this process.
+	RunBaseGreen bool
 	// Workspace must also implement BaseComputer.
 	Workspace core.Workspace
 	// ResetWorktree, if set, puts a worktree back at base before every
@@ -218,7 +237,9 @@ type Reconciler struct {
 
 	finished   chan struct{}
 	finishOnce sync.Once
-	bg         sync.WaitGroup // supervisor and verify goroutines
+	bg         sync.WaitGroup // supervisor, verify and gate goroutines
+
+	gates *gateState // merge and tip gates (gates.go)
 
 	// Test hooks.
 	reconcileFn    func(ctx context.Context, key string) (Result, error)
@@ -312,6 +333,7 @@ func New(cfg Config) (*Reconciler, error) {
 		writeFails: map[string]*writeFail{},
 		infraTask:  map[string]int{},
 		finished:   make(chan struct{}),
+		gates:      newGateState(),
 	}
 	r.childCtx, r.cancelChildren = context.WithCancel(context.Background())
 	r.reconcileFn = r.Reconcile
@@ -678,8 +700,13 @@ func (r *Reconciler) reconcilePending(ctx context.Context, snap *memState, t sta
 	if !depsPassed(snap, t) {
 		return Result{}, nil // a dep's step Adds this key
 	}
-	if countActive(snap) >= r.cfg.MaxParallel {
+	if countActive(snap)+r.gatesActive() >= r.cfg.MaxParallel { // a gate run in flight holds a slot
 		return Result{RequeueAfter: pollInterval}, nil
+	}
+	if r.cfg.Gates != nil && len(t.Deps) >= 2 {
+		if proceed, res, err := r.mergeGate(ctx, snap, t); !proceed {
+			return res, err
+		}
 	}
 	if r.afterPlan != nil {
 		r.afterPlan(taskKey(t.ID))
@@ -737,6 +764,8 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		if m.Status != core.StatusPending || !depsPassed(x.m, *m) || (m.NotBefore != nil && m.NotBefore.After(x.now)) {
 			return core.ErrConflict
 		}
+		// Counts tasks only, not gate runs in flight: reconcilePending's
+		// slot check (and mergeGate's, under the gate lock) counts those.
 		if countActive(x.m) >= r.cfg.MaxParallel {
 			return core.ErrConflict
 		}
@@ -1499,7 +1528,11 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 		r.bg.Add(1)
 		go func() {
 			defer r.bg.Done()
-			o, err := r.cfg.Verifier.Verify(ctx, vt.req)
+			v := r.cfg.Verifier
+			if r.cfg.CachedVerifier != nil {
+				v = r.cfg.CachedVerifier // never on resume: resume.go uses Verifier
+			}
+			o, err := v.Verify(ctx, vt.req)
 			r.mu.Lock()
 			vt.out, vt.err, vt.done = o, err, true
 			r.mu.Unlock()
@@ -1794,6 +1827,9 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		final, reason = core.RunHalted, bhalt.Reason+": parked "+ids
 	}
 
+	if r.tipBusy() {
+		return Result{RequeueAfter: pollInterval}, nil // the tip gate runs (gates.go)
+	}
 	tip, conflict, err := r.integrate(ctx, snap)
 	if errors.Is(err, errHalted) {
 		return Result{}, nil
@@ -1807,6 +1843,24 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		final, reason = core.RunHalted, conflict.reason()
 		if len(notPassed) > 0 {
 			reason += "; not passed: " + strings.Join(notPassed, ", ")
+		}
+	}
+	var tb *tipBlock
+	if conflict == nil && r.cfg.Gates != nil && tip != "" && tip != snap.run.BaseSHA {
+		var wait bool
+		tb, wait, err = r.tipGate(ctx, snap, tip)
+		switch {
+		case errors.Is(err, errHalted):
+			return Result{}, nil
+		case err != nil:
+			return Result{}, err
+		case wait:
+			return Result{RequeueAfter: pollInterval}, nil
+		case tb != nil:
+			final, reason, tip = core.RunHalted, tb.runReason(), tb.prev
+			if len(notPassed) > 0 {
+				reason += "; not passed: " + strings.Join(notPassed, ", ")
+			}
 		}
 	}
 
@@ -1846,6 +1900,11 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 				return err
 			}
 		}
+		if tb != nil {
+			if err := tb.apply(x); err != nil {
+				return err
+			}
+		}
 		if tip != "" {
 			if err := state.SetIntegrationTx(x.tx, r.cfg.Run, r.cfg.IntegrationBranch, tip); err != nil {
 				return err
@@ -1879,7 +1938,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 // idling all night.
 func (r *Reconciler) liveness(snap *memState) string {
 	now := time.Now()
-	active := countActive(snap)
+	active := countActive(snap) + r.gatesActive()
 	r.cfg.bst.mu.Lock()
 	budgetHalted := r.cfg.bst.halt.Kind != "" // a pending task is not ready (spec §13.4)
 	r.cfg.bst.mu.Unlock()
@@ -1902,7 +1961,7 @@ func (r *Reconciler) liveness(snap *memState) string {
 				why = "verdict could not be recorded"
 			}
 		case core.StatusPending:
-			if !budgetHalted && (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel {
+			if !budgetHalted && (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel && !r.gateHolds(t.ID) {
 				why = "ready but not dispatched"
 			}
 		}

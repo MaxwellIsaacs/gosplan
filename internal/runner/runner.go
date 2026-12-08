@@ -108,6 +108,16 @@ type Options struct {
 	Sandbox     string
 	SandboxOpts SandboxOptions
 
+	// Merge and tip gates (OPERATION_TOUCHSTONE). MergeGates is "on" | "off"
+	// ("" = on). MergeGateReruns is how many times a red gate run is rerun
+	// before it counts as red; nil = DefaultMergeGateReruns (1, a policy
+	// value). A pointer because 0 (no rerun) is meaningful.
+	MergeGates      string
+	MergeGateReruns *int
+	// VerifyCache is --verify-cache: "auto" (or "") = on with the sandbox,
+	// off without it; "on"; "off". See verifycache.go for what a hit trusts.
+	VerifyCache string
+
 	budget     *budgetSetup  // resolved once by Run
 	sb         *sandboxSetup // the sandbox decision, set when the sandbox is on
 	envApplied bool          // [env] already applied (a sandboxed new run applies it before state.Open)
@@ -189,6 +199,19 @@ func (o Options) withDefaults() (Options, error) {
 		if err := o.SandboxOpts.validate(); err != nil {
 			return o, err
 		}
+	}
+	switch o.MergeGates {
+	case "", MergeGatesOn, MergeGatesOff:
+	default:
+		return o, fmt.Errorf("--merge-gates must be on or off, got %q", o.MergeGates)
+	}
+	if o.MergeGateReruns != nil && *o.MergeGateReruns < 0 {
+		return o, fmt.Errorf("--merge-gate-reruns must be 0 or more, got %d", *o.MergeGateReruns)
+	}
+	switch o.VerifyCache {
+	case "", VerifyCacheAuto, VerifyCacheOn, VerifyCacheOff:
+	default:
+		return o, fmt.Errorf("--verify-cache must be auto, on or off, got %q", o.VerifyCache)
 	}
 	if o.Stdout == nil {
 		o.Stdout = io.Discard
@@ -825,6 +848,8 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			}
 		},
 	}
+	cacheDir := applyVerifyCache(opt, &cfg, "")
+	applyGates(opt, &cfg, store, run, "", cacheDir)
 	return sandboxConfig(opt, cfg, run, runDir, store) // the sandbox's one hook (3.a wires it)
 }
 

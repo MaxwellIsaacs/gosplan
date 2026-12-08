@@ -28,7 +28,12 @@ type Exec struct {
 	Timeout    time.Duration // required
 	// SandboxProfile is passed as --sandbox-profile when set.
 	SandboxProfile string
-	OutDir         string // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
+	// CacheDir is passed as --cache when set (after Args, which never
+	// includes it). It is a verify cache partition the runner keeps in the
+	// state dir, out of every worker's and command's reach with the sandbox
+	// on; "" = no cache. A resume's re-verification uses an Exec without it.
+	CacheDir string
+	OutDir   string // each invocation gets <OutDir>/<task>.<n>.<seq>/verdict.{json,stderr,exit}
 }
 
 var _ core.Verifier = Exec{}
@@ -175,6 +180,9 @@ func (e Exec) Verify(ctx context.Context, req core.VerifyRequest) (core.VerifyOu
 	argv := Args(req)
 	if e.SandboxProfile != "" {
 		argv = append(argv, "--sandbox-profile", e.SandboxProfile)
+	}
+	if e.CacheDir != "" {
+		argv = append(argv, "--cache", e.CacheDir)
 	}
 	cmd := exec.Command(bin, argv...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
