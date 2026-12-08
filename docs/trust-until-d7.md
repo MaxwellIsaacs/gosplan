@@ -1,11 +1,11 @@
-# Trust model until D7: workers share the orchestrator's uid
+# Trust model without the sandbox: workers share the orchestrator's view
 
-**Since IRONCLAD the sandbox is on by default** (see [sandbox.md](sandbox.md)),
-and with it on most of "Still open until D7" below is closed. The rest of this
+**The sandbox is on by default** (see [sandbox.md](sandbox.md)), and with it
+on most of "Still open without the sandbox" below is closed. The rest of this
 document describes `--sandbox off` runs (and `--sandbox-net host`, for the
 local-services part). What the sandbox does to each "Still open" item:
 
-| Still open until D7 | with the sandbox on |
+| Still open without the sandbox | with the sandbox on |
 |---|---|
 | Ended runs are not re-checked | still open: it is the orchestrator's own logic, not a boundary issue |
 | Consistent forgery of DB and log while `gosplan run` is down | closed: the state directory is not in the worker's view |
@@ -25,8 +25,8 @@ Newly in scope and still open (the inference credential in the worker's
 environment, exfiltration over the allowed internet, the kernel) are listed in
 [sandbox.md, "Still open"](sandbox.md#still-open).
 
-Until D7 gives workers a separate uid (and a cgroup), every `claude` worker
-runs as the same OS user as `gosplan run`. A worker that wants to can read and
+With `--sandbox off`, every `claude` worker runs as the same OS user as
+`gosplan run`, with that user's whole view. A worker that wants to can read and
 write anything that user can reach: `gosplan.db`, `events.jsonl`, the state
 directory, the project repo's `.git` (objects, refs, config), the attest key
 file, other workers' worktrees. Nothing in this document makes the
@@ -156,7 +156,7 @@ Where things live:
   and a mid-run edit of `budget.jsonl` halts `state_inconsistent` at the
   end-of-run self-check.
 
-## Still open until D7
+## Still open without the sandbox
 
 - **Ended runs are not re-checked.** `gosplan run --run ID` on a `complete` or
   `halted` run only reports what `gosplan.db` records and writes nothing; a
@@ -173,7 +173,7 @@ Where things live:
   `tasks` row and specs hash in `gosplan.db`, and the `spec_sha256` in the
   log's `run_started` line, all while `gosplan run` is down, passes the resume
   checks: the widened scope is then what `gosplan verify` checks against. The
-  spec dir is not under the orchestrator's control until D7.
+  spec dir is not under the orchestrator's control without the sandbox.
 - **Denial of service.** A worker can halt the run at will (any DB write
   does it), hold the DB lock (halts after a minute), fill the disk, or kill
   the orchestrator. It can reset its own or another task's attempt counters
@@ -206,8 +206,8 @@ Where things live:
   verify. What is defended: it can no longer wedge the run. The driver waits
   on the leader's exit, kills the group, reads stdout for at most 2s more
   and then closes the pipe, so a setsid child holding stdout does not block
-  the attempt, and SIGINT still ends `gosplan run` within a bounded time. D7
-  scopes each worker with a cgroup and kills the cgroup, not the group.
+  the attempt, and SIGINT still ends `gosplan run` within a bounded time. The
+  sandbox gives each worker a PID namespace that dies with the attempt.
 - **Git inside the worker's worktree.** Every git call `gosplan run` makes
   (worktrees, bases, integration, the base ref lookup, and the reset before
   each launch) goes through gitx: hooks (`core.hooksPath=/dev/null`),

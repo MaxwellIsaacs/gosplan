@@ -47,7 +47,7 @@ const (
 )
 
 // noteUnsigned is the report note when no attest key is in use.
-const noteUnsigned = "Verdicts are unsigned: signing off until D7 (pass --attest-key PATH to opt in)."
+const noteUnsigned = "Verdicts are unsigned: signing is opt-in (pass --attest-key PATH)."
 
 // Options configures Run. Zero values take Defaults.
 type Options struct {

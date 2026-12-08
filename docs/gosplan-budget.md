@@ -243,7 +243,7 @@ run ends is not detected.
 
 ## Trust limits
 
-Budget state is worker-writable until D7 gives workers their own uid: a
+With `--sandbox off`, budget state is worker-writable: a
 worker can edit `window_observations`, reservations and `budget.jsonl`. The
 gate keeps what it can in memory and halts on a mismatch, and foreign
 observation rows may only tighten a pool, but none of this is a boundary.

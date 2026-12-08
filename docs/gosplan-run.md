@@ -11,8 +11,9 @@ integration branch and writes a run report.
 orchestrator. It is tested end to end with fake `claude` workers (the
 conformance suite's `conformance/fakeclaude`, also used by
 `cmd/gosplan/run_test.go`, and the adversarial shell fakes in
-`cmd/gosplan/tamper_test.go`) and has run real specs since 2026-11-10. Until
-D7, workers share this user's uid: read
+`cmd/gosplan/tamper_test.go`) and has run real specs since 2026-11-10.
+Workers run in the sandbox by default ([sandbox.md](sandbox.md)); with
+`--sandbox off` they share this user's whole view: read
 [trust-until-d7.md](trust-until-d7.md) for what that leaves open.
 
 ## What it does
@@ -403,7 +404,7 @@ the same prompt. `gosplan status` prints the `unblock` command under each
 blocked task of a halted run.
 
 An answer is prompt text, not a verdict: the task is still verified like
-any other. The state dir is writable by workers until D7
+any other. With `--sandbox off` the state dir is writable by workers
 ([trust-until-d7.md](trust-until-d7.md)), the same as the spec dir.
 
 **The answer must be possible under the task's gates.** An answer that
@@ -656,7 +657,7 @@ Nothing in the worktree (`DONE.md`, `VERDICT`, ...) counts.
 ## Signing: what a signature does and does not mean
 
 Without `--attest-key`, verdicts are **unsigned** and the report notes
-"signing off until D7". With `--attest-key PATH` every verdict that has JSON
+"signing is opt-in". With `--attest-key PATH` every verdict that has JSON
 (pass and fail) is signed: an in-toto v1 statement with an SLSA VSA
 predicate in a DSSE envelope, ed25519, at `attest/<task>.<n>.dsse.json`. A
 missing key file means unsigned plus a warning, unless `--require-attest`

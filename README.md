@@ -44,8 +44,8 @@ nobody could check. This one checks.
 | Verifier (`gosplan verify`, `gosplan replay`, attestations) | On `main` |
 | Orchestrator (`gosplan run`, `gosplan status`) | On `main` |
 | Budget governor (`gosplan budget`, `--budget`) | On `main`; observe-only by default |
-| Nix flake and module | Built on this branch, see [docs/nix.md](docs/nix.md) |
-| Worker sandbox | On by default (bubblewrap); see [docs/sandbox.md](docs/sandbox.md). `--sandbox off` runs are described in [docs/trust-until-d7.md](docs/trust-until-d7.md) |
+| Nix flake and module | On `main`; see [docs/nix.md](docs/nix.md) |
+| Worker sandbox | On `main`, on by default (bubblewrap); see [docs/sandbox.md](docs/sandbox.md). `--sandbox off` runs are described in [docs/trust-until-d7.md](docs/trust-until-d7.md) |
 
 An 18-task spec against an existing Go and PWA codebase (2026-11-12) ran
 clean: all 18 tasks passed and integrated in 3h07m, 15 of them on the first
@@ -138,9 +138,9 @@ human-reviewed commits.
 
 1. ~~Merge the budget governor.~~ Done.
 2. ~~Nix: one flake, one pinned `claude`, the project's dev shell as the
-   worker and verifier environment.~~ Done on this branch.
+   worker and verifier environment.~~ Done; see [docs/nix.md](docs/nix.md).
 3. ~~Sandbox: systemd scope, bwrap, credentials and keys out of the worker's
-   reach.~~ Done (IRONCLAD); see [docs/sandbox.md](docs/sandbox.md).
+   reach.~~ Done; see [docs/sandbox.md](docs/sandbox.md).
 4. Bisecting integration, fresh-context retries, a stall watchdog, an
    offline evidence bundle.
 5. Open-source release, with `verify` usable on its own.
