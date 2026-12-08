@@ -30,8 +30,11 @@ jobs:
           sudo aa-teardown >/dev/null 2>&1 || true
           # pasta mode refuses a loopback resolver (docs/sandbox.md): the
           # runner's resolv.conf points at systemd-resolved's 127.0.0.53
-          # stub, so point it at the upstream servers resolved uses.
-          sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+          # stub, so point it at the upstream servers resolved uses. A copy,
+          # not a symlink: the sandbox view recreates /etc symlinks, and
+          # /run/systemd/resolve is not in the view (tracked as a bug).
+          sudo rm -f /etc/resolv.conf
+          sudo cp /run/systemd/resolve/resolv.conf /etc/resolv.conf
           grep nameserver /etc/resolv.conf
           # systemd-run --user (the sandbox's limits) needs a user manager.
           sudo loginctl enable-linger "$(id -un)"
