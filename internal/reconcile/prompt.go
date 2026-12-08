@@ -53,6 +53,12 @@ func PromptWithAnswer(t state.TaskRow, attempt int, lastFailure, blockedReason, 
 	if err != nil {
 		return "", fmt.Errorf("reconcile: prompt for %s: %w", t.ID, err)
 	}
+	return PromptWithAnswerBody(t, body, attempt, lastFailure, blockedReason, answer), nil
+}
+
+// PromptWithAnswerBody is PromptWithAnswer with the task prompt's bytes
+// given (the run's prompt snapshot) instead of read from t.PromptPath.
+func PromptWithAnswerBody(t state.TaskRow, body []byte, attempt int, lastFailure, blockedReason, answer string) string {
 	var b strings.Builder
 	b.WriteString(Preamble)
 	b.WriteString("\n")
@@ -68,7 +74,7 @@ func PromptWithAnswer(t state.TaskRow, attempt int, lastFailure, blockedReason, 
 	}
 	fmt.Fprintf(&b, "Task %s (attempt %d):\n\n", t.ID, attempt)
 	b.Write(body)
-	return b.String(), nil
+	return b.String()
 }
 
 // newUUID returns a random RFC 4122 version 4 UUID.

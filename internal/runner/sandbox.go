@@ -57,6 +57,9 @@ type SandboxOptions struct {
 	Credential, Net, VerifyNet    string
 	TokenMinLife, ExtractTimeout  time.Duration
 	MemoryMax, TasksMax           string
+	// CredentialRecheck is how often a run parked on a credential too short
+	// to launch with re-reads the credential source (policy).
+	CredentialRecheck time.Duration
 }
 
 // SandboxDefaults are the --sandbox-* defaults. ExtractTimeout's default is
@@ -70,6 +73,9 @@ var SandboxDefaults = SandboxOptions{
 	Net:          NetAuto,
 	VerifyNet:    NetSame,
 	TokenMinLife: 30 * time.Minute, // policy: longer than a typical attempt (spec §6.3)
+	// Policy, no observed basis: short against the 30m minimum life, and
+	// a recheck costs one small file read.
+	CredentialRecheck: time.Minute,
 }
 
 // limits reports whether a systemd scope wraps every launch (spec §3.4).
@@ -93,6 +99,9 @@ func (s SandboxOptions) withDefaults(stall time.Duration) SandboxOptions {
 	str(&s.VerifyNet, d.VerifyNet)
 	if s.TokenMinLife <= 0 {
 		s.TokenMinLife = d.TokenMinLife
+	}
+	if s.CredentialRecheck <= 0 {
+		s.CredentialRecheck = d.CredentialRecheck
 	}
 	if s.ExtractTimeout <= 0 {
 		s.ExtractTimeout = stall
