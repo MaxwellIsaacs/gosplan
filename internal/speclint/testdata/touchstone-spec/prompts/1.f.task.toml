@@ -1,0 +1,3 @@
+deps = []
+scope = ["internal/report/report.go", "internal/report/metrics.go", "internal/report/stats.go", "internal/report/metrics*_test.go", "internal/report/stats*_test.go", "internal/state/path.go", "cmd/gosplan/main.go", "cmd/gosplan/cmd_stats.go", "cmd/gosplan/stats*_test.go"]
+allow_new_protected = true

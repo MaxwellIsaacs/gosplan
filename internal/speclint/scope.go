@@ -157,20 +157,10 @@ func writesTests(t spec.Task) bool {
 
 // scopeOverlaps flags literal scope entries shared by two tasks that can run
 // concurrently: both write the file, and integration halts on the conflict.
+// It also flags a literal entry of one task matched by a glob of another
+// concurrent task (globOverlaps).
 func scopeOverlaps(sp *spec.Spec) []ScopeFinding {
-	deps := map[string][]string{}
-	for _, t := range sp.Tasks {
-		deps[t.ID] = t.Deps
-	}
-	var reach func(a, b string, seen map[string]bool) bool
-	reach = func(a, b string, seen map[string]bool) bool {
-		for _, d := range deps[a] {
-			if d == b || (!seen[d] && func() bool { seen[d] = true; return reach(d, b, seen) }()) {
-				return true
-			}
-		}
-		return false
-	}
+	canRun := concurrency(sp)
 	writers := map[string][]string{} // literal scope entry -> tasks, sequence order
 	for _, t := range sp.Tasks {
 		for _, g := range t.Scope {
@@ -188,7 +178,7 @@ func scopeOverlaps(sp *spec.Spec) []ScopeFinding {
 		concurrent := map[string]bool{}
 		for i, a := range ids {
 			for _, b := range ids[i+1:] {
-				if !reach(a, b, map[string]bool{}) && !reach(b, a, map[string]bool{}) {
+				if canRun(a, b) {
 					concurrent[a], concurrent[b] = true, true
 				}
 			}
@@ -204,5 +194,5 @@ func scopeOverlaps(sp *spec.Spec) []ScopeFinding {
 		}
 		out = append(out, ScopeFinding{cs[0], fmt.Sprintf("scope entry %s is shared by %s, which can run at the same time: integration conflict", g, strings.Join(cs, ", "))})
 	}
-	return out
+	return append(out, globOverlaps(sp, canRun)...)
 }

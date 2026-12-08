@@ -85,6 +85,7 @@ func cmdLintSpec(args []string) int {
 	if err != nil {
 		return lintFail(err)
 	}
+	var conflicts, advisory []speclint.ScopeFinding
 	if *project != "" {
 		sha := baseSHA
 		if sha == "" {
@@ -97,12 +98,27 @@ func cmdLintSpec(args []string) int {
 			return lintFail(err)
 		}
 		fds = append(fds, bf...)
+		if conflicts, err = runner.ScopeConflicts(*project, sha, sp); err != nil {
+			return lintFail(err)
+		}
+		if advisory, err = runner.AdvisoryLint(*project, sha, sp); err != nil {
+			fmt.Printf("lint: advisory lint skipped: %v\n", err)
+		}
 	}
 	for _, f := range fds {
 		fmt.Println(f.String())
 	}
-	if len(fds) > 0 {
-		fmt.Fprintf(os.Stderr, "gosplan lint-spec: %d finding(s) in %s\n  %s\n", len(fds), dir, speclint.Fix)
+	for _, c := range conflicts {
+		fmt.Println(c.String())
+	}
+	for _, a := range advisory {
+		fmt.Printf("lint: %s\n", a)
+	}
+	if n := len(fds) + len(conflicts); n > 0 {
+		fmt.Fprintf(os.Stderr, "gosplan lint-spec: %d finding(s) in %s\n", n, dir)
+		if len(fds) > 0 {
+			fmt.Fprintf(os.Stderr, "  %s\n", speclint.Fix)
+		}
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "gosplan lint-spec: %s: clean (%d tasks)\n", dir, len(sp.Tasks))

@@ -1,0 +1,3 @@
+deps = ["1.a"]
+scope = ["migrations/601_*.sql", "src/migrate.rs", "tests/listing_fees.rs"]
+allow_new_protected = true

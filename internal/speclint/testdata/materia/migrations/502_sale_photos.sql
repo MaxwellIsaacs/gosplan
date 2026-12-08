@@ -1,0 +1,1 @@
+CREATE TABLE sale_photos (id INTEGER PRIMARY KEY, sale_id INTEGER);
