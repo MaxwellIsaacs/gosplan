@@ -1,3 +1,5 @@
 /gosplan
 /.nightrunner/
 /result*
+/.claude/
+/.worktrees/
