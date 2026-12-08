@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/attest"
@@ -93,18 +95,38 @@ func cmdAttest(args []string) int {
 	return exitPass
 }
 
+// levelList is a repeatable string flag.
+type levelList []string
+
+func (l *levelList) String() string     { return strings.Join(*l, ",") }
+func (l *levelList) Set(v string) error { *l = append(*l, v); return nil }
+
 // cmdVerifyAttestation implements `gosplan verify-attestation`. Offline only.
+// Besides the signature (SLSA VSA "How to verify" step 1) and predicateType
+// (step 3), it checks the subject (step 2, --tree), the verifier (step 4,
+// --verifier, gosplan's own by default), resourceUri (step 5, --resource-uri),
+// verificationResult PASSED (step 6, unless --allow-failed) and
+// verifiedLevels (step 7, --level).
 func cmdVerifyAttestation(args []string) int {
 	fs := flag.NewFlagSet("verify-attestation", flag.ContinueOnError)
 	envPath := fs.String("envelope", "", "envelope file")
 	pubPath := fs.String("pubkey", "", "public key file")
-	tree := fs.String("tree", "", "require the statement to be about this git tree SHA")
+	tree := fs.String("tree", "", "require the statement to be about this git tree SHA (SLSA step 2: subject)")
 	asJSON := fs.Bool("json", false, "print the summary as JSON")
+	allowFailed := fs.Bool("allow-failed", false, "accept a FAILED statement, to inspect it (SLSA step 6: verificationResult must be PASSED)")
+	verifier := fs.String("verifier", attest.VerifierID, "expected verifier.id (SLSA step 4: verifier)")
+	resourceURI := fs.String("resource-uri", "", "expected resourceUri, checked when given (SLSA step 5: resourceUri)")
+	var levels levelList
+	fs.Var(&levels, "level", "required entry of verifiedLevels, repeatable (SLSA step 7: verifiedLevels)")
 	if err := fs.Parse(args); err != nil {
 		return exitError
 	}
 	if *envPath == "" || *pubPath == "" {
 		fmt.Fprintln(os.Stderr, "gosplan verify-attestation: --envelope and --pubkey are required")
+		return exitError
+	}
+	if *verifier == "" {
+		fmt.Fprintln(os.Stderr, "gosplan verify-attestation: --verifier must not be empty")
 		return exitError
 	}
 	pub, err := attest.LoadPublicKey(*pubPath)
@@ -117,24 +139,44 @@ func cmdVerifyAttestation(args []string) int {
 		fmt.Fprintln(os.Stderr, "gosplan verify-attestation:", err)
 		return exitError
 	}
-	sum, err := attest.Verify(context.Background(), pub, env, attest.Expect{TreeSHA: *tree})
+	want := attest.Expect{
+		TreeSHA:     *tree,
+		Result:      "PASSED",
+		VerifierID:  *verifier,
+		ResourceURI: *resourceURI,
+		Levels:      levels,
+	}
+	if *allowFailed {
+		want.Result = ""
+	}
+	sum, err := attest.Verify(context.Background(), pub, env, want)
+	var unmet *attest.UnmetError
+	failures := []string{}
 	if err != nil {
-		fmt.Printf("INVALID: %v\n", err)
-		return exitFail
+		if !errors.As(err, &unmet) {
+			if *asJSON {
+				return printJSON(map[string]any{"valid": false, "ok": false, "failures": []string{err.Error()}}, exitFail)
+			}
+			fmt.Printf("INVALID: %v\n", err)
+			return exitFail
+		}
+		failures = unmet.Failures
+	}
+	code := exitPass
+	if len(failures) > 0 {
+		code = exitFail
 	}
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(map[string]any{
-			"valid": true, "result": sum.Result, "tree_sha": sum.TreeSHA, "commit_sha": sum.CommitSHA,
+		return printJSON(map[string]any{
+			"valid": true, "ok": len(failures) == 0, "failures": failures,
+			"result": sum.Result, "tree_sha": sum.TreeSHA, "commit_sha": sum.CommitSHA,
 			"verifier": sum.VerifierID, "time_verified": sum.TimeVerified.Format(time.RFC3339),
 			"levels": sum.Levels, "extension": sum.Extension, "key_id": sum.KeyID,
 			"meaning": attest.Meaning,
-		}); err != nil {
-			fmt.Fprintln(os.Stderr, "gosplan verify-attestation: encode:", err)
-			return exitError
-		}
-		return exitPass
+		}, code)
+	}
+	for _, f := range failures {
+		fmt.Printf("REJECTED: %s\n", f)
 	}
 	fmt.Printf("result:   %s\ntree:     %s\ncommit:   %s\nverifier: %s\ntime:     %s\nkey id:   %s\nlevels:\n",
 		sum.Result, sum.TreeSHA, sum.CommitSHA, sum.VerifierID, sum.TimeVerified.Format(time.RFC3339), sum.KeyID)
@@ -142,5 +184,17 @@ func cmdVerifyAttestation(args []string) int {
 		fmt.Printf("  %s\n", l)
 	}
 	fmt.Println(attest.Meaning)
-	return exitPass
+	return code
+}
+
+// printJSON writes v as one indented JSON object on stdout and returns code,
+// or exitError if encoding fails.
+func printJSON(v any, code int) int {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan verify-attestation: encode:", err)
+		return exitError
+	}
+	return code
 }

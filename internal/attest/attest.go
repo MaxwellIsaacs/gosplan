@@ -435,8 +435,22 @@ func ReadEnvelope(path string) (*dsse.Envelope, error) {
 
 // --- verification ---
 
-// Expect holds optional checks.
-type Expect struct{ TreeSHA string }
+// Expect holds optional consumer checks, numbered after the "How to verify"
+// steps of SLSA VSA v1.1. The zero Expect checks nothing beyond the signature
+// and structure; a consumer sets what it requires.
+type Expect struct {
+	TreeSHA     string   // gitTree subject (step 2); "" = not checked
+	Result      string   // verificationResult (step 6); "" = not checked
+	VerifierID  string   // verifier.id (step 4); "" = not checked
+	ResourceURI string   // resourceUri (step 5); "" = not checked
+	Levels      []string // each must be in verifiedLevels (step 7)
+}
+
+// UnmetError is a valid statement that does not say what the consumer
+// required. Failures are human-readable, one per unmet expectation.
+type UnmetError struct{ Failures []string }
+
+func (e *UnmetError) Error() string { return strings.Join(e.Failures, "; ") }
 
 // Summary is what a valid envelope says. See Meaning for what that is worth.
 type Summary struct {
@@ -444,6 +458,7 @@ type Summary struct {
 	TreeSHA      string
 	CommitSHA    string
 	VerifierID   string
+	ResourceURI  string
 	TimeVerified time.Time
 	Levels       []string
 	Extension    map[string]any
@@ -451,7 +466,10 @@ type Summary struct {
 }
 
 // Verify checks the signature with pub, then payloadType, statement type,
-// predicateType, the gitTree subject, and want. Any failure is an error.
+// predicateType, the gitTree subject, and want. A signature or structure
+// failure is a plain error. A valid statement that does not meet want's
+// Result, VerifierID, ResourceURI or Levels returns the filled Summary and an
+// *UnmetError listing every unmet expectation.
 func Verify(ctx context.Context, pub ed25519.PublicKey, env *dsse.Envelope, want Expect) (Summary, error) {
 	var sum Summary
 	if env == nil {
@@ -523,6 +541,7 @@ func Verify(ctx context.Context, pub ed25519.PublicKey, env *dsse.Envelope, want
 	}
 	sum.Result = p.VerificationResult
 	sum.VerifierID = p.GetVerifier().GetId()
+	sum.ResourceURI = p.GetResourceUri()
 	if p.TimeVerified != nil {
 		sum.TimeVerified = p.TimeVerified.AsTime()
 	}
@@ -530,5 +549,35 @@ func Verify(ctx context.Context, pub ed25519.PublicKey, env *dsse.Envelope, want
 	if m, ok := st.Predicate.AsMap()[ExtensionKey].(map[string]any); ok {
 		sum.Extension = m
 	}
+	if failures := unmet(sum, want); len(failures) > 0 {
+		return sum, &UnmetError{Failures: failures}
+	}
 	return sum, nil
+}
+
+// unmet lists the expectations in want that sum does not meet.
+func unmet(sum Summary, want Expect) []string {
+	var f []string
+	if want.Result != "" && sum.Result != want.Result {
+		f = append(f, fmt.Sprintf("verificationResult is %s, want %s", sum.Result, want.Result))
+	}
+	if want.VerifierID != "" && sum.VerifierID != want.VerifierID {
+		f = append(f, fmt.Sprintf("verifier.id is %s, want %s", sum.VerifierID, want.VerifierID))
+	}
+	if want.ResourceURI != "" && sum.ResourceURI != want.ResourceURI {
+		f = append(f, fmt.Sprintf("resourceUri is %s, want %s", sum.ResourceURI, want.ResourceURI))
+	}
+	for _, l := range want.Levels {
+		found := false
+		for _, have := range sum.Levels {
+			if have == l {
+				found = true
+				break
+			}
+		}
+		if !found {
+			f = append(f, "verifiedLevels lacks "+l)
+		}
+	}
+	return f
 }
