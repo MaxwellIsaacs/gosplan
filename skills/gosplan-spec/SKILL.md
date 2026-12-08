@@ -218,7 +218,7 @@ Guidelines:
       compiles, the wire type round-trips), never what the stub *prints or
       returns*. A test that checks a "not built yet" message, exit code or
       zero value blocks the task that replaces the stub, because that task
-      cannot edit the test. (OPERATION_FREQUENT_WIND: `TestFndDispatch`
+      cannot edit the test. (One run's `TestFndDispatch`
       pinned 13 stubs' stderr and blocked 7 wave-2 tasks at once.)
    b. **Concurrent tasks never assert each other's output.** If two tasks
       have no dependency path between them, neither one's tests may depend
@@ -236,7 +236,7 @@ Guidelines:
       501, its detail); assert only that the route is registered (it is in
       the OpenAPI document, the handler exists)." A stub may be exercised
       only by a test the owning task is allowed to replace: one it writes
-      itself, in its own scope. (OPERATION_DRAGOON: 1.a wrote
+      itself, in its own scope. (In one run 1.a wrote
       `tests/foundation_api.rs::stubs_return_501_with_owner`, pinning
       `GET /api/v1/market/overview` to 501 `"3.a"`; 3.a, told to implement
       the route, blocked six times across two runs.)

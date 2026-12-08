@@ -42,12 +42,12 @@ All of these, every time:
    `gosplan run` checks this itself (base gates): before a new run or a
    continuation it runs every `[verify]` command once in a clean export of
    the base (no `.git`, fresh `HOME`) and exits 2 if
-   - a gate fails at the base (a Citadel run had 171 ruff errors at its
+   - a gate fails at the base (one run had 171 ruff errors at its
      base; task 1.a failed verify for 48 minutes for errors it did not
      write). Fix: commit the fix to the base and relaunch, or correct the
      command in `nightrunner.toml`;
    - a gate passes but takes longer than its `[verify.timeouts]` value
-     (Citadel: `test_seconds = 400`, the suite took about 620s, every task
+     (one run: `test_seconds = 400`, the suite took about 620s, every task
      timed out). Fix: set the timeout the message names (1.5x the measured
      time). Over two thirds of the timeout is a WARNING: raise it, verifies
      run while other workers load the machine.
@@ -76,12 +76,12 @@ All of these, every time:
    differs from your login shell's:
    - `command -v claude && claude --version`: the `claude` gosplan will
      exec must accept `--permission-mode bypassPermissions` and
-     `--output-format stream-json`. An old one (a PLUNDER run found 0.2.109
+     `--output-format stream-json`. An old one (one run found 0.2.109
      on PATH) dies on the flags in every attempt.
    - The first word of every `[verify]` command resolves: `command -v nix`,
      `command -v go`, and so on. If one is missing anyway, the first verify
      that hits exit 127 halts the run `environment` with the attempt
-     refunded (a PLUNDER run once lost about 3 hours to this before).
+     refunded (one run lost about 3 hours to this before the halt existed).
 7. **Headroom.** Each task gets a full worktree plus cold build caches, and
    `budget.jsonl`/`events.jsonl` keep growing. Check free disk and RAM for
    `--max-parallel` workers plus their verifies. Preflight refuses a new
@@ -90,7 +90,7 @@ All of these, every time:
    in this project's task worktrees) free, and names the `--max-parallel`
    that would fit. With no build cache seen yet (first run, or a shared
    target dir outside the worktrees) only the fixed `--min-free-disk` (3G)
-   applies: set it to your policy then (the PLUNDER runs needed 12+ GB).
+   applies: set it to your policy then (one Rust project's runs needed 12+ GB).
    While running, a run still halts `disk_low` under `--min-free-disk`
    before its logs tear.
    Reclaim first with `gosplan clean --project <proj>` (dry run; `--yes`
@@ -191,7 +191,7 @@ The halt reason in the log or report names what stopped the run
   prompt. Check first with `--dry-run --continue <ID>` or
   `gosplan lint-spec --spec <op> --project <proj> --on-run <ID>`.
 - **Stale run** (the row says `running` but the orchestrator died: a kill
-  -9, an OOM, a reboot; Dragoon 63cc). `gosplan status` shows `running
+  -9, an OOM, a reboot). `gosplan status` shows `running
   (stale: orchestrator gone ...)` and preflight notes it. Resume it with
   `--run <ID>` if its run directory is intact; otherwise `--continue <ID>`
   marks it halted (`orchestrator_dead`), reaps the workers it left behind,

@@ -18,8 +18,7 @@ Install into a profile:
 nix profile install github:MaxwellIsaacs/gosplan
 ```
 
-The `github:` forms need the flake on that GitHub repository; until this
-branch is pushed and merged they cannot work. From a checkout the same things are `nix run .# -- version --json` and
+The `github:` forms read the flake from that GitHub repository. From a checkout the same things are `nix run .# -- version --json` and
 `nix profile install .#gosplan`.
 
 NixOS module, one complete example (budget setting and a canary):
@@ -170,7 +169,7 @@ nix develop -c bash -c 'gofmt -l . ; go vet ./... && go test -race -count=1 ./..
 ## Checks
 
 `nix flake check` builds all of these. Times are from one run on the
-maintainer's ThinkPad (`nixos`, Intel i5-5300U, 4 cores, 7.5 GB RAM), with
+maintainer's laptop (Intel i5-5300U, 4 cores, 7.5 GB RAM), with
 `--cores 2 -j 1`, each check forced to rebuild (`nix build
 .#checks.x86_64-linux.<name> --rebuild`) with its inputs already in the
 store.

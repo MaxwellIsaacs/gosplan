@@ -384,7 +384,7 @@ question the prompt did not answer, or pointing at a contradiction in the
 spec. Instead of editing the prompt, you can answer it:
 
 ```
-gosplan unblock --project DIR --run <halted run> --task 2.c --answer "Write the marker under ~/.claude-hop, not ~/.claude."
+gosplan unblock --project DIR --run <halted run> --task 2.c --answer "Write the marker under ~/.config/app, not ~/.cache."
 gosplan unblock --project DIR --run <halted run> --task 2.c --answer-file answer.md   # or - for stdin
 gosplan run --spec DIR --project DIR --continue <halted run>
 ```

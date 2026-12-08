@@ -1,5 +1,5 @@
 # nightrunner.toml for OPERATION_IRONCLAD. Already committed on the run base
-# branch `ironclad/base` of the thinkpad repo ~/devdev/nightrunner-go (the
+# branch `ironclad/base` of the repository the run was launched in (the
 # README says how it got there). Kept here as the record.
 #
 # gosplan verify reads it from the base commit, never from a worker's tree,

@@ -478,7 +478,7 @@ later launch uses another source. It holds names, never values.
 - **Resume** (`--run ID`) reads the file. Resuming with a different mode than
   the run started with is refused (exit 2, the message names both modes). The
   other fields come from the resuming invocation's flags and the file is
-  rewritten. A run directory without the file (a run from before IRONCLAD)
+  rewritten. A run directory without the file (a run from before the sandbox)
   resumes as `off`. `--continue` and `--on-run` start a new run and follow the
   new run's flags.
 
