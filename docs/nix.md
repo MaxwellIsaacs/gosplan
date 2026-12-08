@@ -188,6 +188,15 @@ start with `#!/usr/bin/env bash` and the Nix build sandbox has no
 `/usr/bin/env`. That needs unprivileged user namespaces in the builder; if
 they are missing the check fails with one line saying so.
 
+The worker sandbox's own tests need a real host. Inside the build sandbox
+the ones that only need a missing tool (`pasta`, `nft`, `systemd-run`,
+`claude`) skip themselves, and `checks.test` skips ten more by name
+(`hostOnly` in `flake.nix`: seven conformance tests and three of
+`internal/sandbox`) that need the pasta network, a systemd scope, a host
+socket or an unnested PID namespace. `nix flake check` therefore does not
+prove the sandbox. `go test ./...` and `conformance/run.sh` on a host with
+`bwrap`, `pasta`, `nft` and `systemd-run` do.
+
 ## Not covered
 
 - No service. The module installs wrappers and a config file; it does not

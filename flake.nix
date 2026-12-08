@@ -169,7 +169,14 @@
               echo "checks.test needs unprivileged user namespaces in the Nix build sandbox" >&2
               exit 1
             fi
-            "''${sandbox[@]}" go test -count=1 -timeout 30m ./...
+            # Ten sandbox tests need a real host and cannot pass in the Nix
+            # build sandbox, nested in the bwrap above: the pasta network
+            # (pasta, nft), systemd scopes, a host socket to hide, a PID
+            # namespace of their own to kill, ps, and a build dir that is
+            # not visible. They run on a host: `go test ./...` and
+            # conformance/run.sh (docs/nix.md, Checks).
+            hostOnly='^(TestIroncladNoHostSockets|TestIroncladNetNoInbound|TestIroncladVerifyNetPasta|TestIroncladVerifyKillsEscapedChild|TestIroncladNetPastaBlocksHost|TestIroncladTasksLimit|TestSandboxKillsEscapedChild|TestProbeViewHidden|TestProbeViewNewSession|TestProbeKillBwrapSIGKILL)$'
+            "''${sandbox[@]}" go test -count=1 -timeout 30m -skip "$hostOnly" ./...
             runHook postCheck
           '';
         });
