@@ -197,7 +197,10 @@ func TestProbeViewNewSession(t *testing.T) {
 
 func TestProbeViewNoSockets(t *testing.T) {
 	p := testProfile(t)
-	out := probeMust(t, p, `find / \( -path /proc -o -path /sys -o -path /nix/store -o -path /usr \) -prune -o -type s -print`)
+	// find exits 1 for a directory it may not read (root-only /etc/ssl/private
+	// or /opt/containerd on some hosts); a socket there is out of reach too.
+	// Any other status (find missing, a bad expression) still fails.
+	out := probeMust(t, p, `find / \( -path /proc -o -path /sys -o -path /nix/store -o -path /usr \) -prune -o -type s -print 2>/dev/null; [ $? -le 1 ]`)
 	if strings.TrimSpace(out) != "" {
 		t.Fatalf("sockets in view:\n%s", out)
 	}
