@@ -36,6 +36,7 @@ var commands = map[string]func(args []string) int{
 	"version":            cmdVersion,
 	"run":                cmdRun,               // cmd_run.go
 	"status":             cmdStatus,            // cmd_status.go
+	"stats":              cmdStats,             // cmd_stats.go
 	"unblock":            cmdUnblock,           // cmd_unblock.go
 	"clean":              cmdClean,             // cmd_clean.go
 	"keygen":             cmdKeygen,            // cmd_attest.go
@@ -102,6 +103,7 @@ func usage() {
   gosplan replay --log FILE --state FILE --check [--budget-log FILE]
   gosplan run --spec DIR --project DIR [--state-dir DIR] [--max-parallel N] [--max-attempts N] [--attest-key FILE] ...
   gosplan status [--project DIR | --state-dir DIR] [--run ID] [--json]
+  gosplan stats [--project DIR | --state-dir DIR] [--json]
   gosplan unblock [--project DIR | --state-dir DIR] [--run ID] --task ID (--answer TEXT | --answer-file FILE) [--force]
   gosplan lint-spec --spec DIR [--project DIR [--base REF]] [--on-run RUN [--state-dir DIR]]
   gosplan clean [--project DIR | --state-dir DIR] [--yes] [--older-than DUR] [--run ID] [--caches-only] [--into REF ...] [--json]

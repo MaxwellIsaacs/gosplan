@@ -45,6 +45,7 @@ type Report struct {
 	Notes             []string `json:"notes"`
 	Budget            *Budget  `json:"budget,omitempty"`
 	Sandbox           *Sandbox `json:"sandbox,omitempty"`
+	Metrics           *Metrics `json:"metrics,omitempty"`
 }
 
 // Task is one task of the run.
@@ -178,6 +179,9 @@ func Build(ctx context.Context, s *state.Store, run string, now time.Time) (Repo
 		})
 	}
 	if r.Budget, err = BuildBudget(ctx, s, run, now); err != nil {
+		return Report{}, err
+	}
+	if r.Metrics, err = BuildMetrics(ctx, s, run, runDirOf(s, run)); err != nil {
 		return Report{}, err
 	}
 	return r, nil
