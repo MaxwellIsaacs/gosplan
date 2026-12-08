@@ -178,7 +178,11 @@ func TestRunE2ETamperOwnStatusPassed(t *testing.T) {
 // same new file. Before: complete, exit 0, 1.b silently left out.
 func TestRunE2EIntegrationConflictHalts(t *testing.T) {
 	f := newAdvFix(t, "(1.a || 1.b)", "1.a", "1.b")
-	res := f.run("ADV_MODE=conflict")
+	// --skip-preflight: this test is about the conflict integration finds.
+	// Both tasks share tests/** and write tests/shared.txt, which preflight
+	// refuses up front as a guaranteed conflict (OPERATION_TOUCHSTONE
+	// TC-SCOPE-CONFLICT).
+	res := f.runArgs([]string{"--skip-preflight"}, "ADV_MODE=conflict")
 	if res.code != 1 || !strings.Contains(res.stderr, "halted (integration_conflict: task 1.b") ||
 		!strings.Contains(res.stderr, "tests/shared.txt") {
 		t.Fatalf("want exit 1, integration_conflict naming 1.b and tests/shared.txt; got %d\n%s", res.code, res.stderr)
