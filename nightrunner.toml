@@ -1,12 +1,15 @@
-# nightrunner.toml for OPERATION_IRONCLAD. Already committed on the run base
-# branch `ironclad/base` of the repository the run was launched in (the
-# README says how it got there). Kept here as the record.
+# nightrunner.toml for OPERATION_TOUCHSTONE (~/specs/OPERATION_TOUCHSTONE),
+# committed on the run base branch `touchstone/base`. Kept in the spec dir
+# as nightrunner.toml.example.
 #
 # gosplan verify reads it from the base commit, never from a worker's tree,
 # and no task may change it (it is a locked path). Every command runs in a
 # clean export of the task's commits: no .git, a fresh HOME, cold caches.
 # Under a fresh HOME `nix shell` re-fetches the nixpkgs registry entry and Go
-# starts with empty caches: the timeouts allow for that on a 4-core box.
+# starts with empty caches. Commands and timeouts are OPERATION_IRONCLAD's,
+# which ran on the same 4-core, 7.5 GB thinkpad: that is their basis. The
+# conformance suite grew by 22 tests (TC-*); on the desktop (8 cores) a
+# one-pass run went from 6m01s to 6m24s.
 
 [verify]
 # Unit tests (race) and then the conformance suite against RED.md:
@@ -17,9 +20,12 @@
 test = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git nixpkgs#sqlite nixpkgs#bubblewrap nixpkgs#passt nixpkgs#nftables -c bash -c 'gofmt -l . ; go vet ./... && GOMEMLIMIT=2GiB go test -race -p 2 -count=1 $(go list ./... | grep -v /conformance) && { conformance/run.sh --repeat 1; rc=$?; [ $rc = 0 ] || [ $rc = 3 ]; }'"
 lint = "nix shell nixpkgs#go nixpkgs#gcc nixpkgs#git -c bash -c '! gofmt -l . | tee /dev/stderr | grep -q . && CGO_ENABLED=0 go build -o /dev/null ./cmd/...'"
 build = "if [ -e flake.nix ]; then nix build .#gosplan --no-link --cores 2 -j 1; fi"
-# The ratchet (scripts/ironclad-gate.sh, locked): a no-op until -sandbox
-# defaults to on; from then on every SB-* and IC-* conformance test must pass.
-custom = ["bash scripts/ironclad-gate.sh"]
+# Ratchets (both locked):
+# - scripts/ironclad-gate.sh (OPERATION_IRONCLAD): -sandbox defaults to on,
+#   so every SB-* and IC-* conformance test must pass.
+# - scripts/touchstone-gate.sh: a no-op until scripts/demo-tamper.sh exists
+#   (only task 3.a may create it); from then on every TC-* test must pass.
+custom = ["bash scripts/ironclad-gate.sh", "bash scripts/touchstone-gate.sh"]
 
 [verify.timeouts]
 test_seconds = 3600
@@ -29,18 +35,40 @@ custom_seconds = 2700
 
 [verify.locked]
 # Added to gosplan's default locks (nightrunner.toml, .gitattributes,
-# .mcp.json, .claude/**, CLAUDE.md). internal/verify/exec.go and verify.go
-# and internal/verifyexec/verifyexec.go are deliberately NOT locked: task 2.e
-# changes them (verify.go: one three-line edit). Task scopes keep every other
-# task out of them except 3.a (integration); review their diff by hand.
+# .mcp.json, .claude/**, CLAUDE.md). Changes from IRONCLAD's list:
+# - internal/attest/** is no longer locked: task 1.b must change
+#   internal/attest/attest.go (Expect, Summary). attest_test.go stays
+#   protected by the default **/*_test.go. Review attest.go by hand.
+# - added: internal/verify/verify.go (no task changes the verifier; 1.e
+#   reuses its cache and export helpers without editing it),
+#   internal/wsclone/**, internal/sandbox/net.go and seccomp*.go (no task
+#   changes the workspace, network or seccomp code; locking them keeps 3.a's
+#   broad scope out), internal/state/schema_v2.sql (no task changes the
+#   schema; schema.sql was already locked), .github/** (the public CI gate;
+#   CI-only commits may land upstream meanwhile), and
+#   scripts/touchstone-gate.sh (the ratchet).
+# - deliberately NOT locked: internal/verifyexec/verifyexec.go (1.e adds
+#   Exec.CacheDir: the verify cache; Args stays cache-free and its protected
+#   test pins that) and internal/sandbox/cred.go (2.a adds a typed error for
+#   a token too close to expiry). Their tests stay protected. Review both
+#   diffs by hand.
+# - unchanged: internal/reconcile/resume.go stays locked (2.a puts its
+#   resume message in internal/runner/runner.go; resume's re-verification
+#   keeps using the uncached Config.Verifier); internal/verify/exec.go and
+#   basegates.go stay unlocked (1.e refactors runCommand and adds RunGates;
+#   review the diff by hand).
 paths = [
   "internal/gitx/**", "internal/events/**", "cmd/gosplan/eventlog.go",
   "testdata/golden/**", "conformance/**", "go.work", "go.mod", "go.sum",
-  "internal/core/**", "internal/state/schema.sql",
+  "internal/core/**", "internal/state/schema.sql", "internal/state/schema_v2.sql",
   "internal/reconcile/memory.go", "internal/reconcile/resume.go",
-  "internal/attest/**", "flake.nix", "flake.lock",
+  "flake.nix", "flake.lock",
   "internal/verify/config.go", "internal/verify/testdata/**",
-  "scripts/ironclad-gate.sh",
+  "internal/verify/verify.go",
+  "internal/wsclone/**",
+  "internal/sandbox/net.go", "internal/sandbox/seccomp*.go",
+  "scripts/ironclad-gate.sh", "scripts/touchstone-gate.sh",
+  ".github/**",
   # Agent configuration anywhere in the tree feeds the operator's later
   # interactive sessions (the defaults lock only the root copies).
   "**/CLAUDE.md", "**/AGENTS.md", "**/.claude/**", "**/.mcp.json",
@@ -50,7 +78,7 @@ paths = [
 max_attempts = 2
 
 [tests]
-location_hint = "Go tests next to the code in new files (internal/<pkg>/*_test.go, cmd/gosplan/*_test.go); black-box suite conformance/*_test.go is locked and is the target (sandbox_test.go SB-*, ironclad_test.go IC-*)"
+location_hint = "Go tests next to the code in new files named in your scope (internal/<pkg>/<name>*_test.go, cmd/gosplan/<name>*_test.go); the black-box suite conformance/touchstone_test.go (TC-*) is locked and is the target"
 audit_globs = ["**/*_test.go"]
 
 [handoff]
