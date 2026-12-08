@@ -28,6 +28,11 @@ jobs:
           # (bwrap, pasta need them) and confines pasta.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo aa-teardown >/dev/null 2>&1 || true
+          # pasta mode refuses a loopback resolver (docs/sandbox.md): the
+          # runner's resolv.conf points at systemd-resolved's 127.0.0.53
+          # stub, so point it at the upstream servers resolved uses.
+          sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+          grep nameserver /etc/resolv.conf
           # systemd-run --user (the sandbox's limits) needs a user manager.
           sudo loginctl enable-linger "$(id -un)"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
