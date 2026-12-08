@@ -18,6 +18,9 @@ type AttemptStart struct {
 	Run, Task, SessionID, Model, Owner, StreamPath string
 	BaseSHA, Branch                                string
 	Nonce                                          string // GOSPLAN_ATTEMPT_NONCE, recorded in the lease before launch
+	// ArgvSHA256 is the launch event's argv_sha256: the sha256 of the
+	// worker's claude argv (before any sandbox wrapping), NUL-joined.
+	ArgvSHA256 string
 }
 
 // NextAttempt is the number the task's next attempt gets: one more than
@@ -81,7 +84,7 @@ func StartAttempt(tx *sql.Tx, now time.Time, a AttemptStart) (core.AttemptRef, e
 		return core.AttemptRef{}, fmt.Errorf("state: start attempt %s/%s: %w", a.Run, a.Task, err)
 	}
 	if err := AppendEvent(tx, now, a.Run, a.Task, events.Launch, events.LaunchData{
-		Attempt: n, Model: a.Model, SessionID: a.SessionID, BaseSHA: a.BaseSHA, Branch: a.Branch,
+		Attempt: n, Model: a.Model, SessionID: a.SessionID, BaseSHA: a.BaseSHA, Branch: a.Branch, ArgvSHA256: a.ArgvSHA256,
 	}); err != nil {
 		return core.AttemptRef{}, err
 	}

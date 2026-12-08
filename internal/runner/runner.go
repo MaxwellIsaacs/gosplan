@@ -522,6 +522,10 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		if err := store.ImportRunFrom(ctx, run, opt.Project, base, sp, cont); err != nil {
 			return Outcome{}, err
 		}
+		// Workers get their prompts from this snapshot only (prompts.go).
+		if err := snapshotPrompts(filepath.Join(opt.StateDir, "runs", run), sp); err != nil {
+			return Outcome{}, fmt.Errorf("run %s: %w", run, err)
+		}
 		if err := store.ImportBudgetTasks(ctx, run, sp); err != nil {
 			return Outcome{}, err
 		}
@@ -547,7 +551,8 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			return Outcome{}, err
 		}
 		if got != sp.ContentSHA256 {
-			return Outcome{}, fmt.Errorf("run %s: spec changed since import (stored %s, now %s)", run, short(got), short(sp.ContentSHA256))
+			return Outcome{}, fmt.Errorf("run %s: spec changed since import (stored %s, now %s): %s", run, short(got), short(sp.ContentSHA256),
+				promptChanges(filepath.Join(opt.StateDir, "runs", run), sp))
 		}
 		rr, err := store.GetRun(ctx, run)
 		if err != nil {
@@ -592,6 +597,16 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		if rr, err := store.GetRun(ctx, run); err == nil && reconcile.Ended(rr.Status) {
 			return Outcome{}, fmt.Errorf("run %s ended (%s) while this resume was starting; follow its continuation: gosplan run --spec %s --project %s --continue %s",
 				run, rr.Status, opt.SpecDir, opt.Project, run)
+		}
+		// A run created before prompt snapshots: its spec is byte-identical
+		// to its import (the hash check above passed), so snapshot it now.
+		if _, ok, err := readPromptIndex(runDir); err != nil {
+			return Outcome{}, fmt.Errorf("run %s: %w", run, err)
+		} else if !ok {
+			if err := snapshotPrompts(runDir, sp); err != nil {
+				return Outcome{}, fmt.Errorf("run %s: %w", run, err)
+			}
+			fmt.Fprintf(opt.Stderr, "gosplan run: run %s: prompts snapshotted on resume (created before snapshots)\n", run)
 		}
 	}
 	if err := writeSandboxRecord(runDir, newSandboxRecord(opt)); err != nil {
@@ -662,6 +677,12 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 	}()
 	var mut sync.WaitGroup
 	cfg := buildConfig(opt, sp, store, run, runDir, key, &mut, win)
+	if opt.sandboxOn() && opt.SandboxOpts.Credential == CredentialToken {
+		// A credential too short to launch with parks new attempts instead
+		// of spending them on start failures (credpark.go).
+		cp := newCredPark(ctx, credOptions(opt), credRefresh(opt, runDir, store), opt.SandboxOpts.CredentialRecheck, opt.Stderr)
+		cfg.LaunchReady = cp.ready
+	}
 	if gate != nil {
 		cfg.Budget = gate
 	}
@@ -780,15 +801,18 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 		Now:           store.Now,
 		// The operator's answer to a blocker (`gosplan unblock`), copied into
 		// this run's dir when a continuation was created; none otherwise.
+		// The task text comes from the run's prompt snapshot (prompts.go),
+		// never from the spec dir.
 		BuildPrompt: func(t state.TaskRow, attempt int, lastFailure string) (string, error) {
-			a, ok, err := ReadAnswer(runDir, t.ID)
+			body, err := snapshotPrompt(runDir, t.ID)
 			if err != nil {
 				return "", err
 			}
-			if !ok {
-				return reconcile.DefaultPrompt(t, attempt, lastFailure)
+			a, _, err := ReadAnswer(runDir, t.ID)
+			if err != nil {
+				return "", err
 			}
-			return reconcile.PromptWithAnswer(t, attempt, lastFailure, a.BlockedReason, a.Answer)
+			return reconcile.PromptWithAnswerBody(t, body, attempt, lastFailure, a.BlockedReason, a.Answer), nil
 		},
 		Model: func(n int) string {
 			if n <= 1 {

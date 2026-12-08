@@ -311,6 +311,8 @@ func sandboxFlags(fs *flag.FlagSet, o *runner.Options) *string {
 	fs.Var((*sandboxMulti)(&s.Env), "sandbox-env", "NAME: pass this variable of gosplan's environment to workers, when set (repeatable)")
 	fs.StringVar(&s.Credential, "sandbox-credential", d.Credential, "token|none: the one inference credential a worker gets")
 	fs.DurationVar(&s.TokenMinLife, "sandbox-token-min-life", d.TokenMinLife, "a credentials-file token must be valid this long at launch (policy)")
+	fs.DurationVar(&s.CredentialRecheck, "sandbox-credential-recheck", d.CredentialRecheck, "how often a run waiting for a credential with enough life re-reads the credential source; "+
+		"while it waits no attempt is spent (policy)")
 	fs.StringVar(&s.Net, "sandbox-net", d.Net, "auto|pasta|none|host: worker network (auto never falls back to host)")
 	fs.StringVar(&s.VerifyNet, "sandbox-verify-net", d.VerifyNet, "same|pasta|none|host: network of verify commands and mutation runs")
 	fs.Var((*sandboxMulti)(&s.NetDeny), "sandbox-net-deny", "CIDR: also unreachable from the sandbox network (repeatable)")

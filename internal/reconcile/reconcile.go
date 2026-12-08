@@ -118,6 +118,11 @@ type Config struct {
 	// StallQuietMax caps the extra silence one api_retry line buys (spec
 	// §12.5), with or without a gate. Policy, not a measurement; default 15m.
 	StallQuietMax time.Duration
+	// LaunchReady, if set, is asked before every dispatch (outside any
+	// transaction: it may read files) whether a worker can be launched now.
+	// Not ready: the task stays pending with not_before = retryAt, no
+	// attempt row is made and nothing is charged. nil = always ready.
+	LaunchReady func(now time.Time) (ok bool, retryAt time.Time, why string)
 
 	bst *budgetRunState // run-wide budget/verifier state; New allocates it
 }
@@ -746,6 +751,15 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	if budgetHalted {
 		return Result{RequeueAfter: pollInterval}, nil // spec §13.4: no new attempt while a budget halt is set
 	}
+	if r.cfg.LaunchReady != nil {
+		// Asked before the transaction, never inside it (it may read files).
+		// Not ready parks the task (pending, not_before) without an attempt:
+		// every pending task meets the same check, so the run waits while
+		// its running tasks finish.
+		if ok, retryAt, _ := r.cfg.LaunchReady(r.cfg.Now()); !ok {
+			return r.parkNotReady(ctx, t.ID, retryAt)
+		}
+	}
 	sessionID, err := newUUID()
 	if err != nil {
 		return Result{}, err
@@ -759,6 +773,8 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	infraBlocked := false
 	var adm AdmitResult
 	refused := false
+	promptBlocked := false
+	var prompt, argvSHA string
 	err = r.apply(ctx, func(x *txn) error {
 		m := x.m.tasks[t.ID]
 		if m.Status != core.StatusPending || !depsPassed(x.m, *m) || (m.NotBefore != nil && m.NotBefore.After(x.now)) {
@@ -810,13 +826,39 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 				model = adm.Model
 			}
 		}
+		// The prompt and the worker argv are built here, inside the dispatch
+		// transaction, so their hash goes into the launch event StartAttempt
+		// appends. The argv depends on the attempt number (in the prompt)
+		// and on the model, both decided in this transaction (the budget
+		// gate can change the model and add argv), and not on the worktree:
+		// computing it here puts argv_sha256 in the existing launch event
+		// with no new event type, no change in event order or count and no
+		// schema change. Rejected: a second launch event (changes event
+		// counts tests check); moving StartAttempt after Prepare (the
+		// worktree would exist before its attempt row, and the locked
+		// resume.go cross-checks base_sha against the last launch event).
+		// The real request, built after Prepare, must hash the same.
+		var perr error
+		prompt, perr = r.cfg.BuildPrompt(*m, n, m.LastFailure)
+		if perr != nil {
+			// A prompt that cannot be built does not fix itself: block the
+			// task now, with no attempt, instead of burning infra attempts.
+			promptBlocked = true
+			reason := truncate("prompt: " + perr.Error())
+			if err := x.transition(t.ID, core.StatusPending, core.StatusBlocked, reason); err != nil {
+				return err
+			}
+			return x.update(t.ID, state.TaskUpdate{BlockedReason: &reason})
+		}
+		preview := r.cfg.BuildLaunch(*m, core.AttemptRef{Run: r.cfg.Run, Task: t.ID, Attempt: n}, prompt, sessionID, model, core.Prepared{})
+		argvSHA = ArgvSHA256(append(preview.Argv, adm.ExtraArgv...))
 		streamPath = filepath.Join(r.cfg.RunDir, "attempts", fmt.Sprintf("%s.%d.stream.jsonl", t.ID, n))
 		if err := x.transition(t.ID, core.StatusPending, core.StatusRunning, fmt.Sprintf("attempt %d", n)); err != nil {
 			return err
 		}
 		ref, err = state.StartAttempt(x.tx, x.now, state.AttemptStart{
 			Run: r.cfg.Run, Task: t.ID, SessionID: sessionID, Model: model, Owner: r.owner, StreamPath: streamPath,
-			BaseSHA: base, Branch: m.Branch, Nonce: nonce,
+			BaseSHA: base, Branch: m.Branch, Nonce: nonce, ArgvSHA256: argvSHA,
 		})
 		if err != nil {
 			return err
@@ -844,7 +886,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		}
 		return Result{RequeueAfter: adm.NotBefore.Sub(r.cfg.Now())}, nil
 	}
-	if infraBlocked {
+	if infraBlocked || promptBlocked {
 		r.addPending(snap, t.ID)
 		return Result{}, r.afterStep(ctx)
 	}
@@ -885,12 +927,16 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		}
 	}
 
-	prompt, err := r.cfg.BuildPrompt(t, ref.Attempt, t.LastFailure)
-	if err != nil {
-		return r.startFailed(ctx, snap, t, ref, err, false)
-	}
+	// The same prompt as the one hashed in the launch event; BuildPrompt is
+	// not called again.
 	req := r.cfg.BuildLaunch(t, ref, prompt, sessionID, model, wt)
 	req.Argv = append(req.Argv, adm.ExtraArgv...) // budget belts (spec §13.1)
+	if ArgvSHA256(req.Argv) != argvSHA {
+		return r.startFailed(ctx, snap, t, ref, errors.New("worker argv changed between the launch record and the launch"), false)
+	}
+	if err := writeClaudeArgv(r.cfg.RunDir, ref, req.Argv); err != nil {
+		return r.startFailed(ctx, snap, t, ref, err, false)
+	}
 	req.Env = withNonce(req.Env, nonce)
 	req.Ref = ref
 	req.StreamPath = streamPath
@@ -900,6 +946,10 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	if req.StderrPath == "" {
 		req.StderrPath = strings.TrimSuffix(streamPath, ".stream.jsonl") + ".stderr"
 	}
+	// A launch that passed LaunchReady can still fail here, e.g. a sandbox
+	// credential that crossed its minimum life between the check and the
+	// launch: that keeps the start_failed path (refunded, infra-counted).
+	// It needs the token to cross the threshold within that window.
 	h, err := r.cfg.Launcher.Launch(ctx, req)
 	if err != nil {
 		return r.startFailed(ctx, snap, t, ref, err, false)
@@ -941,6 +991,63 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		return Result{}, err
 	}
 	return Result{RequeueAfter: r.cfg.LeaseCheck}, nil
+}
+
+// writeClaudeArgv saves the worker's claude argv (the one argv_sha256
+// hashes, before any sandbox wrapping) as a JSON array in
+// <runDir>/attempts/<task>.<n>.claude-argv.json, mode 0600. Secrets reach a
+// worker through its environment, never its argv.
+func writeClaudeArgv(runDir string, ref core.AttemptRef, argv []string) error {
+	dir := filepath.Join(runDir, "attempts")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("save worker argv: %w", err)
+	}
+	b, err := json.Marshal(argv)
+	if err != nil {
+		return fmt.Errorf("save worker argv: %w", err)
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%s.%d.claude-argv.json", ref.Task, ref.Attempt))
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("save worker argv: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return fmt.Errorf("save worker argv: %w", err)
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		return fmt.Errorf("save worker argv: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("save worker argv: %w", err)
+	}
+	return nil
+}
+
+// parkNotReady is a dispatch LaunchReady refused: the task stays pending
+// with not_before = retryAt. No attempt row, nothing charged.
+func (r *Reconciler) parkNotReady(ctx context.Context, id string, retryAt time.Time) (Result, error) {
+	now := r.cfg.Now()
+	if !retryAt.After(now) {
+		retryAt = now.Add(time.Second)
+	}
+	err := r.apply(ctx, func(x *txn) error {
+		m := x.m.tasks[id]
+		if m == nil || m.Status != core.StatusPending {
+			return core.ErrConflict
+		}
+		nb := retryAt
+		p := &nb
+		return x.update(id, state.TaskUpdate{NotBefore: &p})
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	if err := r.afterStep(ctx); err != nil {
+		return Result{}, err
+	}
+	return Result{RequeueAfter: retryAt.Sub(r.cfg.Now())}, nil
 }
 
 // supervise runs the driver Supervisor (heartbeat + stall kill), stores the

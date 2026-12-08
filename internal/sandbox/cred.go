@@ -91,9 +91,21 @@ func (o CredOptions) fromEnv() (Credential, bool) {
 	return Credential{}, false
 }
 
-func expiryErr(exp time.Time) error {
-	return fmt.Errorf("sandbox credential: access token expires at %s; run \"claude setup-token\" and export CLAUDE_CODE_OAUTH_TOKEN",
-		exp.UTC().Format(time.RFC3339))
+// ExpiringError is a credentials-file token with less life left than the
+// launch needs (MinLife). Callers tell it apart with errors.As: it is the
+// operator's token running out, nothing a task did.
+type ExpiringError struct {
+	ExpiresAt time.Time
+	MinLife   time.Duration
+}
+
+func (e *ExpiringError) Error() string {
+	return fmt.Sprintf("sandbox credential: access token expires at %s; run \"claude setup-token\" and export CLAUDE_CODE_OAUTH_TOKEN",
+		e.ExpiresAt.UTC().Format(time.RFC3339))
+}
+
+func expiryErr(exp time.Time, minLife time.Duration) error {
+	return &ExpiringError{ExpiresAt: exp, MinLife: minLife}
 }
 
 var errNoCred = errors.New("sandbox credential: none found (set CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, or log in with claude)")
@@ -128,7 +140,7 @@ func (o CredOptions) fileCred(ctx context.Context, need time.Duration) (Credenti
 		}
 	}
 	if !ok(exp) {
-		return Credential{}, expiryErr(exp)
+		return Credential{}, expiryErr(exp, need)
 	}
 	return Credential{Name: envOAuthToken, Value: tok, Source: "file:" + o.path()}, nil
 }
@@ -165,4 +177,32 @@ func CheckCredential(o CredOptions) (source string, err error) {
 		return "", err
 	}
 	return c.Source, nil
+}
+
+// FileExpiry reads the credentials file fresh and returns its access
+// token's expiry (no content). An absent file or token is an error.
+func FileExpiry(o CredOptions) (time.Time, error) {
+	_, exp, err := o.readCredFile()
+	if errors.Is(err, errNoFile) {
+		return time.Time{}, errNoCred
+	}
+	return exp, err
+}
+
+// RefreshFile runs o.Refresh once under the same single-flight lock the
+// launches use, unless the file already holds a token valid for o.MinLife
+// (a refresh that waited re-reads first). nil Refresh does nothing.
+func RefreshFile(ctx context.Context, o CredOptions) error {
+	if o.Refresh == nil {
+		return nil
+	}
+	refreshMu.Lock()
+	defer refreshMu.Unlock()
+	if _, exp, err := o.readCredFile(); err == nil && !exp.Before(o.now().Add(o.MinLife)) {
+		return nil
+	}
+	if err := o.Refresh(ctx); err != nil {
+		return fmt.Errorf("sandbox credential: refresh failed: %w", err)
+	}
+	return nil
 }
