@@ -99,7 +99,12 @@ func cmdRun(args []string) int {
 	budgetFlags(fs, &o)
 	sandboxMode := sandboxFlags(fs, &o)
 	resolveGates := gateFlags(fs, &o)
+	resolveNight := nightFlags(fs, &o)
 	if err := fs.Parse(args); err != nil {
+		return exitError
+	}
+	if err := resolveNight(os.Getenv); err != nil {
+		fmt.Fprintln(os.Stderr, "gosplan run:", err)
 		return exitError
 	}
 	if err := resolveGates(); err != nil {
@@ -309,6 +314,8 @@ func sandboxFlags(fs *flag.FlagSet, o *runner.Options) *string {
 	fs.Var((*sandboxMulti)(&s.RO), "sandbox-ro", "PATH: also visible read-only inside the sandbox, at its host path (repeatable)")
 	fs.Var((*sandboxMulti)(&s.RW), "sandbox-rw", "PATH: also visible read-write inside the sandbox, at its host path (repeatable)")
 	fs.Var((*sandboxMulti)(&s.Env), "sandbox-env", "NAME: pass this variable of gosplan's environment to workers, when set (repeatable)")
+	fs.Var((*sandboxMulti)(&s.VerifySockets), "sandbox-verify-socket", "PATH of a unix socket bound read-write into the verify sandbox only, never a worker's (repeatable)")
+	fs.Var((*sandboxMulti)(&s.VerifyEnv), "sandbox-verify-env", "NAME: pass this variable of gosplan's environment to sandboxed verify commands only, when set (repeatable)")
 	fs.StringVar(&s.Credential, "sandbox-credential", d.Credential, "token|none: the one inference credential a worker gets")
 	fs.DurationVar(&s.TokenMinLife, "sandbox-token-min-life", d.TokenMinLife, "a credentials-file token must be valid this long at launch (policy)")
 	fs.DurationVar(&s.CredentialRecheck, "sandbox-credential-recheck", d.CredentialRecheck, "how often a run waiting for a credential with enough life re-reads the credential source; "+

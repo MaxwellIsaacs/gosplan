@@ -118,6 +118,9 @@ type Options struct {
 	// off without it; "on"; "off". See verifycache.go for what a hit trusts.
 	VerifyCache string
 
+	// Night are the night-shift policy keys (OPERATION_STAMINA, night.go).
+	Night NightOptions
+
 	budget     *budgetSetup  // resolved once by Run
 	sb         *sandboxSetup // the sandbox decision, set when the sandbox is on
 	envApplied bool          // [env] already applied (a sandboxed new run applies it before state.Open)
@@ -213,6 +216,11 @@ func (o Options) withDefaults() (Options, error) {
 	default:
 		return o, fmt.Errorf("--verify-cache must be auto, on or off, got %q", o.VerifyCache)
 	}
+	night, err := o.Night.withDefaults(o.MinFreeDisk)
+	if err != nil {
+		return o, err
+	}
+	o.Night = night
 	if o.Stdout == nil {
 		o.Stdout = io.Discard
 	}
@@ -222,7 +230,6 @@ func (o Options) withDefaults() (Options, error) {
 	if o.SpecDir == "" || o.Project == "" {
 		return o, errors.New("--spec and --project are required")
 	}
-	var err error
 	if o.Project, err = filepath.Abs(o.Project); err != nil {
 		return o, err
 	}
@@ -697,6 +704,11 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 		close(win)
 		return Outcome{}, err
 	}
+	// The notifier follows the run's events (notify.go). finishNotify is
+	// called on every return below, once the run's last event is in the
+	// store: it delivers what is still pending and returns.
+	finishNotify := startNotifier(ctx, opt, store, run, runDir)
+	defer finishNotify()
 	status, err := rec.Run(ctx)
 	mut.Wait()
 	close(win)
@@ -780,6 +792,7 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 		StallTimeout:      opt.StallTimeout,
 		MaxVerifyErrors:   opt.MaxVerifyErrors,
 		StallQuietMax:     opt.StallQuietMax,
+		Night:             nightConfig(opt, sp),
 		MinFreeDisk:       opt.MinFreeDisk,
 		DiskFree: func() (int64, string, error) {
 			// Worktrees and logs live under the state dir; objects in the project.

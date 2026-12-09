@@ -54,9 +54,13 @@ const UnsandboxedLine = "gosplan run: unsandboxed: workers run as you, with your
 type SandboxOptions struct {
 	Bwrap, Pasta, Nft, SystemdRun string
 	RO, RW, Env, NetDeny          []string
-	Credential, Net, VerifyNet    string
-	TokenMinLife, ExtractTimeout  time.Duration
-	MemoryMax, TasksMax           string
+	// VerifySockets (--sandbox-verify-socket) and VerifyEnv
+	// (--sandbox-verify-env) reach the verify sandbox only. Declared by
+	// OPERATION_STAMINA's base commit; its task 0.a gives them effect.
+	VerifySockets, VerifyEnv     []string
+	Credential, Net, VerifyNet   string
+	TokenMinLife, ExtractTimeout time.Duration
+	MemoryMax, TasksMax          string
 	// CredentialRecheck is how often a run parked on a credential too short
 	// to launch with re-reads the credential source (policy).
 	CredentialRecheck time.Duration

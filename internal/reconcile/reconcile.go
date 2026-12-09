@@ -124,6 +124,10 @@ type Config struct {
 	// attempt row is made and nothing is charged. nil = always ready.
 	LaunchReady func(now time.Time) (ok bool, retryAt time.Time, why string)
 
+	// Night holds OPERATION_STAMINA's policy keys (night.go). The zero value
+	// keeps the behaviour before that operation.
+	Night NightConfig
+
 	bst *budgetRunState // run-wide budget/verifier state; New allocates it
 }
 
