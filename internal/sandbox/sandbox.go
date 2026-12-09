@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +55,12 @@ type Profile struct {
 	Shim      string   `json:"shim"`               // absolute path of the gosplan binary: bound RO at its host path; inner runs as <Shim> sandbox-exec -- <inner>
 	RootRO    bool     `json:"root_ro,omitempty"`  // remount the root tmpfs read-only after the binds (the profiles gosplan run builds all set it)
 	ROBinds   []string `json:"ro_binds,omitempty"` // paths inside Workdir re-bound read-only (verify: locked/protected paths)
+	// PassEnv names variables of the launching process's environment that
+	// reach the inside (--sandbox-verify-env: the verify and mutation
+	// profiles only). Names, never values: the value travels in the process
+	// environment (ApplyPassEnv), and a name here wins over the scope's
+	// --unsetenv list.
+	PassEnv []string `json:"pass_env,omitempty"`
 }
 
 // Network modes of Profile.Net.
@@ -73,6 +80,27 @@ const ShimCommand = "sandbox-exec"
 // scopeUnsetenv are the variables systemd-run needs or adds that must not
 // reach the inside (spec §3.4). Names only.
 var scopeUnsetenv = []string{"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "INVOCATION_ID"}
+
+// ApplyPassEnv returns env with NAME=<getenv(NAME)> for every name of
+// names whose value is not empty, each exactly once: an entry of that name
+// already in env is replaced. An unset or empty variable adds nothing (as
+// --sandbox-env treats an empty value).
+func ApplyPassEnv(env, names []string, getenv func(string) string) []string {
+	for _, n := range names {
+		v := getenv(n)
+		if v == "" {
+			continue
+		}
+		out := env[:0:0]
+		for _, kv := range env {
+			if k, _, _ := strings.Cut(kv, "="); k != n {
+				out = append(out, kv)
+			}
+		}
+		env = append(out, n+"="+v)
+	}
+	return env
+}
 
 // Backend is the seam for a later separate-uid backend; Bwrap is the only one.
 type Backend interface {
@@ -229,6 +257,9 @@ func bwrapArgv(p Profile, inner []string) []string {
 	}
 	if p.Scope != nil {
 		for _, name := range scopeUnsetenv {
+			if slices.Contains(p.PassEnv, name) {
+				continue // passed on purpose (--sandbox-verify-env)
+			}
 			argv = append(argv, "--unsetenv", name)
 		}
 	}

@@ -73,17 +73,9 @@ func prepareSandboxRun(opt *Options, run, runDir string) ([]string, error) {
 		return nil, err
 	}
 	if sb.net == sandbox.NetPasta || sb.verifyNet == sandbox.NetPasta {
-		deny, err := sandbox.DenyList(s.NetDeny)
+		rules, err := sandboxRuleset(s)
 		if err != nil {
-			return nil, fmt.Errorf("sandbox net deny: %w", err)
-		}
-		resolvers, err := sandbox.HostResolvers("/etc/resolv.conf")
-		if err != nil {
-			return nil, fmt.Errorf("sandbox resolvers: %w", err)
-		}
-		rules, err := sandbox.Ruleset(resolvers, deny)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox ruleset: %w", err)
+			return nil, err
 		}
 		sb.rules = filepath.Join(runDir, sandboxRulesFile)
 		if err := writePrivate(sb.rules, []byte(rules)); err != nil {
@@ -103,6 +95,24 @@ func prepareSandboxRun(opt *Options, run, runDir string) ([]string, error) {
 		notes = append(notes, hostNetNotice)
 	}
 	return notes, nil
+}
+
+// sandboxRuleset is the nft ruleset of the pasta network: the host's
+// resolvers and the deny list.
+func sandboxRuleset(s SandboxOptions) (string, error) {
+	deny, err := sandbox.DenyList(s.NetDeny)
+	if err != nil {
+		return "", fmt.Errorf("sandbox net deny: %w", err)
+	}
+	resolvers, err := sandbox.HostResolvers("/etc/resolv.conf")
+	if err != nil {
+		return "", fmt.Errorf("sandbox resolvers: %w", err)
+	}
+	rules, err := sandbox.Ruleset(resolvers, deny)
+	if err != nil {
+		return "", fmt.Errorf("sandbox ruleset: %w", err)
+	}
+	return rules, nil
 }
 
 // extractEnv is the fixed environment of the extract step (spec §5.3).
@@ -163,6 +173,9 @@ func mutationWrap(opt Options, run, runDir string, ref core.AttemptRef, home *st
 				}
 			}
 		}
+		// --sandbox-verify-env, by sandboxedCommand's rule: replace, never
+		// a second entry of one name.
+		env = sandbox.ApplyPassEnv(env, p.PassEnv, os.Getenv)
 		return wrapped, env, nil
 	}
 }

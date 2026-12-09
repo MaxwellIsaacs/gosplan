@@ -25,6 +25,10 @@ type sandboxRecord struct {
 	NetDeny          []string `json:"net_deny"`
 	MemoryMax        string   `json:"memory_max"`
 	TasksMax         string   `json:"tasks_max"`
+	// VerifySockets are the --sandbox-verify-socket paths, VerifyEnv the
+	// --sandbox-verify-env names (never a value).
+	VerifySockets []string `json:"verify_sockets"`
+	VerifyEnv     []string `json:"verify_env"`
 }
 
 // offRecord is the record of an unsandboxed run.
@@ -50,6 +54,7 @@ func newSandboxRecord(opt Options) sandboxRecord {
 	r.Credential = s.Credential
 	r.RO, r.RW, r.Env, r.NetDeny = nonNilStrings(s.RO), nonNilStrings(s.RW), nonNilStrings(s.Env), nonNilStrings(s.NetDeny)
 	r.MemoryMax, r.TasksMax = s.MemoryMax, s.TasksMax
+	r.VerifySockets, r.VerifyEnv = nonNilStrings(s.VerifySockets), nonNilStrings(s.VerifyEnv)
 	if sb := opt.sb; sb != nil {
 		r.Net, r.VerifyNet, r.CredentialSource, r.Bwrap = sb.net, sb.verifyNet, sb.credSource, sb.bwrap
 	}

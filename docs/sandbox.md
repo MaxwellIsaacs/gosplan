@@ -95,6 +95,7 @@ The root is an empty tmpfs. Nothing is visible unless a row puts it there.
 | out dir (extract only) | `<run dir>/extract/<task>/<attempt>/`, at its host path | read-write |
 | each `--sandbox-ro PATH` | same path | read-only |
 | each `--sandbox-rw PATH` | same path | read-write |
+| each `--sandbox-verify-socket PATH` (verify and mutation only) | same path | read-write |
 
 The candidate lists are fixed in code; which entries exist is detected at run
 start. Not in the view: the state directory, the spec directory, the project's
@@ -409,6 +410,13 @@ those two variables to `systemd-run` only; bwrap unsets `XDG_RUNTIME_DIR`,
 `DBUS_SESSION_BUS_ADDRESS` and `INVOCATION_ID` so none reaches the inside. If either flag
 is given and the probe cannot start a scope, the run refuses to start.
 
+The exception, for verify and mutation commands only: a name given with
+`--sandbox-verify-env` (see
+[Verify-only sockets and environment](#verify-only-sockets-and-environment))
+is left out of that `--unsetenv` list and reaches the inside with gosplan's
+value. So `--sandbox-verify-env DBUS_SESSION_BUS_ADDRESS` works together with
+`--sandbox-memory-max`. Workers and the extract step never get it.
+
 A **suggestion** for a 7.5 GB, 4-core box running three tasks at once, not a
 default: `--sandbox-memory-max 2G --sandbox-tasks-max 512`, so that three
 concurrent launches leave room for the orchestrator and the OS. Tune it from
@@ -454,7 +462,90 @@ worker and verify command can then connect to the daemon. A fixed-output
 derivation builds in the host network namespace, so it reaches your loopback
 and LAN again; and for a `trusted-users` operator, store writes are
 root-equivalent. Do this only when the gates cannot work without it, and prefer
-a flake dev shell already in the store.
+a flake dev shell already in the store. The verify-only alternative is
+`--sandbox-verify-socket /nix/var/nix/daemon-socket/socket`: the verify
+commands (and mutation) reach the daemon, no worker does. See
+[Verify-only sockets and environment](#verify-only-sockets-and-environment)
+for what that still costs.
+
+### Verify-only sockets and environment
+
+Two flags give the verify sandbox what a gate needs without giving it to the
+workers. Both need `--sandbox on` (with `--sandbox off`: `gosplan run:
+--sandbox-verify-socket needs --sandbox on`, likewise
+`--sandbox-verify-env`, exit 2).
+
+**`--sandbox-verify-socket PATH`** (repeatable) binds the unix socket at PATH
+read-write, at its host path, after the `--sandbox-ro/-rw` mounts. It is in
+the verify profile (`verify-profile.json`): every verify command, every merge
+and tip gate run, and preflight's base gates; and in the mutation profile,
+before gremlins' config and output mounts. It is never in the worker or
+extract profile, nor in the probe: a worker sees neither the socket nor its
+directory. Typical sockets are the user bus (`/run/user/<uid>/bus`, for a
+gate that starts `systemd-run --user` scopes) and the Nix daemon socket.
+
+The decision refuses the run (`gosplan run: sandbox unavailable: <reason>`,
+exit 2, nothing written) when PATH:
+
+- is not absolute: `--sandbox-verify-socket <PATH>: not an absolute path`;
+- is not, by `lstat`, a unix socket: a directory, a regular file, a missing
+  path and a symlink (also one to a socket) all give
+  `--sandbox-verify-socket <PATH>: not a unix socket`;
+- is, contains or is inside the state directory, the spec directory, the
+  project directory, the operator's Claude directory, the attest key or its
+  directory: `--sandbox-verify-socket <PATH>: is, contains or is inside <what>`.
+
+Nothing else refuses it: a socket under `/run`, `/run/user/<uid>`,
+`$XDG_RUNTIME_DIR` or `/tmp` is accepted, which is the point of the flag.
+`--sandbox-ro` and `--sandbox-rw` keep every refusal they have, for the same
+path too: `--sandbox-ro /run/user/<uid>/bus` still fails with `is or is
+inside /run`.
+
+The socket is not checked again at each launch. If it vanishes after the run
+started (the user manager restarted, the daemon stopped), bwrap cannot bind
+it, the command does not start, and the verify is could-not-verify (an
+infrastructure error, exit 2 of `gosplan verify`): never a pass, never a gate
+failure, and never a command run without the socket.
+
+**`--sandbox-verify-env NAME`** (repeatable) passes the variable NAME of
+gosplan's environment to the verify and mutation commands. A name
+`--sandbox-env` refuses is refused the same way: `--sandbox-verify-env "<NAME>"
+is not a variable name` (empty, or containing `=` or a NUL). The profile
+holds the name (`pass_env` in `verify-profile.json`), never the value: the
+value is read from the environment of the process that runs the command
+(`gosplan verify`, which inherits the orchestrator's environment, or the
+orchestrator itself for gate runs and mutation) and travels in the command's
+environment, never in a file or an argv. Unset or empty in gosplan's
+environment, nothing is passed. With limits, a passed name is not unset
+inside (see [Limits](#limits)). Workers and the extract step never get it.
+The verify cache partition and the base-gate cache key hash the names, not
+the values.
+
+**The accepted risk.** A verify command that holds the user bus can start
+units outside the sandbox (`systemd-run --user` runs as the operator, outside
+every namespace), and one that holds the Nix daemon socket can ask the daemon
+to build. Verify runs code a worker wrote, its tests included, so this is a
+self-verify mode and not a boundary against an adversarial worker: workers
+stay confined, but a test they write can reach the host when verify runs it.
+It is narrower than `--sandbox off` only in that a worker's own session never
+holds either socket.
+
+### Base gates in the verify sandbox
+
+With `--sandbox on`, preflight's base gates (the project's gates run once at
+the base before any task) run inside the same verify profile the run's
+verifies will use: the same extra mounts, verify sockets, verify env names,
+verify net and limits, each command in its own export and home. A
+`--dry-run --project` decides the sandbox for this and runs them the same
+way, writing nothing under the state directory. The cached pass
+(`<state>/preflight/base-gates-<key>.json`) is keyed on the sandbox mode and
+the verify profile (scope unit and shim left out, the nft rules by their
+content), so a pass recorded unsandboxed is never reused sandboxed, nor the
+other way round, nor across two profiles. Every base-gate problem of a
+sandboxed preflight ends with ` (in the verify sandbox)`, for example
+`base gate test: exit 3 at base <sha> before any task ran (log: ...): ... in
+nightrunner.toml (in the verify sandbox)`, followed by the
+`--skip-base-gates` hint.
 
 Mutation (gremlins, which runs the task's `go test`) is sandboxed in the
 mutation profile: the tree read-write at its host path, gremlins' config
@@ -474,6 +565,8 @@ New `gosplan run` flags:
 | `--sandbox-bwrap PATH` | `bwrap` | |
 | `--sandbox-ro PATH`, `--sandbox-rw PATH` | none | repeatable, see [the view](#sandbox-ro-and-sandbox-rw) |
 | `--sandbox-env NAME` | none | repeatable; names an environment variable passed in when set |
+| `--sandbox-verify-socket PATH` | none | repeatable; a unix socket bound read-write for verify and mutation commands only, see [Verify-only sockets and environment](#verify-only-sockets-and-environment) |
+| `--sandbox-verify-env NAME` | none | repeatable; a variable passed to verify and mutation commands only, when set, see [Verify-only sockets and environment](#verify-only-sockets-and-environment) |
 | `--sandbox-credential token\|none` | `token` | see [Credential](#credential) |
 | `--sandbox-token-min-life DUR` | `30m` | policy; see [Credential](#credential) |
 | `--sandbox-credential-recheck DUR` | `1m` | policy; how often a run parked on a short-lived credential re-reads the source |
@@ -523,8 +616,12 @@ At run start `gosplan run` writes `<state>/runs/<run>/sandbox.json` (0600):
 {"schema":"gosplan.sandbox/v1","mode":"on","net":"pasta","verify_net":"pasta",
  "credential":"token","credential_source":"env:CLAUDE_CODE_OAUTH_TOKEN",
  "bwrap":"/abs/path","ro":["..."],"rw":["..."],"env":["NAME"],
- "net_deny":["..."],"memory_max":"","tasks_max":""}
+ "net_deny":["..."],"memory_max":"","tasks_max":"",
+ "verify_sockets":["/run/user/1000/bus"],"verify_env":["NAME"]}
 ```
+
+`verify_sockets` are the `--sandbox-verify-socket` paths and `verify_env` the
+`--sandbox-verify-env` names (never a value), `[]` when none.
 
 `credential_source` is the source of the first launch and is rewritten when a
 later launch uses another source. It holds names, never values.

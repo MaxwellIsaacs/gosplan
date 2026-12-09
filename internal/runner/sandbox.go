@@ -135,6 +135,11 @@ func (s SandboxOptions) validate() error {
 			return fmt.Errorf("--sandbox-env %q is not a variable name", n)
 		}
 	}
+	for _, n := range s.VerifyEnv {
+		if n == "" || strings.ContainsAny(n, "=\x00") {
+			return fmt.Errorf("--sandbox-verify-env %q is not a variable name", n)
+		}
+	}
 	return nil
 }
 
@@ -284,13 +289,15 @@ func toolDirs(opt Options) []string {
 	return dirs
 }
 
-// checkExtraPaths applies spec §4's rules to --sandbox-ro and --sandbox-rw.
-func checkExtraPaths(opt Options) error {
-	type prot struct {
-		what  string
-		forms []string
-	}
-	// "is, contains or is inside".
+// prot is a protected path: its name in a refusal and its forms.
+type prot struct {
+	what  string
+	forms []string
+}
+
+// nearPaths are the paths a --sandbox-ro/-rw or --sandbox-verify-socket
+// path may not be, contain or be inside.
+func nearPaths(opt Options) []prot {
 	var near []prot
 	add := func(what, p string) {
 		if f := pathForms(p); f != nil {
@@ -305,6 +312,13 @@ func checkExtraPaths(opt Options) error {
 		add("the attest key", opt.AttestKey)
 		add("the attest key's directory", filepath.Dir(opt.AttestKey))
 	}
+	return near
+}
+
+// checkExtraPaths applies spec §4's rules to --sandbox-ro and --sandbox-rw.
+func checkExtraPaths(opt Options) error {
+	// "is, contains or is inside".
+	near := nearPaths(opt)
 	// "is" only: everything is inside /, and HOME's parents are refused
 	// through the Claude directory they contain.
 	var equal []prot
@@ -398,6 +412,54 @@ func checkExtraPaths(opt Options) error {
 	return nil
 }
 
+// checkVerifySockets checks each --sandbox-verify-socket path: absolute, a
+// unix socket by Lstat (a symlink, even to a socket, is not one), and not
+// the state, spec or project directory, the Claude directory or the attest
+// key or its directory. Nothing else refuses it: a socket under /run,
+// $XDG_RUNTIME_DIR or /tmp is what the flag is for (the user bus, the Nix
+// daemon), and it reaches the verify and mutation profiles only.
+func checkVerifySockets(opt Options) error {
+	const flagName = "--sandbox-verify-socket"
+	near := nearPaths(opt)
+	for _, p := range opt.SandboxOpts.VerifySockets {
+		if !filepath.IsAbs(p) {
+			return unavailable("%s %s: not an absolute path", flagName, p)
+		}
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&fs.ModeSocket == 0 {
+			return unavailable("%s %s: not a unix socket", flagName, p)
+		}
+		forms := pathForms(p)
+		for _, pr := range near {
+			if anyRel(forms, pr.forms, overlaps) {
+				return unavailable("%s %s: is, contains or is inside %s", flagName, p, pr.what)
+			}
+		}
+	}
+	return nil
+}
+
+// verifySocketMounts are the --sandbox-verify-socket mounts: read-write
+// (connecting needs write permission), at their host paths. Only the verify
+// template and the mutation profile hold them.
+func verifySocketMounts(s SandboxOptions) []sandbox.Mount {
+	var m []sandbox.Mount
+	for _, p := range s.VerifySockets {
+		p = filepath.Clean(p)
+		m = append(m, sandbox.Mount{Src: p, Dst: p, RW: true})
+	}
+	return m
+}
+
+// verifyPassEnv is the PassEnv of the verify and mutation profiles: the
+// --sandbox-verify-env names (a copy; nil when none).
+func verifyPassEnv(s SandboxOptions) []string {
+	if len(s.VerifyEnv) == 0 {
+		return nil
+	}
+	return append([]string(nil), s.VerifyEnv...)
+}
+
 // findSocket walks dir without following symlinks and returns the first
 // unix socket below it. A directory it cannot read is an error: what it
 // holds cannot be checked.
@@ -465,6 +527,9 @@ func decideSandbox(ctx context.Context, opt *Options) error {
 	}
 	s := opt.SandboxOpts
 	if err := checkExtraPaths(*opt); err != nil {
+		return err
+	}
+	if err := checkVerifySockets(*opt); err != nil {
 		return err
 	}
 	sb, err := newSandboxSetup(*opt)
@@ -647,10 +712,12 @@ func extractProfile(opt Options, sb *sandboxSetup, run, runDir, task string, att
 // verifyProfileTemplate is the verify profile of spec §3.3 without its
 // per-command parts: the verifier sets Workdir (its fresh export), Home and
 // HomeDst (its fresh home at its host path), ROBinds and appends "-<seq>"
-// to the scope unit. No object store, --sandbox-verify-net, extra mounts.
+// to the scope unit. No object store, --sandbox-verify-net, extra mounts,
+// then the verify sockets; PassEnv is the --sandbox-verify-env names.
 func verifyProfileTemplate(opt Options, sb *sandboxSetup, run, task string, attempt int) sandbox.Profile {
 	p := sb.baseProfile(opt, sb.verifyNet)
-	p.Mounts = extraMounts(opt.SandboxOpts)
+	p.Mounts = append(extraMounts(opt.SandboxOpts), verifySocketMounts(opt.SandboxOpts)...)
+	p.PassEnv = verifyPassEnv(opt.SandboxOpts)
 	p.Scope = sb.scope(opt, scopeUnit(run, task, attempt, "verify"))
 	return p
 }
@@ -662,7 +729,8 @@ func verifyUnit(run, task string, attempt, seq int) string {
 
 // mutationProfile is the mutation profile of spec §3.3: the mutation tree
 // RW, a new empty home, no object store, --sandbox-verify-net, the extra
-// mounts, gremlins' config RO and its output dir RW at their host paths.
+// mounts, the verify sockets, gremlins' config RO and its output dir RW at
+// their host paths; PassEnv is the --sandbox-verify-env names.
 func mutationProfile(opt Options, sb *sandboxSetup, run, runDir, task string, attempt int, tree, config, outDir string) (sandbox.Profile, error) {
 	root, err := homeRoot(runDir, task)
 	if err != nil {
@@ -674,7 +742,8 @@ func mutationProfile(opt Options, sb *sandboxSetup, run, runDir, task string, at
 	}
 	p := sb.baseProfile(opt, sb.verifyNet)
 	p.Workdir, p.Home = tree, home
-	p.Mounts = extraMounts(opt.SandboxOpts)
+	p.Mounts = append(extraMounts(opt.SandboxOpts), verifySocketMounts(opt.SandboxOpts)...)
+	p.PassEnv = verifyPassEnv(opt.SandboxOpts)
 	if config != "" {
 		p.Mounts = append(p.Mounts, sandbox.Mount{Src: config, Dst: config})
 	}
@@ -915,6 +984,12 @@ func DryRunSandbox(ctx context.Context, opt Options, w io.Writer) error {
 	names := append(append([]string{"HOME", "PATH", "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce},
 		sandbox.FixedEnv...), s.Env...)
 	fmt.Fprintf(w, "  env names: %s\n", strings.Join(names, " "))
+	if len(s.VerifySockets) > 0 {
+		fmt.Fprintf(w, "  verify sockets: %s\n", strings.Join(s.VerifySockets, " "))
+	}
+	if len(s.VerifyEnv) > 0 {
+		fmt.Fprintf(w, "  verify env names: %s\n", strings.Join(s.VerifyEnv, " "))
+	}
 	cred := s.Credential
 	if sb.credSource != "" {
 		cred += " (" + sb.credSource + ")"

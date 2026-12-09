@@ -169,6 +169,12 @@ func sandboxedCommand(tmpl sandbox.Profile, dir string, env []string, shell, out
 			}
 		}
 	}
+	// --sandbox-verify-env: the profile names the variables (names only, so
+	// the verify cache partition and the base-gate key hash names, never
+	// values); the value is this process's, carried in the command's
+	// environment, never in a file or an argv. Argv leaves a passed name out
+	// of the scope's --unsetenv list.
+	cenv = sandbox.ApplyPassEnv(cenv, p.PassEnv, os.Getenv)
 	inner := []string{sandboxShell, "-c", sandboxStartScript, "sh", shell}
 	argv, err := sandbox.Argv(p, inner)
 	if err != nil {

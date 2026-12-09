@@ -9,10 +9,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
+	"github.com/MaxwellIsaacs/gosplan/internal/sandbox"
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
@@ -37,6 +39,26 @@ type baseGateTiming struct {
 // timeout, and the PATH in force (after [env] pinning; a toolchain change
 // invalidates a pass): what decides whether the gates pass at base, and how fast.
 func baseGatesKey(tree string, cmds []verify.Command, path string) string {
+	return baseGatesKeyOf(tree, cmds, path, nil)
+}
+
+// baseGatesSandboxKey is baseGatesKey for a sandboxed preflight: the same
+// document plus the mode and the normalised verify profile (scope unit and
+// shim cleared, the rules file by its content), so a pass is never shared
+// between a sandboxed and an unsandboxed preflight, nor between two verify
+// profiles (mounts, verify sockets, net mode, limits). The profile holds the
+// --sandbox-verify-env names, never their values.
+func baseGatesSandboxKey(tree string, cmds []verify.Command, path string, profile sandbox.Profile) (string, error) {
+	np, err := normaliseProfile(profile)
+	if err != nil {
+		return "", err
+	}
+	return baseGatesKeyOf(tree, cmds, path, &np), nil
+}
+
+// baseGatesKeyOf hashes the key document; profile nil is the unsandboxed
+// document, byte for byte the one of before the sandboxed key.
+func baseGatesKeyOf(tree string, cmds []verify.Command, path string, profile *sandbox.Profile) string {
 	type c struct {
 		Name    string `json:"name"`
 		Shell   string `json:"shell"`
@@ -46,12 +68,23 @@ func baseGatesKey(tree string, cmds []verify.Command, path string) string {
 	for _, x := range cmds {
 		cs = append(cs, c{x.Name, x.Shell, int64(x.Timeout.Seconds())})
 	}
-	blob, _ := json.Marshal(struct {
+	type doc struct {
 		Version  string `json:"version"`
 		Tree     string `json:"tree"`
 		Commands []c    `json:"commands"`
 		Path     string `json:"path"`
-	}{baseGatesCacheVersion, tree, cs, path})
+	}
+	d := doc{baseGatesCacheVersion, tree, cs, path}
+	var blob []byte
+	if profile == nil {
+		blob, _ = json.Marshal(d)
+	} else {
+		blob, _ = json.Marshal(struct {
+			doc
+			Sandbox string          `json:"sandbox"`
+			Profile sandbox.Profile `json:"profile"`
+		}{d, SandboxOn, *profile})
+	}
 	sum := sha256.Sum256(blob)
 	return hex.EncodeToString(sum[:])
 }
@@ -93,7 +126,17 @@ func baseGates(ctx context.Context, opt Options, base string, priorProblems int)
 // the way out when the base is meant to fail.
 const baseGatesEscape = "; if the base is expected to fail its gates (greenfield: the first task creates the project), relaunch with --skip-base-gates"
 
+// inVerifySandbox ends every base-gate problem of a sandboxed preflight.
+const inVerifySandbox = " (in the verify sandbox)"
+
 func baseGatesRun(ctx context.Context, opt Options, base string, priorProblems int) (problems, notes []string) {
+	if opt.sandboxMode() == SandboxOn {
+		defer func() {
+			for i := range problems {
+				problems[i] += inVerifySandbox
+			}
+		}()
+	}
 	if opt.SkipBaseGates {
 		return nil, []string{"base gates skipped (--skip-base-gates)"}
 	}
@@ -113,7 +156,23 @@ func baseGatesRun(ctx context.Context, opt Options, base string, priorProblems i
 	if err != nil {
 		return []string{fmt.Sprintf("base gates: tree of %s: %v", short(base), err)}, nil
 	}
-	key := baseGatesKey(tree, cmds, os.Getenv("PATH"))
+	// With the sandbox on the gates run in the verify profile the run's
+	// verifies use, and the pass is keyed on it.
+	var profile *sandbox.Profile
+	key := ""
+	if opt.sandboxMode() == SandboxOn {
+		p, cleanup, err := baseGatesProfile(ctx, opt)
+		if err != nil {
+			return []string{"base gates: " + err.Error()}, nil
+		}
+		defer cleanup()
+		if key, err = baseGatesSandboxKey(tree, cmds, os.Getenv("PATH"), p); err != nil {
+			return []string{"base gates: " + err.Error()}, nil
+		}
+		profile = &p
+	} else {
+		key = baseGatesKey(tree, cmds, os.Getenv("PATH"))
+	}
 	cacheDir := filepath.Join(opt.StateDir, "preflight")
 	cachePath := filepath.Join(cacheDir, "base-gates-"+key+".json")
 
@@ -163,7 +222,12 @@ func baseGatesRun(ctx context.Context, opt Options, base string, priorProblems i
 				os.RemoveAll(logDir)
 			}
 		}()
-		res, err := verify.RunBaseGates(ctx, repo, base, cmds, logDir)
+		var res []verify.BaseGateResult
+		if profile != nil {
+			res, err = verify.RunGates(ctx, repo, base, cmds, logDir, verify.GateOptions{Sandbox: profile})
+		} else {
+			res, err = verify.RunBaseGates(ctx, repo, base, cmds, logDir)
+		}
 		if err != nil {
 			keepLogs = true
 			return []string{fmt.Sprintf("%v (log dir: %s)", err, logDir)}, nil
@@ -231,6 +295,49 @@ func baseGatesRun(ctx context.Context, opt Options, base string, priorProblems i
 		}
 	}
 	return nil, notes
+}
+
+// baseGatesProfile is the verify profile a sandboxed preflight runs the base
+// gates in: verifyProfileTemplate of the run's sandbox decision (opt.sb; a
+// dry run, which has not decided yet, decides on its own copy). No run
+// directory exists yet, so the scope unit is named from the pid (as the
+// probe's) and, with the pasta verify net, the ruleset prepareSandboxRun
+// would write goes to a private temporary file outside the state directory,
+// set on this copy only. cleanup removes it.
+func baseGatesProfile(ctx context.Context, opt Options) (sandbox.Profile, func(), error) {
+	nop := func() {}
+	sb := opt.sb
+	if sb == nil {
+		o := opt
+		if err := decideSandbox(ctx, &o); err != nil {
+			return sandbox.Profile{}, nop, err
+		}
+		opt, sb = o, o.sb
+	}
+	p := verifyProfileTemplate(opt, sb, "basegates", strconv.Itoa(os.Getpid()), 0)
+	if p.Scope != nil {
+		sc := *p.Scope
+		sc.Unit = "gosplan-basegates-" + strconv.Itoa(os.Getpid())
+		p.Scope = &sc
+	}
+	if p.Net != sandbox.NetPasta {
+		return p, nop, nil
+	}
+	rules, err := sandboxRuleset(opt.SandboxOpts)
+	if err != nil {
+		return sandbox.Profile{}, nop, err
+	}
+	dir, err := os.MkdirTemp("", "gosplan-basegates-rules-*") // 0700
+	if err != nil {
+		return sandbox.Profile{}, nop, err
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	p.RulesFile = filepath.Join(dir, sandboxRulesFile)
+	if err := writePrivate(p.RulesFile, []byte(rules)); err != nil {
+		cleanup()
+		return sandbox.Profile{}, nop, err
+	}
+	return p, cleanup, nil
 }
 
 // verifyKey is the [verify] key behind a gate name.
