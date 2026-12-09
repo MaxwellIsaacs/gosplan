@@ -28,6 +28,7 @@ var knownTypes = map[events.Type]bool{
 	events.RunStarted: true, events.TaskState: true, events.Launch: true,
 	events.AttemptResult: true, events.Gate: true, events.Verdict: true,
 	events.Blocker: true, events.RunFinished: true,
+	events.Park: true, events.Answer: true,
 }
 
 // timestamp formats t as the store's RFC 3339 UTC text.

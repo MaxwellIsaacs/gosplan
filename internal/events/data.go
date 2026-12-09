@@ -82,3 +82,47 @@ type RunFinishedData struct {
 	Status string `json:"status"` // complete | halted | aborted
 	Reason string `json:"reason,omitempty"`
 }
+
+// Park kinds (ParkData.Kind) and states (ParkData.State).
+const (
+	ParkDisk           = "disk"           // free space under the soft floor
+	ParkMemory         = "memory"         // memory admission is refusing a start
+	ParkCredential     = "credential"     // no worker credential with enough life
+	ParkInfrastructure = "infrastructure" // backing off after failed launches
+	ParkVerifier       = "verifier"       // backing off after could-not-verify results
+	ParkUsageLimit     = "usage_limit"    // the usage window is exhausted
+	ParkAnswer         = "answer"         // a blocked task waits for the operator's answer
+
+	ParkBegin = "begin"
+	ParkEnd   = "end"
+)
+
+// ParkData records that the run (envelope task "") or one task (envelope
+// task = its id) stopped starting work and waits, and later that the wait
+// ended. One "begin" per park, written when it starts, not on every
+// recheck; one "end" when it clears or is given up. A park still open when
+// the run halts or its orchestrator dies has no "end". A park never changes
+// a task's status and never charges an attempt.
+type ParkData struct {
+	Kind   string `json:"kind"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	// Until is when the park ends by itself or is given up (RFC 3339 UTC);
+	// "" when that is not known.
+	Until string `json:"until,omitempty"`
+	// RecheckSeconds is how often the condition is looked at again; 0 when
+	// the park only waits for Until.
+	RecheckSeconds float64 `json:"recheck_seconds,omitempty"`
+	// Rule, for an answer park, names the answer-wait rule that set Until:
+	// "task", "kind:<block kind>", "run" or "default".
+	Rule string `json:"rule,omitempty"`
+}
+
+// AnswerData records an operator answer applied to a blocked task of a live
+// run (envelope task = the task). ID is the inbox file's name without
+// ".json"; SHA256 is of that file's bytes.
+type AnswerData struct {
+	ID     string `json:"id"`
+	SHA256 string `json:"sha256"`
+	Forced bool   `json:"forced,omitempty"`
+}

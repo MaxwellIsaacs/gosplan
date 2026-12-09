@@ -32,11 +32,16 @@ const (
 	Verdict       Type = "verdict"
 	Blocker       Type = "blocker"
 	RunFinished   Type = "run_finished"
+	// Park and Answer were added for OPERATION_STAMINA (night shift). A
+	// reader built before them rejects a log that holds one.
+	Park   Type = "park"
+	Answer Type = "answer"
 )
 
 var knownTypes = map[Type]bool{
 	RunStarted: true, TaskState: true, Launch: true, AttemptResult: true,
 	Gate: true, Verdict: true, Blocker: true, RunFinished: true,
+	Park: true, Answer: true,
 }
 
 // Event is one line of events.jsonl.
