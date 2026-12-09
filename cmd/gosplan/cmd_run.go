@@ -92,7 +92,7 @@ func cmdRun(args []string) int {
 	fs.BoolVar(&o.SkipPreflight, "skip-preflight", false, "skip the launch checks (claude flags, gate commands on PATH, free disk)")
 	fs.BoolVar(&o.SkipBaseGates, "skip-base-gates", false, "skip the preflight run of every verify gate once at the base commit (a base that already fails a gate, or a timeout below the clean-base runtime, is otherwise refused)")
 	minFree := sizeFlag(runner.DefaultMinFreeDisk)
-	fs.Var(&minFree, "min-free-disk", "halt disk_low below this much free space (e.g. 3G, 500M); preflight needs max(this, --max-parallel x largest build cache seen) free and warns under twice this")
+	fs.Var(&minFree, "min-free-disk", "halt disk_low below this much free space (e.g. 3G, 500M); preflight needs max(this, --max-parallel x largest build cache seen) free and warns under twice this ($"+minFreeDiskEnv+" sets the default)")
 	fs.StringVar(&o.Continue, "continue", "", "new run of every task that did not pass in this ended run, on its passed work")
 	fs.StringVar(&o.OnRun, "on-run", "", "new run on this ended run's passed work (with --only)")
 	only := fs.String("only", "", "comma-separated task ids to run (with --on-run)")
@@ -114,6 +114,12 @@ func cmdRun(args []string) int {
 	if err := resolveSandboxFlags(fs, &o, *sandboxMode, os.Getenv); err != nil {
 		fmt.Fprintln(os.Stderr, "gosplan run:", err)
 		return exitError
+	}
+	if v := os.Getenv(minFreeDiskEnv); v != "" && !flagWasSet(fs, "min-free-disk") {
+		if err := minFree.Set(v); err != nil {
+			fmt.Fprintf(os.Stderr, "gosplan run: %s: %v\n", minFreeDiskEnv, err)
+			return exitError
+		}
 	}
 	o.MinFreeDisk = int64(minFree)
 	if *only != "" {

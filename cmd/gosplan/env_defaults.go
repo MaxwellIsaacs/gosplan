@@ -80,6 +80,13 @@ func preflightBudgetEnv(path string) error {
 	return nil
 }
 
+// minFreeDiskEnv sets --min-free-disk's default when the flag is absent, as
+// GOSPLAN_ANSWER_WAIT does for --answer-wait. Test suites set it low: their
+// state dirs are small and often live on a tmpfs (the verify sandbox's /tmp is
+// one, about half of RAM), where the default floor, and the disk soft floor of
+// twice it (OPERATION_STAMINA), would park or halt runs that need megabytes.
+const minFreeDiskEnv = "GOSPLAN_MIN_FREE_DISK"
+
 // applyRunEnv resolves --claude and --budget-config of `gosplan run` into o
 // after fs.Parse, using the environment for what the flags left unset. A
 // bad file named by GOSPLAN_BUDGET_CONFIG is an error naming the variable.

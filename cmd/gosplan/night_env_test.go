@@ -10,4 +10,10 @@ func init() {
 	if os.Getenv(answerWaitEnv) == "" {
 		os.Setenv(answerWaitEnv, "0")
 	}
+	// The default free-disk floor (3G, and the disk soft floor at twice it)
+	// is for real runs; these runs need megabytes and their state dirs may be
+	// on a small tmpfs. A test of the floor passes --min-free-disk, which wins.
+	if os.Getenv(minFreeDiskEnv) == "" {
+		os.Setenv(minFreeDiskEnv, "256M")
+	}
 }
