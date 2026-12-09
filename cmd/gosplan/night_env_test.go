@@ -16,4 +16,8 @@ func init() {
 	if os.Getenv(minFreeDiskEnv) == "" {
 		os.Setenv(minFreeDiskEnv, "256M")
 	}
+	// Likewise the 1 GiB memory reserve: these gates need megabytes.
+	if os.Getenv(memReserveEnv) == "" {
+		os.Setenv(memReserveEnv, "1")
+	}
 }

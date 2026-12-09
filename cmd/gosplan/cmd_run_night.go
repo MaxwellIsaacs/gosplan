@@ -14,6 +14,12 @@ import (
 // must end as soon as only blocked work is left set it to 0.
 const answerWaitEnv = "GOSPLAN_ANSWER_WAIT"
 
+// memReserveEnv sets --mem-reserve's default when the flag is absent. Test
+// suites set it to 1 (byte): their gates need megabytes, and the 1 GiB
+// policy reserve would refuse their starts on a busy 7.5 GB host, where a
+// timing-bounded test then fails on a memory park it did not ask for.
+const memReserveEnv = "GOSPLAN_MEM_RESERVE"
+
 // kindWaits is the repeatable --answer-wait-kind KIND=DURATION.
 type kindWaits map[string]time.Duration
 
@@ -38,7 +44,7 @@ func nightFlags(fs *flag.FlagSet, o *runner.Options) func(getenv func(string) st
 	n, d := &o.Night, runner.NightDefaults
 	fs.IntVar(&n.VerifySlots, "verify-slots", d.VerifySlots, "most verifies plus merge and tip gate runs in flight at once (policy)")
 	memReserve := sizeFlag(d.MemReserve)
-	fs.Var(&memReserve, "mem-reserve", "SIZE of MemAvailable a start must leave free, on top of what it is expected to use (policy; e.g. 1G)")
+	fs.Var(&memReserve, "mem-reserve", "SIZE of MemAvailable a start must leave free, on top of what it is expected to use (policy; e.g. 1G; $"+memReserveEnv+" sets the default)")
 	fs.Float64Var(&n.MemQuantile, "mem-quantile", d.MemQuantile, "quantile of a gate's recorded peak memory that a start reserves (policy)")
 	fs.DurationVar(&n.ProgressTimeout, "progress-timeout", d.ProgressTimeout, "a task stuck this long with nothing running, verifying, waiting or parked halts the run no_progress (policy)")
 	var soft sizeFlag
@@ -54,6 +60,13 @@ func nightFlags(fs *flag.FlagSet, o *runner.Options) func(getenv func(string) st
 	fs.DurationVar(&n.NotifyAfter, "notify-after", d.NotifyAfter, "notify when a park has lasted this long (policy)")
 	fs.DurationVar(&n.NotifyTimeout, "notify-timeout", d.NotifyTimeout, "stop a --notify-cmd that runs longer than this (policy)")
 	return func(getenv func(string) string) error {
+		reserveGiven := false
+		fs.Visit(func(f *flag.Flag) { reserveGiven = reserveGiven || f.Name == "mem-reserve" })
+		if v := getenv(memReserveEnv); v != "" && !reserveGiven {
+			if err := memReserve.Set(v); err != nil {
+				return fmt.Errorf("%s: %v", memReserveEnv, err)
+			}
+		}
 		n.MemReserve, n.DiskSoftFloor = int64(memReserve), int64(soft)
 		if len(kinds) > 0 {
 			n.AnswerWaitKind = kinds

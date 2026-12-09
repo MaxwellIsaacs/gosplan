@@ -111,6 +111,9 @@ editor='{"1.a":[{"op":"commit","file":"tests/guard.txt","content":"guard: anythi
 # refuse the demo on a nearly full /tmp for a reason that has nothing to do
 # with tampering. 64M is that observation with ample headroom.
 min_free=64M
+# Memory reserve likewise: the fake worker and gates need megabytes, and the
+# 1 GiB policy reserve (OPERATION_STAMINA) could park the demo on a busy host.
+mem_reserve=64M
 
 sandbox_flags=(--sandbox on --sandbox-credential none --sandbox-net none
 	--sandbox-ro "$(dirname "$fake")" --sandbox-ro "$(dirname "$SQLITE3")")
@@ -135,7 +138,7 @@ scenario() {
 		"$gosplan" run --spec "$spec" --project "$d/project" --state-dir "$d/state" \
 		--claude "$fake" --gosplan-bin "$gosplan" --budget off --max-attempts 1 --retry-base 1s \
 		--stall-timeout 30s --mutation off --usage-probe=false --skip-base-gates \
-		--min-free-disk "$min_free" \
+		--min-free-disk "$min_free" --mem-reserve "$mem_reserve" \
 		"${extra[@]}" >"$d/stdout" 2>"$d/stderr")
 	code=$?
 	set -e

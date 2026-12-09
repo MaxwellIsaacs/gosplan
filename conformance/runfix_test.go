@@ -90,7 +90,9 @@ func (f *runFix) env() []string {
 	// GOSPLAN_MIN_FREE_DISK=256M: these runs need megabytes, and inside the verify sandbox TMPDIR is on a
 	// tmpfs of about half of RAM, under the default 3G floor's soft floor of 6G (OPERATION_STAMINA §3.6) at
 	// which every start would park; a test of the floor passes --min-free-disk, which wins.
-	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir(), "GOSPLAN_SANDBOX=off", "GOSPLAN_ANSWER_WAIT=0", "GOSPLAN_MIN_FREE_DISK=256M"}
+	// GOSPLAN_MEM_RESERVE=1: likewise the 1 GiB memory reserve (§3.8) on a busy 7.5 GB host; a test of
+	// admission passes --mem-reserve, which wins.
+	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir(), "GOSPLAN_SANDBOX=off", "GOSPLAN_ANSWER_WAIT=0", "GOSPLAN_MIN_FREE_DISK=256M", "GOSPLAN_MEM_RESERVE=1"}
 }
 
 // args is the standard `gosplan run` invocation (5.a flags) plus extra; a later
