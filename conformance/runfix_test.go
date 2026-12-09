@@ -85,7 +85,9 @@ func (f *runFix) sample(name, as string) {
 
 func (f *runFix) env() []string {
 	// GOSPLAN_SANDBOX=off: the orchestrator tests run unsandboxed when the default flips to on (OPERATION_IRONCLAD §13).
-	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir(), "GOSPLAN_SANDBOX=off"}
+	// GOSPLAN_ANSWER_WAIT=0: a run with only blocked work left ends at once, as these tests expect, when the
+	// default becomes 12h (OPERATION_STAMINA §3.9); a test of the wait passes --answer-wait, which wins.
+	return []string{"CONF_FAKE_DIR=" + f.fake, "XDG_STATE_HOME=" + filepath.Join(f.state, "xdg"), "TMPDIR=" + f.t.TempDir(), "GOSPLAN_SANDBOX=off", "GOSPLAN_ANSWER_WAIT=0"}
 }
 
 // args is the standard `gosplan run` invocation (5.a flags) plus extra; a later
