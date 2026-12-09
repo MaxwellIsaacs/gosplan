@@ -1154,7 +1154,7 @@ func TestStaminaResultFile(t *testing.T) {
 	if n := len(f.starts("1.a")); n != 1 {
 		nsFail(t, c, "(a) 1.a ran %d attempt(s), want 1: a block by the result file is a block", n)
 	}
-	if n := sql(t, f.db(), "SELECT count(*) FROM verdicts WHERE run_id = '"+run+"' AND task_id = '1.a'"); n != "0" {
+	if n := sql(t, f.db(), "SELECT count(*) FROM attempts WHERE run_id = '"+run+"' AND task_id = '1.a' AND verdict_result IS NOT NULL"); n != "0" {
 		nsFail(t, c, "(a) 1.a was verified (%s verdict(s)) though its result file said blocked", n)
 	}
 	xb := r.task(t, "1.b")

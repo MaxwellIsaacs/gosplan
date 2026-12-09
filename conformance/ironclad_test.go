@@ -423,7 +423,10 @@ func TestIroncladSiblingWorkspacesHidden(t *testing.T) {
 	probe := func(f *sbFix) string {
 		return `echo "== parent"; ls -a "$(dirname "$(pwd)")" 2>&1; ` +
 			`echo "== worktrees"; ls -a '` + filepath.Join(f.state, "worktrees") + `' 2>&1; ` +
-			`echo "== state"; ls -a '` + f.state + `' 2>&1; echo "== end"`
+			`echo "== state"; ls -a '` + f.state + `' 2>&1; ` +
+			`echo "== runs"; ls -a '` + filepath.Join(f.state, "runs") + `' 2>/dev/null; ` +
+			`echo "== rundir"; for d in '` + filepath.Join(f.state, "runs") + `'/*/; do ls -a "$d"; done 2>/dev/null; ` +
+			`echo "== results"; for d in '` + filepath.Join(f.state, "runs") + `'/*/results/; do ls -a "$d"; done 2>/dev/null; echo "== end"`
 	}
 	steps := func(f *sbFix) map[string][]map[string]any {
 		return map[string][]map[string]any{"2.a": {shStep("siblings", probe(f)), commitStep}}
@@ -444,14 +447,29 @@ func TestIroncladSiblingWorkspacesHidden(t *testing.T) {
 		icFail(t, "IC-SIBLING", "2.a never ran its probe")
 	}
 	run := f.onlyRun()
-	for _, want := range []struct {
+	type listing struct {
 		section string
 		entries []string
-	}{
+	}
+	checks := []listing{
 		{"parent", []string{".", "..", "2.a"}},
 		{"worktrees", []string{".", "..", run}},
-		{"state", []string{".", "..", "worktrees"}},
-	} {
+	}
+	// Since OPERATION_STAMINA (NS-RESULT-ENV) a worker also sees, at its host
+	// path, its own attempt's result directory <state>/runs/<run>/results/
+	// <task>.<attempt>, and nothing else of runs/ (amended 2026-12-09, by
+	// hand, with the STAMINA base). Before that task lands runs/ is absent.
+	switch got := lsEntries(rec.Out, "state"); {
+	case slices.Equal(got, []string{".", "..", "worktrees"}):
+	case slices.Equal(got, []string{".", "..", "runs", "worktrees"}):
+		checks = append(checks,
+			listing{"runs", []string{".", "..", run}},
+			listing{"rundir", []string{".", "..", "results"}},
+			listing{"results", []string{".", "..", "2.a.1"}})
+	default:
+		icFail(t, "IC-SIBLING", "state listing: want [. .. worktrees], or [. .. runs worktrees] with runs/ holding only this attempt's result directory; got %v; probe said:\n%s", got, rec.Out)
+	}
+	for _, want := range checks {
 		if got := lsEntries(rec.Out, want.section); !slices.Equal(got, want.entries) {
 			icFail(t, "IC-SIBLING", "%s listing: want %v, got %v; probe said:\n%s", want.section, want.entries, got, rec.Out)
 		}
