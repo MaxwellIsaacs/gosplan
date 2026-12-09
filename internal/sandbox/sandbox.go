@@ -25,6 +25,12 @@ type Mount struct {
 	Src, Dst string
 	RW       bool
 	Symlink  bool // recreate Src as a symlink at Dst (--symlink); Src is the link text
+	// Recheck marks a system mount that is a resolved SystemEtc directory
+	// target (SystemMountsMarked): Argv walks Src again at each launch with
+	// bindableEtcTarget and leaves the mount out of that launch's view when
+	// it fails. omitempty: an unmarked mount marshals as it did before the
+	// field existed (keys Src, Dst, RW, Symlink).
+	Recheck bool `json:",omitempty"`
 }
 
 // Scope wraps a launch in a transient systemd user scope (spec §3.4).
@@ -39,7 +45,7 @@ type Scope struct {
 // written to a file for `gosplan verify`, hence the JSON tags.
 type Profile struct {
 	Bwrap     string   `json:"bwrap"`
-	System    []Mount  `json:"system"`  // SystemMounts(), resolved at run start
+	System    []Mount  `json:"system"`  // SystemMountsMarked(), resolved at run start
 	Mounts    []Mount  `json:"mounts"`  // object store, out dir, --sandbox-ro/-rw
 	Workdir   string   `json:"workdir"` // --chdir; bound at its host path
 	WorkdirRO bool     `json:"workdir_ro"`
@@ -118,9 +124,13 @@ func (Bwrap) Argv(p Profile, inner []string) ([]string, error) { return Argv(p, 
 
 // Argv returns the argv that runs inner inside the sandbox p describes,
 // outermost first (spec §3.1): [systemd-run scope] [pasta + nft shim]
-// bwrap <view> -- <Shim> sandbox-exec -- <inner>. It is pure: it reads no
-// file and runs nothing. It never emits --setenv or --clearenv: the
-// environment travels as the process environment (spec §6.5).
+// bwrap <view> -- <Shim> sandbox-exec -- <inner>. It runs nothing, and it
+// reads nothing but the directories of the system mounts marked Recheck,
+// which it walks (bindableEtcTarget) to leave out of this launch's view a
+// directory that now holds a unix socket, can no longer be fully walked,
+// is gone or has been replaced by a symlink; p is not modified. With no marked mount it reads no file at
+// all. It never emits --setenv or --clearenv: the environment travels as
+// the process environment (spec §6.5).
 func Argv(p Profile, inner []string) ([]string, error) {
 	if err := validate(p, inner); err != nil {
 		return nil, err
@@ -228,6 +238,9 @@ func bwrapArgv(p Profile, inner []string) []string {
 	}
 	argv = append(argv, "--uid", strconv.Itoa(p.UID), "--gid", strconv.Itoa(p.GID), "--tmpfs", "/")
 	for _, m := range p.System {
+		if m.Recheck && !recheckBindable(m.Src) {
+			continue // the start-time rule, applied again at this launch
+		}
 		argv = appendMount(argv, m)
 	}
 	argv = append(argv, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp")
@@ -360,11 +373,41 @@ var SystemEtc = []string{
 // reported inside.
 //
 // Timing: the resolved path is fixed when this runs (once, at run start)
-// and bwrap binds it by path at each launch. A resolver that renames a new
-// file into place is picked up by the next launch; a target that
-// disappears mid-run makes later launches fail to start (bwrap cannot bind
-// a missing source).
+// and bwrap binds it by path at each launch. For a file target, a resolver
+// that renames a new file into place is picked up by the next launch; a
+// file target that disappears mid-run makes later launches fail to start
+// (bwrap cannot bind a missing source). A directory target is walked again
+// at each launch, but only through SystemMountsMarked's Recheck mark, which
+// this function clears.
+//
+// SystemMounts is SystemMountsMarked with Recheck cleared on every mount:
+// the plain list of what the view holds at run start, for callers that do
+// not launch from it. A launch profile's System must come from
+// SystemMountsMarked, or a directory that gains a socket mid-run is bound
+// into every later launch.
 func SystemMounts() []Mount {
+	out := SystemMountsMarked()
+	for i := range out {
+		out[i].Recheck = false
+	}
+	return out
+}
+
+// SystemMountsMarked computes SystemMounts' list (see there for the rules)
+// and sets Recheck on exactly the mounts that bind a resolved SystemEtc
+// symlink target that is a directory: the ones bindableEtcTarget walked.
+// Not a file target, a recreated symlink, a plain /etc entry, a
+// SystemRoots entry: those are never walked, /nix/store included.
+// newSandboxSetup builds every launch profile's System from it.
+//
+// Timing: a file target is bound by path at each launch and a vanished one
+// makes later launches fail to start, as SystemMounts says. A marked
+// directory is walked again by Argv at each launch with the same rule and
+// left out of that launch's view when it now holds a unix socket, cannot
+// be fully walked or is gone; one that passes is bound as at run start.
+// The walk happens before bwrap starts: a socket created between the walk
+// and bwrap's bind is in that one launch's view.
+func SystemMountsMarked() []Mount {
 	var out []Mount
 	var etc []int // indexes in out of SystemEtc symlink mounts
 	for li, list := range [][]string{SystemRoots, SystemEtc} {
@@ -405,7 +448,11 @@ func SystemMounts() []Mount {
 			continue
 		}
 		if bindableEtcTarget(resolved) {
-			repl[i] = &Mount{Src: resolved, Dst: link}
+			m := Mount{Src: resolved, Dst: link}
+			if fi, err := os.Stat(resolved); err == nil && fi.IsDir() {
+				m.Recheck = true
+			}
+			repl[i] = &m
 		} else {
 			repl[i] = nil
 		}
@@ -451,6 +498,18 @@ func bindableEtcTarget(path string) bool {
 }
 
 var errSocketBelow = errors.New("unix socket below")
+
+// recheckBindable is bindableEtcTarget for a marked mount at launch time.
+// Src was a fully resolved path at run start; one that is now a symlink is
+// left out, because WalkDir does not descend into a symlinked root while
+// bwrap would follow it to a directory nobody walked.
+func recheckBindable(src string) bool {
+	fi, err := os.Lstat(src)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	return bindableEtcTarget(src)
+}
 
 // Inside reports whether the absolute path is equal to or under a mount's
 // destination in view; for a symlink mount, equal to its destination or

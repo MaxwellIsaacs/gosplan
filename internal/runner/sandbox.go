@@ -188,7 +188,7 @@ func newSandboxSetup(opt Options) (*sandboxSetup, error) {
 	s := opt.SandboxOpts
 	sb := &sandboxSetup{
 		bwrap: s.Bwrap, pasta: s.Pasta, nft: s.Nft, systemdRun: s.SystemdRun,
-		claude: opt.Claude, system: sandbox.SystemMounts(), shim: exe,
+		claude: opt.Claude, system: sandbox.SystemMountsMarked(), shim: exe,
 		net: s.Net, uid: os.Getuid(), gid: os.Getgid(),
 	}
 	if sb.net == NetAuto {

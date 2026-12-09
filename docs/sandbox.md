@@ -137,9 +137,23 @@ dangles on the host is recreated unchanged.
   on the host, so no host path the probe or the `PATH` filter asks about can
   be wrongly reported inside. The probe needs no change.
 - **Timing.** The resolved path is fixed at run start and bound by path at
-  each launch: a resolver that renames a new file into place is picked up by
-  the next launch; a target that disappears mid-run makes later launches fail
-  to start (bwrap cannot bind a missing source).
+  each launch. A file target: a resolver that renames a new file into place
+  is picked up by the next launch; a file target that disappears mid-run
+  makes later launches fail to start (bwrap cannot bind a missing source). A
+  directory target is checked again at each launch with the same rule: the
+  run-start list (`SystemMountsMarked`) marks it `Recheck`, and `sandbox.Argv`
+  walks it before every launch (`bindableEtcTarget`). A directory that now
+  holds a unix socket anywhere below it, can no longer be fully walked, is
+  gone or has been replaced by a symlink is left out of that launch's view, as if it had been so at run start;
+  a directory without a socket stays in the view. This covers every profile
+  (worker, extract, verify, mutation and the probe), `gosplan verify`'s
+  included: the mark is stored in `verify-profile.json` (`"Recheck": true`)
+  and the verify commands and the merge and tip gate commands launch from
+  that file. Only resolved `/etc` directory targets are walked; the system
+  roots (`/nix/store`, `/usr`, ...), plain `/etc` entries, file targets,
+  recreated links and `--sandbox-ro/-rw` paths never are. The walk runs
+  before bwrap starts, so a socket created between the walk and the bind is
+  in that one launch's view.
 
 ### `--sandbox-ro` and `--sandbox-rw`
 
@@ -467,6 +481,18 @@ a flake dev shell already in the store. The verify-only alternative is
 commands (and mutation) reach the daemon, no worker does. See
 [Verify-only sockets and environment](#verify-only-sockets-and-environment)
 for what that still costs.
+
+**The verify cache partition.** The verify cache's partition hashes two
+binaries: the one that runs `gosplan verify` (`--gosplan-bin`, or `[env]
+gosplan`; `gosplan_sha256`) and the shim the gate commands run under
+(`shim_sha256`): the profile's shim, which is the running `gosplan run`
+(with the sandbox off and `--verify-cache on`, the running binary, in which
+merge and tip gate runs execute). Runs that differ in either binary never
+share entries; runs with the same two binaries, PATH and profile do. A
+shim that cannot be read turns the cache off for the run (`verify cache off:
+verify cache: shim binary: ...`); a profile shim path that does not exist,
+under which no launch can start, is replaced by the running binary. The
+partition document's schema is `gosplan.verify-cache/v3`.
 
 ### Verify-only sockets and environment
 

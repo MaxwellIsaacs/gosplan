@@ -9,10 +9,16 @@ package runner
 //
 // Key: verify's own cacheKey (the tree, the gate commands with their
 // timeouts, the protected, locked and scope globs, CacheVersion) inside a
-// partition that hashes the gosplan binary that runs verify, the PATH gate
-// commands get with each entry's resolved directory and its mtime
-// (pathDirs), and the run's verify sandbox profile with its run-specific
-// fields normalised.
+// partition that hashes two binaries, the PATH gate commands get with each
+// entry's resolved directory and its mtime (pathDirs), and the run's verify
+// sandbox profile with its run-specific fields normalised. The two binaries
+// are the gosplan that runs `gosplan verify` (--gosplan-bin, or [env]
+// gosplan) and the shim gate commands run under: the profile's Shim, which
+// is the running `gosplan run` (with the sandbox off, the running binary,
+// in which merge and tip gate runs execute). They differ whenever
+// --gosplan-bin is not the running binary, and either one decides how a
+// gate command runs, so an entry written under one pair is never served
+// to another.
 //
 // What a hit trusts: that the entry was written by a verify (or a gate run)
 // of that tree under the same commands, globs, binary, PATH and sandbox
@@ -41,8 +47,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -60,7 +68,7 @@ const (
 )
 
 // verifyCacheSchema versions the partition document.
-const verifyCacheSchema = "gosplan.verify-cache/v2"
+const verifyCacheSchema = "gosplan.verify-cache/v3"
 
 // verifyCacheDir is the cache root inside the state dir.
 const verifyCacheDir = "verify-cache"
@@ -94,7 +102,8 @@ func fileSHA256(path string) (string, error) {
 // normaliseProfile is the verify profile template without its run-specific
 // fields: the scope unit cleared (it names the run), the rules file replaced
 // by the sha256 of its content (its path is in the run dir), the shim
-// cleared (the binary hash covers it).
+// cleared (the partition hashes the shim binary's content, shim_sha256;
+// its path is not in the document).
 func normaliseProfile(p sandbox.Profile) (sandbox.Profile, error) {
 	if p.Scope != nil {
 		sc := *p.Scope
@@ -136,42 +145,95 @@ func pathDirs(path string) []pathDir {
 	return out
 }
 
-// verifyCachePartition is the partition name: the lowercase hex sha256 of
-// the canonical JSON {"schema", "gosplan_sha256", "path", "path_dirs",
-// "sandbox"}. bin
-// is the gosplan binary that runs verify (symlinks evaluated), path the
-// PATH gate commands get, profile the run's verify profile template (nil:
-// sandbox off).
+// verifyCachePartition is verifyCachePartitionShim with the verifier
+// binary standing in for the shim: bin is hashed as both. The profile's
+// Shim path never changes the result (normaliseProfile clears it).
 func verifyCachePartition(bin, path string, profile *sandbox.Profile) (string, error) {
-	real, err := filepath.EvalSymlinks(bin)
-	if err != nil {
-		return "", fmt.Errorf("verify cache: gosplan binary: %w", err)
-	}
-	binSum, err := fileSHA256(real)
-	if err != nil {
-		return "", fmt.Errorf("verify cache: gosplan binary: %w", err)
-	}
-	var sb any = "off"
-	if profile != nil {
-		p, err := normaliseProfile(*profile)
-		if err != nil {
-			return "", err
-		}
-		sb = p
-	}
-	// Struct fields marshal in declaration order: the document is canonical.
-	blob, err := json.Marshal(struct {
-		Schema   string    `json:"schema"`
-		Gosplan  string    `json:"gosplan_sha256"`
-		Path     string    `json:"path"`
-		PathDirs []pathDir `json:"path_dirs"`
-		Sandbox  any       `json:"sandbox"`
-	}{verifyCacheSchema, binSum, path, pathDirs(path), sb})
+	return verifyCachePartitionShim(bin, bin, path, profile)
+}
+
+// verifyCachePartitionShim is the partition name: the lowercase hex sha256
+// of the canonical JSON document verifyCacheDoc builds. bin is the gosplan
+// binary that runs verify, shim the binary gate commands run under (the
+// profile's shim; with the sandbox off, the running gosplan), both with
+// symlinks evaluated before hashing. path is the PATH gate commands get,
+// profile the run's verify profile template (nil: sandbox off).
+func verifyCachePartitionShim(bin, shim, path string, profile *sandbox.Profile) (string, error) {
+	blob, err := verifyCacheDoc(bin, shim, path, profile)
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(blob)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// binarySHA256 hashes the file at path with symlinks evaluated; errors name
+// what (e.g. "gosplan binary").
+func binarySHA256(what, path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("verify cache: %s: %w", what, err)
+	}
+	sum, err := fileSHA256(real)
+	if err != nil {
+		return "", fmt.Errorf("verify cache: %s: %w", what, err)
+	}
+	return sum, nil
+}
+
+// verifyCacheDoc is the canonical partition document {"schema",
+// "gosplan_sha256", "shim_sha256", "path", "path_dirs", "sandbox"}.
+func verifyCacheDoc(bin, shim, path string, profile *sandbox.Profile) ([]byte, error) {
+	binSum, err := binarySHA256("gosplan binary", bin)
+	if err != nil {
+		return nil, err
+	}
+	shimSum, err := binarySHA256("shim binary", shim)
+	if err != nil {
+		return nil, err
+	}
+	var sb any = "off"
+	if profile != nil {
+		p, err := normaliseProfile(*profile)
+		if err != nil {
+			return nil, err
+		}
+		sb = p
+	}
+	// Struct fields marshal in declaration order: the document is canonical.
+	return json.Marshal(struct {
+		Schema   string    `json:"schema"`
+		Gosplan  string    `json:"gosplan_sha256"`
+		Shim     string    `json:"shim_sha256"`
+		Path     string    `json:"path"`
+		PathDirs []pathDir `json:"path_dirs"`
+		Sandbox  any       `json:"sandbox"`
+	}{verifyCacheSchema, binSum, shimSum, path, pathDirs(path), sb})
+}
+
+// verifyCacheShim is the binary gate commands run under: the profile's Shim
+// (the running orchestrator, as newSandboxSetup set it) with a profile;
+// without one, the running orchestrator itself, in which merge and tip
+// gate runs execute.
+//
+// A profile Shim path that does not exist names no binary anything can run
+// under: bwrap cannot bind a missing source, so every launch of that
+// profile fails before a gate command runs and none can write an entry.
+// The binary that still executes gate code then is the running
+// orchestrator (merge and tip gate runs), so it is the one hashed. Any
+// other error reading the profile's shim (a permission error, a symlink
+// loop) is returned: the cache is off for the run.
+func verifyCacheShim(prof *sandbox.Profile) (string, error) {
+	if prof != nil {
+		if _, err := os.Stat(prof.Shim); prof.Shim != "" && !errors.Is(err, fs.ErrNotExist) {
+			return prof.Shim, nil
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("verify cache: shim binary: %w", err)
+	}
+	return exe, nil
 }
 
 // verifyCachePath is <state>/verify-cache/<partition> for this run, "" when
@@ -195,7 +257,12 @@ func verifyCachePath(opt Options, profilePath string) string {
 		}
 		prof = p
 	}
-	part, err := verifyCachePartition(opt.GosplanBin, verify.CommandPath(), prof)
+	shim, err := verifyCacheShim(prof)
+	if err != nil {
+		fmt.Fprintf(warn, "gosplan run: warning: verify cache off: %v\n", err)
+		return ""
+	}
+	part, err := verifyCachePartitionShim(opt.GosplanBin, shim, verify.CommandPath(), prof)
 	if err != nil {
 		fmt.Fprintf(warn, "gosplan run: warning: verify cache off: %v\n", err)
 		return ""
