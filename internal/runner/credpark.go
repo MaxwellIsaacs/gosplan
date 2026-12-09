@@ -37,7 +37,8 @@ type credPark struct {
 	announced   bool      // the operator line was printed (once per run)
 	lastRefresh time.Time // when the last background refresh started
 	refreshing  bool
-	refreshes   int // background refreshes started (tests)
+	refreshes   int    // background refreshes started (tests)
+	lastRefErr  string // text of the last refresh failure printed (each new one once)
 }
 
 func newCredPark(ctx context.Context, co sandbox.CredOptions, refresh func(context.Context) error, recheck time.Duration, stderr io.Writer) *credPark {
@@ -89,9 +90,15 @@ func (p *credPark) ready(now time.Time) (bool, time.Time, string) {
 		ro := p.co
 		ro.Refresh = p.refresh
 		go func() {
-			_ = sandbox.RefreshFile(p.ctx, ro)
+			err := sandbox.RefreshFile(p.ctx, ro)
 			p.mu.Lock()
 			p.refreshing = false
+			// A failing refresh (revoked token, no network) repeats every
+			// recheck: say each distinct failure once, not every minute.
+			if err != nil && err.Error() != p.lastRefErr && p.ctx.Err() == nil {
+				p.lastRefErr = err.Error()
+				fmt.Fprintf(p.stderr, "gosplan run: %v (still waiting; the run does not end by itself)\n", err)
+			}
 			p.mu.Unlock()
 		}()
 	}

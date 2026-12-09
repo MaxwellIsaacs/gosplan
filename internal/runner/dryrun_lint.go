@@ -33,12 +33,18 @@ func AdvisoryLint(project, base string, sp *spec.Spec) ([]speclint.ScopeFinding,
 }
 
 // ScopeConflicts returns the concrete scope conflicts of sp at commit base
-// of project (speclint.ScopeConflicts over the base tree's paths). Preflight
-// refuses on them; `gosplan lint-spec --project` counts them as findings.
+// of project: speclint.ScopeConflicts over the base tree's paths, with the
+// protected and locked globs of the project's nightrunner.toml at base, so
+// a file no task may change conflicts with nothing. Preflight refuses on
+// them; `gosplan lint-spec --project` counts them as findings.
 func ScopeConflicts(project, base string, sp *spec.Spec) ([]speclint.ScopeFinding, error) {
+	cfg, err := verify.LoadConfig(gitx.Repo{Dir: project}, base)
+	if err != nil {
+		return nil, err
+	}
 	tree, err := speclint.GitTree(project, base)
 	if err != nil {
 		return nil, err
 	}
-	return speclint.ScopeConflicts(sp, tree.Paths()), nil
+	return speclint.ScopeConflicts(sp, tree.Paths(), speclint.Writable{Protected: cfg.Protected(), Locked: cfg.LockedPaths()}), nil
 }

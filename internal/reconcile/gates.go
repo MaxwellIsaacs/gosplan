@@ -17,6 +17,7 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,7 +50,11 @@ type GateRunner interface {
 	// Run runs every gate command once on commit. Failed names the red gates
 	// (cmd:<name>); empty means green. err is an infrastructure failure
 	// (export failed, sandbox did not start, interrupted): never red, never green.
-	Run(ctx context.Context, commit, logTag, logDir string) (GateResult, error)
+	// rerun is set when an earlier run of the same gate run was red: a green
+	// rerun is not a single clean pass, so it must not be written to the
+	// verify cache, where a later `gosplan verify` (which runs each command
+	// once) would take it as one.
+	Run(ctx context.Context, commit, logTag, logDir string, rerun bool) (GateResult, error)
 }
 
 // GateResult is one run of every gate command on one commit.
@@ -255,7 +260,7 @@ func (r *Reconciler) runGate(ctx context.Context, e *gateEntry, why gateWhy) {
 		k := g.seq[e.tree]
 		g.mu.Unlock()
 		logDir := filepath.Join(base, e.tree, strconv.Itoa(k))
-		res, rerr := r.cfg.Gates.Run(ctx, e.commit, fmt.Sprintf("%s-%d", short(e.tree), k), logDir)
+		res, rerr := r.cfg.Gates.Run(ctx, e.commit, fmt.Sprintf("%s-%d", short(e.tree), k), logDir, i > 0)
 		rr := gateRunRecord{K: k, LogDir: logDir, Failed: res.Failed, Commands: res.Details}
 		if rerr != nil {
 			rr.Error = rerr.Error()
@@ -429,6 +434,13 @@ func (r *Reconciler) gateBlocking(ctx context.Context, commit, tree string, why 
 	return append([]string(nil), e.failed...), e.err
 }
 
+// gateRunError is an infrastructure failure of a gate run during the tip
+// gate's bisection; runGate has already counted it in gateState.errs.
+type gateRunError struct{ err error }
+
+func (e *gateRunError) Error() string { return e.err.Error() }
+func (e *gateRunError) Unwrap() error { return e.err }
+
 // passedSeq is the merge sequence integrate used: the passed tasks in
 // (tier, id) order with their verified heads.
 func passedSeq(snap *memState) (heads, ids []string) {
@@ -572,6 +584,13 @@ func (r *Reconciler) runTip(ctx context.Context, tr *tipRun, snap *memState) {
 	tr.done, tr.out, tr.err = true, out, err
 	if err != nil {
 		tr.retryAt = r.cfg.Now().Add(r.cfg.VerifyRetryDelay)
+		// A failed gate run already counted itself (runGate); a tree or
+		// prefix that could not be computed did not, and without this a
+		// persistent git error would retry the tip gate forever.
+		var gre *gateRunError
+		if !errors.As(err, &gre) {
+			g.errs++
+		}
 	}
 	g.mu.Unlock()
 	r.queue.Add(runKey)
@@ -609,7 +628,10 @@ func (r *Reconciler) bisectTip(ctx context.Context, snap *memState, tip string) 
 		}
 		kk := k
 		failed, err := r.gateBlocking(ctx, commit, tree, gateWhy{TipPrefix: &kk, TipMerges: n})
-		return commit, failed, err
+		if err != nil {
+			return commit, nil, &gateRunError{err}
+		}
+		return commit, failed, nil
 	}
 	_, failed, err := gate(n)
 	if err != nil {

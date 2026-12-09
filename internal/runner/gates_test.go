@@ -134,7 +134,7 @@ func TestGateRunnerRun(t *testing.T) {
 	base := gitIn(t, dir, "rev-parse", "HEAD")
 	g := &gateRunner{project: dir, runBase: func(context.Context) (string, error) { return base, nil }}
 	ctx := context.Background()
-	res, err := g.Run(ctx, base, "t-1", t.TempDir())
+	res, err := g.Run(ctx, base, "t-1", t.TempDir(), false)
 	if err != nil || len(res.Failed) != 0 || len(res.Details) != 2 {
 		t.Fatalf("green base: %+v %v", res, err)
 	}
@@ -143,7 +143,7 @@ func TestGateRunnerRun(t *testing.T) {
 	gitIn(t, dir, "add", "-A")
 	gitIn(t, dir, "commit", "-q", "-m", "red")
 	red := gitIn(t, dir, "rev-parse", "HEAD")
-	res, err = g.Run(ctx, red, "t-2", t.TempDir())
+	res, err = g.Run(ctx, red, "t-2", t.TempDir(), false)
 	if err != nil || strings.Join(res.Failed, ",") != "cmd:test,cmd:lint" || !res.Details[1].TimedOut {
 		t.Fatalf("red commit: %+v %v", res, err)
 	}
@@ -152,4 +152,39 @@ func TestGateRunnerRun(t *testing.T) {
 		t.Errorf("Tree = %q %v, want %q", tree, err, want)
 	}
 	var _ reconcile.GateRunner = g
+}
+
+// A green gate run writes a verify-cache entry only on its first run: a
+// green rerun after a red one is not a single clean pass.
+func TestGateRunnerRerunNotCached(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "nightrunner.toml"), []byte("[verify]\ntest = \"true\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "base")
+	base := gitIn(t, dir, "rev-parse", "HEAD")
+	cache := t.TempDir()
+	g := &gateRunner{project: dir, runBase: func(context.Context) (string, error) { return base, nil }, cacheDir: cache}
+	entries := func() int {
+		t.Helper()
+		ents, err := os.ReadDir(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ents)
+	}
+	if res, err := g.Run(context.Background(), base, "t-1", t.TempDir(), true); err != nil || len(res.Failed) != 0 {
+		t.Fatalf("rerun: %+v %v", res, err)
+	}
+	if n := entries(); n != 0 {
+		t.Fatalf("a green rerun wrote %d cache entr(ies)", n)
+	}
+	if res, err := g.Run(context.Background(), base, "t-2", t.TempDir(), false); err != nil || len(res.Failed) != 0 {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	if n := entries(); n == 0 {
+		t.Fatal("a green first run wrote no cache entry")
+	}
 }

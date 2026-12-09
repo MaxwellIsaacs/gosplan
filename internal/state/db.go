@@ -244,7 +244,6 @@ func IsBusy(err error) bool {
 	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
 }
 
-// Close closes the database.
 // Close closes every event log FlushEvents keeps open, then the DB.
 func (s *Store) Close() error {
 	s.flushMu.Lock()

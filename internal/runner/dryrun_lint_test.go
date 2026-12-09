@@ -132,3 +132,66 @@ func TestAdvisoryLintError(t *testing.T) {
 		t.Errorf("no spec: got %v, %v", fs, err)
 	}
 }
+
+// TestLaunchPrintsAdvisoryLint: a real launch's preflight prints the
+// advisory exact-set-pin lint on stderr and returns it as a report note,
+// without refusing; a resume prints nothing (its launch did).
+func TestLaunchPrintsAdvisoryLint(t *testing.T) {
+	project := lintProject(t, map[string]string{
+		"nightrunner.toml":                     lintToml,
+		"src/migrate.rs":                       "pub fn run() -> Vec<u32> { vec![502, 503] }\n",
+		"migrations/502_sale_photos.sql":       "CREATE TABLE a (id INTEGER);\n",
+		"migrations/503_sale_photos_index.sql": "CREATE INDEX b ON a (id);\n",
+		"tests/sale_photos.rs":                 "#[test]\nfn order() {\n    assert_eq!(migrate::run(), vec![502, 503]);\n}\n",
+	})
+	dir := lintSpecDir(t, "1.a", map[string][2]string{
+		"1.a": {"# 1.a\nAdd `migrations/601_listing_fees.sql`.\n", "deps = []\nscope = [\"migrations/601_*.sql\", \"src/migrate.rs\"]\n"},
+	})
+	sp, err := spec.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	opt := Options{SpecDir: dir, Project: project, StateDir: t.TempDir(), Claude: "true", MinFreeDisk: 1, SkipBaseGates: true, Stderr: &out, spec: sp}
+	notes, err := prepareEnv(context.Background(), &opt, "HEAD")
+	if err != nil {
+		t.Fatalf("prepareEnv refused an advisory finding: %v", err)
+	}
+	want := "1.a: exact-set-pin: tests/sale_photos.rs:3 pins migrate::run() to exactly [502 503]"
+	if !strings.Contains(out.String(), "gosplan run: lint: "+want) {
+		t.Errorf("stderr lacks the advisory line:\n%s", out.String())
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], want) {
+		t.Errorf("report notes = %q", notes)
+	}
+
+	out.Reset()
+	opt.RunID = "20261208-000000-abcd"
+	if notes, err := prepareEnv(context.Background(), &opt, "HEAD"); err != nil || len(notes) != 0 || strings.Contains(out.String(), "gosplan run: lint:") {
+		t.Errorf("resume: notes %q, err %v, stderr:\n%s", notes, err, out.String())
+	}
+}
+
+// TestPreflightScopeConflictNotOnResume: a resume does not re-argue the
+// launch's scope check (it may have been --skip-preflight).
+func TestPreflightScopeConflictNotOnResume(t *testing.T) {
+	project := lintProject(t, map[string]string{"nightrunner.toml": lintToml, "src/api/routes.go": "package api\n"})
+	dir := lintSpecDir(t, "(2.a || 2.b)", map[string][2]string{
+		"2.a": {"# 2.a\n", "deps = []\nscope = [\"src/api/*.go\"]\n"},
+		"2.b": {"# 2.b\n", "deps = []\nscope = [\"src/**/routes.go\"]\n"},
+	})
+	sp, err := spec.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := Options{Claude: "true", Project: project, StateDir: t.TempDir(), MinFreeDisk: 1, SkipBaseGates: true, spec: sp, RunID: "20261208-000000-abcd"}
+	problems, notes := Preflight(context.Background(), opt, "HEAD")
+	for _, p := range problems {
+		if strings.HasPrefix(p, "scope conflict") {
+			t.Errorf("resume refused on a scope conflict: %s", p)
+		}
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "scope conflicts: not re-checked on resume") {
+		t.Errorf("notes lack the resume line:\n%s", strings.Join(notes, "\n"))
+	}
+}

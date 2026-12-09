@@ -230,19 +230,24 @@ later as failed attempts, and exits 2 listing every problem:
   a protected file.
 - **Scope conflicts.** Two tasks with no dependency path between them
   (neither is an ancestor of the other, so they can run at the same time)
-  whose scopes both cover a file of the base tree, or both list the same
-  literal path for a file not in it, are refused: their merges would
-  conflict, and one of them would block at integration after both spent
-  their attempts. The line reads `scope conflict: tasks 1.a (<entry>) and
+  whose scopes both cover a file of the base tree that both may change, or
+  both list the same literal path, not in it, that both may add, are
+  refused: their merges would conflict, and one of them would block at
+  integration after both spent their attempts. "May" is the verifier's rule:
+  a locked path never, a protected path only through the task's
+  `supersedes_tests` (a modify) or `allow_new_protected` (an add). A file
+  both scopes cover but neither task can touch conflicts with nothing. The line reads `scope conflict: tasks 1.a (<entry>) and
   1.b (<entry>) can run at the same time and both cover <path> (N file(s) of
   the base tree): ...`. Tasks without a `scope` are not considered (an
   unscoped task may touch anything; the integration conflict path still
   catches a real collision). Fix by adding a dependency or splitting the
   scopes; `--skip-preflight` overrides. `gosplan lint-spec --project` reports
-  the same conflicts as findings.
+  the same conflicts as findings. A resume does not re-check them (the spec
+  and base are fixed; the launch decided).
 - **Advisory lint.** The `exact-set-pin` rule over the protected files at
-  the base (see `gosplan lint-spec`) prints `lint:` lines and a count; it
-  never refuses.
+  the base (see `gosplan lint-spec`) prints `gosplan run: lint:` lines on
+  stderr (and `lint:` lines and a count under `--dry-run`), and keeps each
+  as a report note; it never refuses. A resume does not repeat it.
 - **Base gates.** Every `[verify]` command runs once at the base commit
   (clean export, fresh `HOME`, as verify runs it), each capped at
   timeout + min(timeout, 10 min) so a slow suite is measured, not
@@ -384,10 +389,13 @@ too.
 - **Key.** `gosplan verify`'s own cache key: the tree, the gate commands
   with their timeouts, the locked, protected and scope globs, and
   `verify.CacheVersion`; inside a partition named by the sha256 of the
-  gosplan binary that runs verify, the PATH gate commands get, and the run's
+  gosplan binary that runs verify, the PATH gate commands get together with
+  each entry's resolved directory and that directory's mtime, and the run's
   verify sandbox profile with its run-specific fields normalised.
 - **What is cached.** Only passes, and of a pass only the clean-checkout and
-  command gates. The gates that depend on history (committed work, scope,
+  command gates. A merge or tip gate run that went green only on a rerun is
+  not cached: `gosplan verify` runs each command once, so it must not read
+  a flaky pass as a clean one. The gates that depend on history (committed work, scope,
   protected and locked paths) are never cached and always run.
 - **Resume.** A resume's re-verification of a passed task never uses the
   cache: it is the tamper check.
@@ -399,10 +407,18 @@ too.
   workers themselves: they run as your uid and can write
   `<state>/verify-cache`, and `state_tampered` covers `gosplan.db` and
   `events.jsonl`, not the cache. That is why `auto` keeps it off without the
-  sandbox.
-- **Not in the key.** A toolchain a gate fetches at run time (`nix shell
-  nixpkgs#go -c ...`): a changed toolchain can still hit a cached pass.
-  `--verify-cache off`, or deleting the directory, clears it.
+  sandbox. The same holds across runs: a worker of an earlier `--sandbox off`
+  run on the same state dir could have written into a sandboxed partition,
+  so a state dir that has ever had an unsandboxed run is only as trusted as
+  those workers (delete `<state>/verify-cache` to start clean).
+- **The toolchain.** Only through PATH: a NixOS generation switch changes an
+  entry's resolved directory, and a package manager that installs or
+  replaces a program by rename (pacman, apt, nix profiles) changes its
+  directory's mtime; either gives a new partition. **Not in the key:** a
+  toolchain a gate fetches at run time (`nix shell nixpkgs#go -c ...`) and
+  files outside the PATH directories, such as a shared library upgraded in
+  place. After such a change use `--verify-cache off` once, or delete
+  `<state>/verify-cache`.
 
 ## `gosplan lint-spec`: tests that pin a later task's stub
 
@@ -692,7 +708,13 @@ mid-run (by a worker or anyone) does not change what later attempts get. A
 resume whose spec hash changed is refused with each changed prompt named
 (`prompt changed on disk: 1.a (snapshot <sha>, now <sha>)`; or "the sequence
 or a sidecar changed"): restore the file, or start a new run or a
-continuation.
+continuation. A run created before snapshots existed is snapshotted when it
+is resumed (`prompts snapshotted on resume`). A prompt that cannot be built
+at dispatch blocks its task with `prompt: <error>` and spends no attempt
+(it would not fix itself). The argv is built and hashed inside the dispatch
+transaction and rebuilt after the worktree is prepared; if the two differ
+the attempt is a start failure (`worker argv changed between the launch
+record and the launch`), refunded like any other.
 
 Every `gosplan verify` invocation gets its own `<seq>` (the lowest free one,
 claimed with an atomic mkdir), so a verify left running by a crashed
@@ -979,7 +1001,7 @@ gosplan budget --state-dir <state> [--json]                  # pools, headroom a
 gosplan budget explain TASK --state-dir <state> [--run ID]   # why a task is or is not admitted now
 gosplan budget calibrate --state-dir <state> [--json]        # estimate and projection checks
 gosplan verify-attestation --envelope ... --pubkey ... --tree ...
-gosplan stats --state-dir <state> [--json]                   # baseline metrics of every run, and their total
+gosplan stats [--project P | --state-dir <state>] [--json]  # baseline metrics of every run, and their total
 git -C <project> log gosplan/<run>/integration
 ```
 
@@ -1000,7 +1022,7 @@ with `runs[]` and `total`; it opens the DB read-only).
 | `false_claims`, `false_claim_rate` | attempts whose worker said done (exit 0, no `GOSPLAN_BLOCKED`) and whose verdict is fail; over `verified_attempts` (null when 0) |
 | `tokens_passing`, `tokens_not_passing` | token sums of passing and of all other attempts, each `{input, output, cache_read, cache_create}`; never weighted into one number (weights are prices, which are policy) |
 | `tasks`, `tasks_passed` | tasks of the run; those that passed |
-| `interventions` | 1 if the run is a continuation, plus each operator answer copied into it from another run (`gosplan unblock`) |
+| `interventions` | 1 if the run is a continuation, plus one per answer the operator gave (`gosplan unblock`) on the run it continues; recorded in `subset.json` (`answered`) when the continuation is created, so it never changes later and an answer carried down a chain counts once. A `subset.json` from before that field counts the copied answers whose `run` is the on-run. A run dir file that cannot be parsed drops `metrics` with a report note instead of failing the report |
 | `waste_per_passed_task` | `tokens_not_passing / tasks_passed` per component (null when no task passed) |
 | `by_model[]` | the attempt counters and token sums per model |
 

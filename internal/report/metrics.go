@@ -72,8 +72,8 @@ type Metrics struct {
 	Counters
 	Tasks       int `json:"tasks"`
 	TasksPassed int `json:"tasks_passed"`
-	// Interventions: 1 if the run is a continuation, plus each operator
-	// answer copied into it from another run. See countInterventions.
+	// Interventions: 1 if the run is a continuation, plus each answer the
+	// operator gave on the run it continues. See countInterventions.
 	Interventions int `json:"interventions"`
 	// WastePerPassedTask is tokens_not_passing / tasks_passed per
 	// component; null when no task passed.
@@ -202,25 +202,41 @@ func SumMetrics(ms []*Metrics) *Metrics {
 }
 
 // countInterventions counts the operator interventions a run consumed: 1
-// if the run is a continuation (its run dir has subset.json), plus each
-// answer in its answers/ whose run field names another run. `gosplan
-// unblock` writes an answer to the blocked run's dir and the continuation
-// copies it in, keeping run = the blocked run; counting only those copies
-// counts each answer once, on the run that consumed it, and a run's number
-// never changes after the run is created.
+// if the run is a continuation (its run dir has subset.json), plus one per
+// answer the operator gave on the run it continues. The continuation
+// records those tasks in subset.json's "answered" when it is created, so
+// the number never changes afterwards (a later unblock rewrites
+// answers/<task>.json, not subset.json) and an answer carried down a chain
+// of continuations is counted once, on the first run that consumed it.
+//
+// A subset.json written before "answered" existed falls back to the
+// answers/ files whose run field is the on-run; a later unblock of the
+// same task in that run can still change its number.
 //
 // Gap: an answer nobody continued (written to a blocked run that was never
 // continued) is not counted anywhere.
-func countInterventions(runDir, run string) (int, error) {
+func countInterventions(runDir string) (int, error) {
 	if runDir == "" {
 		return 0, nil
 	}
-	n := 0
-	if _, err := os.Stat(filepath.Join(runDir, "subset.json")); err == nil {
-		n++
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	b, err := os.ReadFile(filepath.Join(runDir, "subset.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
 		return 0, err
 	}
+	var sub struct {
+		OnRun    string    `json:"on_run"`
+		Answered *[]string `json:"answered"`
+	}
+	if err := json.Unmarshal(b, &sub); err != nil {
+		return 0, fmt.Errorf("report: %s: %w", filepath.Join(runDir, "subset.json"), err)
+	}
+	if sub.Answered != nil {
+		return 1 + len(*sub.Answered), nil
+	}
+	n := 1
 	ents, err := os.ReadDir(filepath.Join(runDir, "answers"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return n, nil
@@ -243,7 +259,7 @@ func countInterventions(runDir, run string) (int, error) {
 		if err := json.Unmarshal(b, &a); err != nil {
 			return 0, fmt.Errorf("report: %s: %w", p, err)
 		}
-		if a.Run != "" && a.Run != run {
+		if a.Run != "" && a.Run == sub.OnRun {
 			n++
 		}
 	}
@@ -265,7 +281,7 @@ func BuildMetrics(ctx context.Context, s *state.Store, run, runDir string) (*Met
 		}
 		atts = append(atts, a...)
 	}
-	iv, err := countInterventions(runDir, run)
+	iv, err := countInterventions(runDir)
 	if err != nil {
 		return nil, err
 	}

@@ -87,15 +87,20 @@ func (g *gateRunner) Tree(ctx context.Context, commit string) (string, error) {
 
 // Run runs every command once on commit, each limited to its configured
 // timeout: a gate is red when its exit code is not 0 or it hit that timeout.
-func (g *gateRunner) Run(ctx context.Context, commit, logTag, logDir string) (reconcile.GateResult, error) {
+// A rerun neither reads nor writes the verify cache (see GateRunner).
+func (g *gateRunner) Run(ctx context.Context, commit, logTag, logDir string, rerun bool) (reconcile.GateResult, error) {
 	if err := g.load(ctx); err != nil {
 		return reconcile.GateResult{}, err
+	}
+	cacheDir := g.cacheDir
+	if rerun {
+		cacheDir = ""
 	}
 	res, err := verify.RunGates(ctx, gitx.Repo{Dir: g.project}, commit, g.cmds, logDir, verify.GateOptions{
 		Sandbox:  g.tmpl,
 		Cap:      func(t time.Duration) time.Duration { return t },
 		LogTag:   logTag,
-		CacheDir: g.cacheDir,
+		CacheDir: cacheDir,
 	})
 	if err != nil {
 		return reconcile.GateResult{}, err

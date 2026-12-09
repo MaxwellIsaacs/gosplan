@@ -33,6 +33,12 @@ type subset struct {
 	// (recorded_base) with an operator commit descending from it (base).
 	Base         string `json:"base,omitempty"`
 	RecordedBase string `json:"recorded_base,omitempty"`
+	// Answered lists the tasks whose answer the operator gave on the
+	// on-run itself (Answer.Run == OnRun), as opposed to an answer carried
+	// forward from an earlier run of the chain. Fixed when the run is
+	// created; the report counts one intervention per entry. nil in a
+	// subset.json written before the field existed.
+	Answered *[]string `json:"answered,omitempty"`
 }
 
 // adoptBase resolves --base for a continuation. The ended run's passed work

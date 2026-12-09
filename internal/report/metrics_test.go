@@ -132,16 +132,54 @@ func TestComputeMetricsVerdictKinds(t *testing.T) {
 
 func TestCountInterventions(t *testing.T) {
 	dir := t.TempDir()
-	if n, err := countInterventions(filepath.Join(dir, "missing"), "r2"); err != nil || n != 0 {
+	if n, err := countInterventions(filepath.Join(dir, "missing")); err != nil || n != 0 {
 		t.Fatalf("missing dir: %d %v", n, err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "answers"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Legacy subset.json (no "answered"): answers given on the on-run count.
 	os.WriteFile(filepath.Join(dir, "subset.json"), []byte(`{"on_run":"r1","only":["1.a"]}`), 0o600)
 	os.WriteFile(filepath.Join(dir, "answers", "1.a.json"), []byte(`{"task":"1.a","run":"r1","answer":"x"}`), 0o600)
 	os.WriteFile(filepath.Join(dir, "answers", "1.b.json"), []byte(`{"task":"1.b","run":"r2","answer":"own"}`), 0o600)
-	if n, err := countInterventions(dir, "r2"); err != nil || n != 2 {
-		t.Fatalf("got %d %v, want 2 (continuation + one copied answer)", n, err)
+	os.WriteFile(filepath.Join(dir, "answers", "1.c.json"), []byte(`{"task":"1.c","run":"r0","answer":"carried"}`), 0o600)
+	if n, err := countInterventions(dir); err != nil || n != 2 {
+		t.Fatalf("legacy: got %d %v, want 2 (continuation + the answer given on r1)", n, err)
+	}
+	// "answered" is authoritative: the answers/ files no longer matter.
+	os.WriteFile(filepath.Join(dir, "subset.json"), []byte(`{"on_run":"r1","only":["1.a","1.c"],"answered":[]}`), 0o600)
+	if n, err := countInterventions(dir); err != nil || n != 1 {
+		t.Fatalf("answered empty: got %d %v, want 1 (continuation only)", n, err)
+	}
+}
+
+// A chain R1 -> R2 -> R3 where the operator answered 1.a once, on R1, and
+// 1.b once, on R2: R2 consumed one answer and R3 one, though R3 also
+// carries R1's answer forward. A later unblock of 1.a in R2 does not
+// change R2's number.
+func TestCountInterventionsChain(t *testing.T) {
+	root := t.TempDir()
+	write := func(run, rel, body string) {
+		p := filepath.Join(root, run, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("r2", "subset.json", `{"on_run":"r1","only":["1.a"],"answered":["1.a"]}`)
+	write("r2", "answers/1.a.json", `{"task":"1.a","run":"r1","answer":"x"}`)
+	write("r3", "subset.json", `{"on_run":"r2","only":["1.a","1.b"],"answered":["1.b"]}`)
+	write("r3", "answers/1.a.json", `{"task":"1.a","run":"r1","answer":"x"}`)
+	write("r3", "answers/1.b.json", `{"task":"1.b","run":"r2","answer":"y"}`)
+	for run, want := range map[string]int{"r2": 2, "r3": 2} {
+		if n, err := countInterventions(filepath.Join(root, run)); err != nil || n != want {
+			t.Errorf("%s: got %d %v, want %d", run, n, err, want)
+		}
+	}
+	write("r2", "answers/1.a.json", `{"task":"1.a","run":"r2","answer":"again"}`)
+	if n, _ := countInterventions(filepath.Join(root, "r2")); n != 2 {
+		t.Errorf("r2 after a later unblock: got %d, want 2 (fixed at creation)", n)
 	}
 }

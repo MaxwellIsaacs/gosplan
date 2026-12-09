@@ -21,8 +21,10 @@ type fakeGates struct {
 	red   func(commit string) []string        // failed gates of a run on commit (nil = green)
 	err   func(commit string, call int) error // infrastructure error of the call-th run on commit
 	trees map[string]string
-	delay time.Duration
-	onRun func(start bool) // called as a run starts and ends
+	// treeErr, when set, is Tree's error for commit (nil = none).
+	treeErr func(commit string) error
+	delay   time.Duration
+	onRun   func(start bool) // called as a run starts and ends
 
 	mu    sync.Mutex
 	calls []string
@@ -30,13 +32,18 @@ type fakeGates struct {
 }
 
 func (g *fakeGates) Tree(ctx context.Context, commit string) (string, error) {
+	if g.treeErr != nil {
+		if err := g.treeErr(commit); err != nil {
+			return "", err
+		}
+	}
 	if t, ok := g.trees[commit]; ok {
 		return t, nil
 	}
 	return "tree:" + commit, nil
 }
 
-func (g *fakeGates) Run(ctx context.Context, commit, logTag, logDir string) (GateResult, error) {
+func (g *fakeGates) Run(ctx context.Context, commit, logTag, logDir string, rerun bool) (GateResult, error) {
 	g.mu.Lock()
 	n := 1
 	for _, c := range g.calls {
@@ -368,6 +375,25 @@ func TestGatesTipRedRunBase(t *testing.T) {
 		if x := h.task(id); x.Status != core.StatusPassed {
 			t.Errorf("%s = %s %q, want passed (nothing to blame)", id, x.Status, x.BlockedReason)
 		}
+	}
+}
+
+// A bisection step that fails outside any gate run (here the run base's
+// tree cannot be read) counts toward --max-verify-errors like a failed gate
+// run, so a persistent git error halts verifier_error instead of retrying
+// the tip gate forever.
+func TestGatesTipBisectErrorHalts(t *testing.T) {
+	h := harnessOf(t, []taskDef{{"1.a", 1, nil}, {"1.b", 1, nil}})
+	g := &fakeGates{red: redWith("head-1.a", "head-1.b"), treeErr: func(c string) error {
+		if c == "runbase" {
+			return errors.New("git: bad object")
+		}
+		return nil
+	}}
+	h.cfg.Gates, h.cfg.GateReruns, h.cfg.MaxVerifyErrors = g, 0, 3
+	o := h.runOutcome()
+	if o.Status != core.RunHalted || !strings.HasPrefix(o.Reason, "verifier_error: tip gate: git: bad object") {
+		t.Fatalf("outcome = %+v", o)
 	}
 }
 

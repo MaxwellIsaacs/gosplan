@@ -1030,7 +1030,7 @@ func writeClaudeArgv(runDir string, ref core.AttemptRef, argv []string) error {
 func (r *Reconciler) parkNotReady(ctx context.Context, id string, retryAt time.Time) (Result, error) {
 	now := r.cfg.Now()
 	if !retryAt.After(now) {
-		retryAt = now.Add(time.Second)
+		retryAt = now.Add(pollInterval) // a retry time already past: ask again on the next poll
 	}
 	err := r.apply(ctx, func(x *txn) error {
 		m := x.m.tasks[id]

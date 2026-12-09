@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MaxwellIsaacs/gosplan/internal/sandbox"
 )
@@ -101,6 +102,64 @@ func TestVerifyCachePartition(t *testing.T) {
 	}
 	if _, err := verifyCachePartition(filepath.Join(dir, "missing"), "/bin", nil); err == nil {
 		t.Errorf("a missing binary gave a partition")
+	}
+}
+
+// A PATH directory that resolves elsewhere (a NixOS generation switch) or
+// whose entries changed (a package upgrade replacing a program by rename)
+// changes the partition; the same PATH with nothing changed keeps it.
+func TestVerifyCachePartitionToolchain(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "gosplan")
+	if err := os.WriteFile(bin, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gen1, gen2 := filepath.Join(dir, "gen1"), filepath.Join(dir, "gen2")
+	for _, d := range []string{gen1, gen2} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sw := filepath.Join(dir, "sw")
+	if err := os.Symlink(gen1, sw); err != nil {
+		t.Fatal(err)
+	}
+	part := func() string {
+		t.Helper()
+		s, err := verifyCachePartition(bin, sw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	ref := part()
+	if part() != ref {
+		t.Fatal("the same PATH gave two partitions")
+	}
+	if err := os.Remove(sw); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gen2, sw); err != nil {
+		t.Fatal(err)
+	}
+	if part() == ref {
+		t.Error("PATH entry resolving to another directory kept the partition")
+	}
+	ref2 := part()
+	tmp := filepath.Join(gen2, ".go.new")
+	if err := os.WriteFile(tmp, []byte("go v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(gen2, "go")); err != nil {
+		t.Fatal(err)
+	}
+	// Directory mtimes can be coarse: force a visible change.
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(gen2, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if part() == ref2 {
+		t.Error("a program installed into a PATH directory kept the partition")
 	}
 }
 

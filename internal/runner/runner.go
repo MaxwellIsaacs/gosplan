@@ -534,10 +534,16 @@ func Run(ctx context.Context, opt Options) (Outcome, error) {
 			if err := os.MkdirAll(d, 0o700); err != nil {
 				return Outcome{}, err
 			}
+			from := filepath.Join(opt.StateDir, "runs", sub.OnRun)
+			fresh, err := freshAnswers(from, sub.OnRun, sub.Only)
+			if err != nil {
+				return Outcome{}, fmt.Errorf("operator answers from run %s: %w", sub.OnRun, err)
+			}
+			sub.Answered = &fresh
 			if err := writeSubset(d, *sub); err != nil {
 				return Outcome{}, err
 			}
-			got, err := copyAnswers(filepath.Join(opt.StateDir, "runs", sub.OnRun), d, sub.Only)
+			got, err := copyAnswers(from, d, sub.Only)
 			if err != nil {
 				return Outcome{}, fmt.Errorf("operator answers from run %s: %w", sub.OnRun, err)
 			}
@@ -872,8 +878,13 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 			}
 		},
 	}
-	cacheDir := applyVerifyCache(opt, &cfg, "")
-	applyGates(opt, &cfg, store, run, "", cacheDir)
+	if !opt.sandboxOn() {
+		// With the sandbox on, sandboxConfig keys the cache and the gates on
+		// the run's verify profile instead (keying here too would hash the
+		// binary twice and print any warning twice).
+		cacheDir := applyVerifyCache(opt, &cfg, "")
+		applyGates(opt, &cfg, store, run, "", cacheDir)
+	}
 	return sandboxConfig(opt, cfg, run, runDir, store) // the sandbox's one hook (3.a wires it)
 }
 

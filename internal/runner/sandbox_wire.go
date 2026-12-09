@@ -19,7 +19,6 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/sandbox"
 	"github.com/MaxwellIsaacs/gosplan/internal/state"
 	"github.com/MaxwellIsaacs/gosplan/internal/verifyexec"
-	"github.com/MaxwellIsaacs/gosplan/internal/window"
 	"github.com/MaxwellIsaacs/gosplan/internal/wsclone"
 )
 
@@ -202,12 +201,7 @@ func sandboxConfig(opt Options, cfg reconcile.Config, run, runDir string, store 
 	l := newSandboxLauncher(opt, sb, run, runDir, attemptLauncher{next: driver.Exec{}}, onSource)
 	if s.Credential != CredentialNone {
 		co := credOptions(opt)
-		co.Refresh = func(ctx context.Context) error {
-			// The operator's own claude, once, to refresh .credentials.json.
-			p := window.Prober{ClaudeBin: opt.Claude, Env: filterEnv(os.Environ()), Dir: probeDir(opt, runDir), Now: store.Now}
-			_, err := p.Probe(ctx, store)
-			return err
-		}
+		co.Refresh = credRefresh(opt, runDir, store)
 		l.cred = func(ctx context.Context) (sandbox.Credential, error) { return sandbox.ResolveCredential(ctx, co) }
 	}
 	cfg.Launcher = l

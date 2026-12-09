@@ -49,13 +49,13 @@ const sandboxShell = "/bin/sh"
 // Limitation: a child that calls setsid() leaves the group. Stopping those
 // needs a sandbox (D7), not this function.
 func runCommand(ctx context.Context, dir string, env []string, shell string, timeout time.Duration, outPath string, roBinds []string) cmdOutcome {
-	return runCommandIn(sandboxTemplate.Load(), ctx, dir, env, shell, timeout, outPath, roBinds)
+	return runCommandIn(ctx, sandboxTemplate.Load(), dir, env, shell, timeout, outPath, roBinds)
 }
 
 // runCommandIn is runCommand with an explicit sandbox template: tmpl nil
 // runs shell unsandboxed, otherwise inside a copy of *tmpl (sandboxedCommand).
 // runCommand passes the process-wide template; RunGates passes its own.
-func runCommandIn(tmpl *sandbox.Profile, ctx context.Context, dir string, env []string, shell string, timeout time.Duration, outPath string, roBinds []string) cmdOutcome {
+func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []string, shell string, timeout time.Duration, outPath string, roBinds []string) cmdOutcome {
 	out, err := os.Create(outPath)
 	if err != nil {
 		return cmdOutcome{ExitCode: -1, Err: err}

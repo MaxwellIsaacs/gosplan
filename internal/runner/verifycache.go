@@ -10,7 +10,8 @@ package runner
 // Key: verify's own cacheKey (the tree, the gate commands with their
 // timeouts, the protected, locked and scope globs, CacheVersion) inside a
 // partition that hashes the gosplan binary that runs verify, the PATH gate
-// commands get and the run's verify sandbox profile with its run-specific
+// commands get with each entry's resolved directory and its mtime
+// (pathDirs), and the run's verify sandbox profile with its run-specific
 // fields normalised.
 //
 // What a hit trusts: that the entry was written by a verify (or a gate run)
@@ -20,9 +21,18 @@ package runner
 // and --verify-cache on, every worker runs as the operator's uid and can
 // write <state>/verify-cache, and the state_tampered checks cover gosplan.db
 // and events.jsonl, not the cache: a hit then trusts the workers. That is
-// why auto is off without the sandbox. A toolchain a gate fetches at run
-// time (nix shell nixpkgs#go) is not in the key either (verify.go's package
-// comment says so); --verify-cache off, or deleting the directory, clears it.
+// why auto is off without the sandbox. Likewise, a worker of an earlier
+// --sandbox off run on the same state dir could have written an entry into
+// a sandboxed partition before this run started.
+//
+// The toolchain is in the key only through PATH: a NixOS generation switch
+// changes an entry's resolved directory, and a package manager that
+// installs or replaces a program by rename (pacman, apt, nix profiles)
+// changes its directory's mtime. Not in the key: a toolchain a gate
+// fetches at run time (nix shell nixpkgs#go; verify.go's package comment
+// says so) and files outside the PATH directories, such as a shared
+// library upgraded in place. After such an upgrade use --verify-cache off
+// or delete <state>/verify-cache.
 //
 // A resume's re-verification of a passed task never uses the cache: it is
 // the tamper check (reconcile.Config.CachedVerifier vs Verifier).
@@ -50,7 +60,7 @@ const (
 )
 
 // verifyCacheSchema versions the partition document.
-const verifyCacheSchema = "gosplan.verify-cache/v1"
+const verifyCacheSchema = "gosplan.verify-cache/v2"
 
 // verifyCacheDir is the cache root inside the state dir.
 const verifyCacheDir = "verify-cache"
@@ -102,8 +112,33 @@ func normaliseProfile(p sandbox.Profile) (sandbox.Profile, error) {
 	return p, nil
 }
 
+// pathDir is one PATH entry as the partition records it: the entry, the
+// directory it resolves to and that directory's mtime. Real is "" and
+// MtimeNS 0 for an entry that does not resolve.
+type pathDir struct {
+	Dir     string `json:"dir"`
+	Real    string `json:"real"`
+	MtimeNS int64  `json:"mtime_ns"`
+}
+
+// pathDirs resolves every entry of path (symlinks evaluated) and stats it.
+func pathDirs(path string) []pathDir {
+	var out []pathDir
+	for _, d := range filepath.SplitList(path) {
+		pd := pathDir{Dir: d}
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			if fi, err := os.Stat(real); err == nil {
+				pd.Real, pd.MtimeNS = real, fi.ModTime().UnixNano()
+			}
+		}
+		out = append(out, pd)
+	}
+	return out
+}
+
 // verifyCachePartition is the partition name: the lowercase hex sha256 of
-// the canonical JSON {"schema", "gosplan_sha256", "path", "sandbox"}. bin
+// the canonical JSON {"schema", "gosplan_sha256", "path", "path_dirs",
+// "sandbox"}. bin
 // is the gosplan binary that runs verify (symlinks evaluated), path the
 // PATH gate commands get, profile the run's verify profile template (nil:
 // sandbox off).
@@ -126,11 +161,12 @@ func verifyCachePartition(bin, path string, profile *sandbox.Profile) (string, e
 	}
 	// Struct fields marshal in declaration order: the document is canonical.
 	blob, err := json.Marshal(struct {
-		Schema  string `json:"schema"`
-		Gosplan string `json:"gosplan_sha256"`
-		Path    string `json:"path"`
-		Sandbox any    `json:"sandbox"`
-	}{verifyCacheSchema, binSum, path, sb})
+		Schema   string    `json:"schema"`
+		Gosplan  string    `json:"gosplan_sha256"`
+		Path     string    `json:"path"`
+		PathDirs []pathDir `json:"path_dirs"`
+		Sandbox  any       `json:"sandbox"`
+	}{verifyCacheSchema, binSum, path, pathDirs(path), sb})
 	if err != nil {
 		return "", err
 	}

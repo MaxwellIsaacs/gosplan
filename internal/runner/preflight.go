@@ -179,8 +179,12 @@ func Preflight(ctx context.Context, opt Options, base string) (problems, notes [
 		problems, notes = append(problems, p...), append(notes, n...)
 
 		// scope conflicts: concurrent tasks whose scopes both cover a file
-		// of the base tree, or both name the same new file.
-		if cs, err := ScopeConflicts(opt.Project, base, opt.spec); err != nil {
+		// of the base tree, or both name the same new file. Not on resume:
+		// the spec and base are fixed, so it could only re-argue the launch
+		// (which may have been --skip-preflight, or an older binary).
+		if opt.RunID != "" {
+			notes = append(notes, fmt.Sprintf("scope conflicts: not re-checked on resume (checked when run %s was launched)", opt.RunID))
+		} else if cs, err := ScopeConflicts(opt.Project, base, opt.spec); err != nil {
 			problems = append(problems, "scope conflict check: "+err.Error())
 		} else {
 			for _, c := range cs {
@@ -387,7 +391,22 @@ func prepareEnv(ctx context.Context, opt *Options, base string) ([]string, error
 	if len(problems) > 0 {
 		return nil, &PreflightError{Problems: problems}
 	}
-	return nil, nil
+	if opt.RunID != "" {
+		return nil, nil // a resume: the launch already printed the advisory lint
+	}
+	// The advisory lint (exact-set pins): likely blocks, never a refusal.
+	// Printed before any token is spent and kept in the report.
+	var report []string
+	lint, err := advisoryLint(*opt, base)
+	if err != nil {
+		fmt.Fprintf(opt.Stderr, "gosplan run: lint: advisory lint skipped: %v\n", err)
+		return nil, nil
+	}
+	for _, f := range lint {
+		fmt.Fprintf(opt.Stderr, "gosplan run: lint: %s\n", f)
+		report = append(report, "Advisory lint (likely block): "+f.String())
+	}
+	return report, nil
 }
 
 // DryRunPreflight prints the [env] settings and preflight results for a new

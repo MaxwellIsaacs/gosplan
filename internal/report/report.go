@@ -181,8 +181,14 @@ func Build(ctx context.Context, s *state.Store, run string, now time.Time) (Repo
 	if r.Budget, err = BuildBudget(ctx, s, run, now); err != nil {
 		return Report{}, err
 	}
-	if r.Metrics, err = BuildMetrics(ctx, s, run, runDirOf(s, run)); err != nil {
-		return Report{}, err
+	// Metrics explain a run; they never decide anything. A run dir file
+	// they read that cannot be parsed (the state dir is worker-writable
+	// with the sandbox off) drops the metrics with a note instead of
+	// failing the whole report, which status and the end of a run need.
+	if m, err := BuildMetrics(ctx, s, run, runDirOf(s, run)); err != nil {
+		r.Notes = append(r.Notes, "metrics omitted: "+err.Error())
+	} else {
+		r.Metrics = m
 	}
 	return r, nil
 }

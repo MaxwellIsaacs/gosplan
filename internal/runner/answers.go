@@ -83,6 +83,23 @@ func ReadAnswer(runDir, task string) (a Answer, ok bool, err error) {
 	return a, true, nil
 }
 
+// freshAnswers returns the tasks of tasks whose answer in runDir was given
+// on run itself (Answer.Run == run), not carried in from an earlier run.
+// Never nil.
+func freshAnswers(runDir, run string, tasks []string) ([]string, error) {
+	got := []string{}
+	for _, id := range tasks {
+		a, ok, err := ReadAnswer(runDir, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok && a.Run == run {
+			got = append(got, id)
+		}
+	}
+	return got, nil
+}
+
 // copyAnswers copies the answers for tasks from one run dir to another and
 // returns the tasks that had one.
 func copyAnswers(from, to string, tasks []string) ([]string, error) {

@@ -230,7 +230,11 @@ Where things live:
   without running them, and `state_tampered` does not cover the cache (it
   checks `gosplan.db` and `events.jsonl`). A resume's re-verification never
   reads it. That is why `--verify-cache auto` keeps it off without the
-  sandbox; turning it on there trusts the workers.
+  sandbox; turning it on there trusts the workers. It also outlives the run:
+  a worker of a `--sandbox off` run can write an entry into the partition a
+  later sandboxed run on the same state dir will read. Delete
+  `<state>/verify-cache` after any unsandboxed run whose workers you do not
+  trust.
 - **The attest key file** is readable by the worker if it is anywhere the
   user can read. A signed verdict means only that the key holder made the
   statement.

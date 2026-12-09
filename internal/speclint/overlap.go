@@ -97,29 +97,18 @@ func DirTree(root string) (Tree, error) {
 }
 
 // concurrency returns a test of whether two tasks of sp can run at the same
-// time: neither reaches the other through its dependencies.
+// time: neither is a descendant of the other.
 func concurrency(sp *spec.Spec) func(a, b string) bool {
-	deps := map[string][]string{}
+	desc := map[string]map[string]bool{}
 	for _, t := range sp.Tasks {
-		deps[t.ID] = t.Deps
-	}
-	var reach func(a, b string, seen map[string]bool) bool
-	reach = func(a, b string, seen map[string]bool) bool {
-		for _, d := range deps[a] {
-			if d == b {
-				return true
-			}
-			if !seen[d] {
-				seen[d] = true
-				if reach(d, b, seen) {
-					return true
-				}
-			}
+		d := map[string]bool{}
+		for _, id := range sp.Descendants(t.ID) {
+			d[id] = true
 		}
-		return false
+		desc[t.ID] = d
 	}
 	return func(a, b string) bool {
-		return a != b && !reach(a, b, map[string]bool{}) && !reach(b, a, map[string]bool{})
+		return a != b && !desc[a][b] && !desc[b][a]
 	}
 }
 
@@ -145,16 +134,79 @@ func firstCovering(scope []string, p string) (string, bool) {
 	return "", false
 }
 
+// Writable is what the verifier lets a task change (internal/verify's
+// locked_paths and protected_paths gates): a locked path never; a protected
+// path only by a modify its supersedes_tests covers, or by an add with
+// allow_new_protected. The zero Writable locks and protects nothing.
+type Writable struct {
+	Protected []string // globs: the project's protected paths
+	Locked    []string // globs: the project's locked paths
+}
+
+// modify reports whether t may change p, a file of the base tree.
+func (w Writable) modify(t spec.Task, p string) bool {
+	if matchAnyGlob(w.Locked, p) {
+		return false
+	}
+	return !matchAnyGlob(w.Protected, p) || matchAnyGlob(t.SupersedesTests, p)
+}
+
+// add reports whether t may add p, a path not in the base tree.
+func (w Writable) add(t spec.Task, p string) bool {
+	if matchAnyGlob(w.Locked, p) {
+		return false
+	}
+	return !matchAnyGlob(w.Protected, p) || t.AllowNewProtected
+}
+
+func matchAnyGlob(globs []string, p string) bool {
+	for _, g := range globs {
+		if entryCovers(g, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// coverage is the files of the base tree one task's scope covers and the
+// verifier lets it change, sorted, each with the first scope entry that
+// covers it.
+type coverage struct {
+	paths []string
+	entry map[string]string
+}
+
+func covers(t spec.Task, sorted []string, w Writable) coverage {
+	c := coverage{entry: map[string]string{}}
+	for _, p := range sorted {
+		e, ok := firstCovering(t.Scope, p)
+		if !ok || !w.modify(t, p) {
+			continue
+		}
+		c.paths = append(c.paths, p)
+		c.entry[p] = e
+	}
+	return c
+}
+
 // ScopeConflicts reports each pair of tasks with no dependency path whose
-// scopes both cover a file of the base tree (paths), or both list the same
-// literal path for a file not in it: their merges would conflict. Tasks
-// without a scope are not considered.
-func ScopeConflicts(sp *spec.Spec, paths []string) []ScopeFinding {
+// scopes both cover a file of the base tree (paths) that both may change,
+// or both list the same literal path, not in the base tree, that both may
+// add: their merges would conflict. "May" is w, the verifier's rules: a
+// protected or locked file that a scope covers but its task cannot touch
+// conflicts with nothing. Tasks without a scope are not considered.
+func ScopeConflicts(sp *spec.Spec, paths []string, w Writable) []ScopeFinding {
 	sorted := append([]string(nil), paths...)
 	sort.Strings(sorted)
 	inTree := make(map[string]bool, len(sorted))
 	for _, p := range sorted {
 		inTree[p] = true
+	}
+	cov := map[string]coverage{}
+	for _, t := range sp.Tasks {
+		if t.Scope != nil {
+			cov[t.ID] = covers(t, sorted, w)
+		}
 	}
 	concurrent := concurrency(sp)
 	var out []ScopeFinding
@@ -166,11 +218,11 @@ func ScopeConflicts(sp *spec.Spec, paths []string) []ScopeFinding {
 			if b.Scope == nil || !concurrent(a.ID, b.ID) {
 				continue
 			}
-			if f, ok := existingConflict(a, b, sorted); ok {
+			if f, ok := existingConflict(a, b, cov[a.ID], cov[b.ID]); ok {
 				out = append(out, f)
 				continue
 			}
-			if f, ok := newFileConflict(a, b, inTree); ok {
+			if f, ok := newFileConflict(a, b, inTree, w); ok {
 				out = append(out, f)
 			}
 		}
@@ -178,20 +230,15 @@ func ScopeConflicts(sp *spec.Spec, paths []string) []ScopeFinding {
 	return out
 }
 
-func existingConflict(a, b spec.Task, sorted []string) (ScopeFinding, bool) {
-	var first, ea, eb string
+func existingConflict(a, b spec.Task, ca, cb coverage) (ScopeFinding, bool) {
+	var first string
 	n := 0
-	for _, p := range sorted {
-		x, ok := firstCovering(a.Scope, p)
-		if !ok {
-			continue
-		}
-		y, ok := firstCovering(b.Scope, p)
-		if !ok {
+	for _, p := range ca.paths {
+		if _, ok := cb.entry[p]; !ok {
 			continue
 		}
 		if n == 0 {
-			first, ea, eb = p, x, y
+			first = p
 		}
 		n++
 	}
@@ -199,12 +246,12 @@ func existingConflict(a, b spec.Task, sorted []string) (ScopeFinding, bool) {
 		return ScopeFinding{}, false
 	}
 	return ScopeFinding{a.ID, fmt.Sprintf("scope conflict: tasks %s (%s) and %s (%s) can run at the same time and both cover %s (%d file(s) of the base tree): their merges would conflict; add a dependency between them or split the scopes (or relaunch with --skip-preflight)",
-		a.ID, ea, b.ID, eb, first, n)}, true
+		a.ID, ca.entry[first], b.ID, cb.entry[first], first, n)}, true
 }
 
-func newFileConflict(a, b spec.Task, inTree map[string]bool) (ScopeFinding, bool) {
+func newFileConflict(a, b spec.Task, inTree map[string]bool, w Writable) (ScopeFinding, bool) {
 	for _, e := range a.Scope {
-		if !isLiteral(e) || inTree[e] {
+		if !isLiteral(e) || inTree[e] || !w.add(a, e) || !w.add(b, e) {
 			continue
 		}
 		for _, f := range b.Scope {

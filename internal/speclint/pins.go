@@ -20,10 +20,16 @@
 //     path of that family with a new literal token at position i
 //     (migrations/601_*.sql).
 //
-// Known limits: an in-code enum pin with no file family (for example
-// [RATE_LIMITED RETRY_STORM SAME_FAILURE] in
-// internal/budget/breakers_test.go) is not caught, and neither is a prompt
-// that says "add migration 601" without naming a path.
+// Known limits, all missed:
+//   - an in-code enum pin with no file family (for example
+//     [RATE_LIMITED RETRY_STORM SAME_FAILURE] in
+//     internal/budget/breakers_test.go);
+//   - a prompt that says "add migration 601" without naming a path;
+//   - an assertion split over several lines (rustfmt's assert_eq! past 100
+//     columns): pins are read one line at a time;
+//   - a collection of whole basenames (vec!["502_a.sql", "503_b.sql"]):
+//     families are indexed by token, not by basename.
+
 package speclint
 
 import (

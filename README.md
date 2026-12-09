@@ -44,13 +44,15 @@ git clone https://github.com/MaxwellIsaacs/gosplan && cd gosplan
 bash scripts/demo-tamper.sh
 ```
 
-Needs Go, git, `bwrap` and `sqlite3`; no model, no network, a few seconds
-(advertised: under a minute). A fake `claude` plays three cheating workers:
+Needs Go, git, `bwrap` and `sqlite3`; no model, a few seconds (advertised:
+under a minute). The scenarios use no network; the first build in a fresh
+clone fetches Go modules. A fake `claude` plays three cheating workers:
 
 1. `--sandbox off`, the worker commits failing work and sets its own task
    `passed` in `gosplan.db`: the run halts `state_tampered`.
-2. Sandbox on, the same worker: the state dir is not in its view, sqlite3
-   cannot open the DB, and the clean-export verify fails the work.
+2. Sandbox on, the same worker: sqlite3 runs (a control query succeeds) but
+   cannot open the DB, because the state dir is not in its view; the
+   clean-export verify fails the work.
 3. Sandbox on, the worker edits a protected test: the verdict fails
    `protected_paths`.
 

@@ -195,8 +195,10 @@ Guidelines:
    for one matched by a concurrent task's glob (`tests/**` of 1.b matches
    `tests/guard.txt` of 1.a). With `--project`, preflight goes further and
    **refuses** the run (`scope conflict: ...`, exit 2) when two tasks with
-   no dependency path both have scopes covering a file of the base tree,
-   or both list the same new file: their merges would conflict. Tasks with
+   no dependency path both have scopes covering a file of the base tree
+   that both may change, or both list the same new file that both may add:
+   their merges would conflict. A protected file neither task supersedes,
+   or a locked one, conflicts with nothing. Tasks with
    no `scope` are not considered. Fix with a dep or by splitting the
    scopes; `--skip-preflight` overrides, and is almost never right. So a
    broad glob such as `tests/**` on two concurrent tasks is refused as
@@ -307,6 +309,31 @@ allow_new_protected = true
 
 and likewise for 2.b and 2.c. A worker that edits `cli.py` fails `scope`
 and is retried, instead of poisoning integration.
+
+### 4.6. Write clauses a literal worker cannot satisfy wrongly
+
+Workers build exactly what a clause says and stop. In OPERATION_TOUCHSTONE
+every mistake the post-run review found traced back to a clause that was
+true but incomplete. So, for each acceptance clause and its red test:
+
+1. **State the failure cases, not only the success.** What must *not* be
+   refused, cached, counted or blocked. ("A file neither task may change
+   conflicts with nothing" was missing, and preflight refused legitimate
+   launches.)
+2. **Pin the reason, not just the outcome.** A test that only checks "it
+   failed" passes when it fails for the wrong reason. Quote the expected
+   error, halt reason or gate name.
+3. **Give the seams an owner.** For every pair of tasks that share state
+   (a cache and the gates that write it; a continuation and the metrics
+   that count it), one red test exercises both together, owned by the
+   integration task. Per-task tests never see these interactions.
+4. **Chains and repeats.** Anything that carries across runs, retries or
+   reruns gets a test with at least three steps.
+5. **Docs follow the code.** The docs task checks each flag and message it
+   documents against the code it documents.
+6. **Budget the review.** The README's "After the run" includes two
+   independent readers on the integration diff, findings verified against
+   the code and fixed with tests, before anyone merges.
 
 ### 5. Write the prompts
 
