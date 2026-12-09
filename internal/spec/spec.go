@@ -13,8 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/bmatcuk/doublestar/v4"
@@ -39,7 +41,18 @@ type Task struct {
 	Class    string   // sidecar class; "" in the sidecar becomes DefaultClass
 	Prefer   []string // sidecar prefer: models in preference order; nil = none
 	MaxTurns int      // sidecar max_turns; 0 = the run's --max-turns
+	// Effort is the sidecar's effort ("" = none): one of Efforts, passed to
+	// the worker as `claude --effort`.
+	Effort string
+	// AnswerWait is the sidecar's answer_wait: how long a run waits for the
+	// operator's answer when this task blocks. HasAnswerWait tells an
+	// explicit "0s" (do not wait) from an absent key.
+	AnswerWait    time.Duration
+	HasAnswerWait bool
 }
+
+// Efforts are the values of the sidecar key effort, weakest first.
+var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 // DefaultClass is the budget class of a task whose sidecar names none.
 const DefaultClass = "normal"
@@ -111,6 +124,9 @@ type Sidecar struct {
 	Class             string   // budget class as written ("" when absent)
 	Prefer            []string // nil when missing or []
 	MaxTurns          int      // 0 when absent
+	Effort            string   // "" when absent; else one of Efforts
+	AnswerWait        time.Duration
+	HasAnswerWait     bool     // answer_wait present, even if "0s"
 	Unknown           []string // unknown keys (warnings)
 }
 
@@ -131,6 +147,8 @@ func ReadSidecar(path string) (sc Sidecar, ok bool, err error) {
 		Class             string   `toml:"class"`
 		Prefer            []string `toml:"prefer"`
 		MaxTurns          int      `toml:"max_turns"`
+		Effort            string   `toml:"effort"`
+		AnswerWait        string   `toml:"answer_wait"`
 	}
 	md, err := toml.Decode(string(b), &raw)
 	if err != nil {
@@ -144,6 +162,19 @@ func ReadSidecar(path string) (sc Sidecar, ok bool, err error) {
 		sc.Prefer = raw.Prefer
 	}
 	sc.MaxTurns = raw.MaxTurns
+	if md.IsDefined("effort") {
+		if !slices.Contains(Efforts, raw.Effort) {
+			return Sidecar{}, true, fmt.Errorf("%s: effort must be one of %s, got %q", path, strings.Join(Efforts, ", "), raw.Effort)
+		}
+		sc.Effort = raw.Effort
+	}
+	if md.IsDefined("answer_wait") {
+		d, err := time.ParseDuration(raw.AnswerWait)
+		if err != nil || d < 0 {
+			return Sidecar{}, true, fmt.Errorf("%s: answer_wait must be a duration >= 0 such as \"12h\" or \"0s\", got %q", path, raw.AnswerWait)
+		}
+		sc.AnswerWait, sc.HasAnswerWait = d, true
+	}
 	sc.AllowNewProtected = raw.AllowNewProtected
 	if len(raw.Scope) > 0 {
 		sc.Scope = raw.Scope
@@ -223,6 +254,7 @@ func Load(dir string) (*Spec, error) {
 				ID: id, Tier: k + 1, PromptPath: prompt,
 				Scope: sc.Scope, AllowNewProtected: sc.AllowNewProtected, SupersedesTests: sc.SupersedesTests,
 				Class: class, Prefer: sc.Prefer, MaxTurns: sc.MaxTurns,
+				Effort: sc.Effort, AnswerWait: sc.AnswerWait, HasAnswerWait: sc.HasAnswerWait,
 			})
 		}
 	}
