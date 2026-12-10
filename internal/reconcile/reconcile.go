@@ -250,6 +250,7 @@ type Reconciler struct {
 
 	gates *gateState // merge and tip gates (gates.go)
 	parks *parkTable // open parks (park.go); in memory only
+	adm   *admitter  // starts in flight and refused starts (admission.go)
 
 	// Test hooks.
 	reconcileFn    func(ctx context.Context, key string) (Result, error)
@@ -351,6 +352,7 @@ func New(cfg Config) (*Reconciler, error) {
 		finished:   make(chan struct{}),
 		gates:      newGateState(),
 		parks:      newParkTable(),
+		adm:        newAdmitter(),
 	}
 	r.childCtx, r.cancelChildren = context.WithCancel(context.Background())
 	r.reconcileFn = r.Reconcile
@@ -721,7 +723,7 @@ func (r *Reconciler) reconcilePending(ctx context.Context, snap *memState, t sta
 	if !depsPassed(snap, t) {
 		return Result{}, nil // a dep's step Adds this key
 	}
-	if countActive(snap)+r.gatesActive() >= r.cfg.MaxParallel { // a gate run in flight holds a slot
+	if r.slotsUsed(snap)+r.gatesActive() >= r.cfg.MaxParallel { // a gate run in flight holds a slot
 		return Result{RequeueAfter: pollInterval}, nil
 	}
 	if err := r.endExpiredPark(ctx, events.ParkInfrastructure, "backoff over", now); err != nil {
@@ -731,14 +733,23 @@ func (r *Reconciler) reconcilePending(ctx context.Context, snap *memState, t sta
 		return Result{RequeueAfter: wait}, nil // an open park stops worker starts (park.go)
 	}
 	if r.cfg.Gates != nil && len(t.Deps) >= 2 {
-		if proceed, res, err := r.mergeGate(ctx, snap, t); !proceed {
+		proceed, res, err := r.mergeGate(ctx, snap, t)
+		if !proceed {
 			return res, err
 		}
+		r.adm.setWait(startGate, t.ID, false)
 	}
 	if r.afterPlan != nil {
 		r.afterPlan(taskKey(t.ID))
 	}
-	return r.dispatch(ctx, snap, t)
+	// Admission (admission.go): a worker's need is 0, so only a MemAvailable
+	// under the reserve refuses it. In flight until its exit is recorded.
+	if ok, err := r.admitWorker(ctx, t.ID); err != nil || !ok {
+		return Result{RequeueAfter: pollInterval}, err
+	}
+	res, err := r.dispatch(ctx, snap, t)
+	r.workerSettled(t.ID)
+	return res, err
 }
 
 // dispatch recomputes the base, applies the plan in one IMMEDIATE tx with a
@@ -819,7 +830,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		}
 		// Counts tasks only, not gate runs in flight: reconcilePending's
 		// slot check (and mergeGate's, under the gate lock) counts those.
-		if countActive(x.m) >= r.cfg.MaxParallel {
+		if r.slotsUsed(x.m) >= r.cfg.MaxParallel {
 			return core.ErrConflict
 		}
 		// Refunded attempts are bounded too, across restarts: a worker
@@ -1426,6 +1437,7 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 	r.mu.Lock()
 	delete(r.live, t.ID)
 	r.mu.Unlock()
+	r.workerExited(t.ID)
 	if usageLimited {
 		// The park's begin: the reason usageLimitPark wrote to the task.
 		reason := truncate(fmt.Sprintf("usage limit: waiting for reset at %s (%s)", usageUntil.Format(time.RFC3339), firstLine(res.Result)))
@@ -1695,6 +1707,9 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 				ReasonInconsistent, t.ID, base, t.BaseSHA))
 			return Result{}, errHalted
 		}
+		if ok, err := r.admitVerify(ctx, snap, t); err != nil || !ok {
+			return Result{RequeueAfter: pollInterval}, err
+		}
 		vt = &verifyTask{
 			ref: ref,
 			req: core.VerifyRequest{
@@ -1718,11 +1733,15 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 			if r.cfg.CachedVerifier != nil {
 				v = r.cfg.CachedVerifier // never on resume: resume.go uses Verifier
 			}
+			before := subdirs(vt.req.LogsDir)
 			o, err := v.Verify(ctx, vt.req)
+			r.harvest(newPeakFiles(vt.req.LogsDir, before)...) // each line once, right after the call
+			r.release("verify/" + t.ID)
 			r.mu.Lock()
 			vt.out, vt.err, vt.done = o, err, true
 			r.mu.Unlock()
 			r.queue.Add(taskKey(t.ID))
+			r.admissionWake()
 		}()
 		return Result{}, nil
 	}
@@ -1965,6 +1984,11 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	} else if err != nil {
 		return Result{}, err
 	}
+	if err := r.admissionTick(ctx, snap); errors.Is(err, errHalted) {
+		return Result{}, nil
+	} else if err != nil {
+		return Result{}, err
+	}
 	now := r.cfg.Now()
 	tasks := snap.rows()
 	for _, t := range tasks {
@@ -2143,7 +2167,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 // idling all night.
 func (r *Reconciler) liveness(snap *memState) string {
 	now := time.Now()
-	active := countActive(snap) + r.gatesActive()
+	active := r.slotsUsed(snap) + r.gatesActive()
 	r.cfg.bst.mu.Lock()
 	budgetHalted := r.cfg.bst.halt.Kind != "" // a pending task is not ready (spec §13.4)
 	r.cfg.bst.mu.Unlock()
@@ -2164,13 +2188,14 @@ func (r *Reconciler) liveness(snap *memState) string {
 				why = "exit could not be recorded"
 			}
 		case core.StatusVerifying:
-			if vt := r.verifies[t.ID]; vt == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) && !noVerifies {
+			if vt := r.verifies[t.ID]; vt == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) && !noVerifies && !r.adm.waiting(startVerify, t.ID) {
 				why = "verifying with no verify running"
 			} else if vt != nil && vt.done {
 				why = "verdict could not be recorded"
 			}
 		case core.StatusPending:
 			if !budgetHalted && (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel && !r.gateHolds(t.ID) &&
+				!r.adm.waiting(startWorker, t.ID) && !r.adm.waiting(startGate, t.ID) && // refused by admission, not stuck
 				!noWorkers && !(noGates && r.cfg.Gates != nil && len(t.Deps) >= 2) {
 				why = "ready but not dispatched"
 			}
@@ -2414,4 +2439,24 @@ func (r *Reconciler) supersedesTests(task string) []string {
 		}
 	}
 	return nil
+}
+
+// admitVerify asks to start t's verify (admission.go). false: it waits as
+// `verifying`, holding no --max-parallel slot, and is asked again on the
+// next poll. A task that starts to wait wakes the pending tasks, one of
+// which may now take the slot it freed.
+func (r *Reconciler) admitVerify(ctx context.Context, snap *memState, t state.TaskRow) (bool, error) {
+	res := r.admit(startReq{kind: startVerify, task: t.ID, key: "verify/" + t.ID})
+	if res.ok {
+		r.adm.setWait(startVerify, t.ID, false)
+		err := r.memParkSync(ctx)
+		if err != nil {
+			r.release("verify/" + t.ID)
+		}
+		return err == nil, err
+	}
+	if r.adm.setWait(startVerify, t.ID, true) {
+		r.addPending(snap, t.ID)
+	}
+	return false, r.memParkSync(ctx)
 }

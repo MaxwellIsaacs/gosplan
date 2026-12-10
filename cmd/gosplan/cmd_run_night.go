@@ -42,9 +42,9 @@ func (k kindWaits) Set(v string) error {
 // returned function is called after fs.Parse.
 func nightFlags(fs *flag.FlagSet, o *runner.Options) func(getenv func(string) string) error {
 	n, d := &o.Night, runner.NightDefaults
-	fs.IntVar(&n.VerifySlots, "verify-slots", d.VerifySlots, "most verifies plus merge and tip gate runs in flight at once (policy)")
+	fs.IntVar(&n.VerifySlots, "verify-slots", d.VerifySlots, "most verifies plus merge and tip gate runs in flight at once; a task waiting for a slot holds no --max-parallel slot (policy)")
 	memReserve := sizeFlag(d.MemReserve)
-	fs.Var(&memReserve, "mem-reserve", "SIZE of MemAvailable a start must leave free, on top of what it is expected to use (policy; e.g. 1G; $"+memReserveEnv+" sets the default)")
+	fs.Var(&memReserve, "mem-reserve", "SIZE of MemAvailable a start must leave free, on top of what it is expected to use; a refused start waits as a memory park (policy; e.g. 1G; $"+memReserveEnv+" sets the default)")
 	fs.Float64Var(&n.MemQuantile, "mem-quantile", d.MemQuantile, "quantile of a gate's recorded peak memory that a start reserves (policy)")
 	fs.DurationVar(&n.ProgressTimeout, "progress-timeout", d.ProgressTimeout, "a task stuck this long with nothing running, verifying, waiting or parked halts the run no_progress (policy)")
 	var soft sizeFlag

@@ -28,6 +28,7 @@ import (
 
 	"github.com/MaxwellIsaacs/gosplan/internal/core"
 	"github.com/MaxwellIsaacs/gosplan/internal/events"
+	"github.com/MaxwellIsaacs/gosplan/internal/resources"
 	"github.com/MaxwellIsaacs/gosplan/internal/state"
 )
 
@@ -91,7 +92,10 @@ type gateEntry struct {
 	err          error    // infrastructure failure: neither red nor green
 	retryAt      time.Time
 	waiters      map[string]bool // task ids to Add when done
+	admKey       string          // the gate run's key in the admission table (admission.go)
 }
+
+func gateKey(tree string) string { return "gate/" + tree }
 
 func (e *gateEntry) red() bool { return e.done && e.err == nil && len(e.failed) > 0 }
 
@@ -214,7 +218,7 @@ func (r *Reconciler) treeGreen(snap *memState, tree string) bool {
 // it in a goroutine under r.bg.
 func (r *Reconciler) startGateLocked(ctx context.Context, commit, tree string, why gateWhy) *gateEntry {
 	g := r.gates
-	e := &gateEntry{commit: commit, tree: tree, ch: make(chan struct{}), waiters: map[string]bool{}}
+	e := &gateEntry{commit: commit, tree: tree, ch: make(chan struct{}), waiters: map[string]bool{}, admKey: gateKey(tree)}
 	g.entries[tree] = e
 	g.active++
 	r.bg.Add(1)
@@ -261,6 +265,7 @@ func (r *Reconciler) runGate(ctx context.Context, e *gateEntry, why gateWhy) {
 		g.mu.Unlock()
 		logDir := filepath.Join(base, e.tree, strconv.Itoa(k))
 		res, rerr := r.cfg.Gates.Run(ctx, e.commit, fmt.Sprintf("%s-%d", short(e.tree), k), logDir, i > 0)
+		r.harvest(filepath.Join(logDir, resources.PeaksFile)) // what this call wrote, once
 		rr := gateRunRecord{K: k, LogDir: logDir, Failed: res.Failed, Commands: res.Details}
 		if rerr != nil {
 			rr.Error = rerr.Error()
@@ -306,6 +311,8 @@ func (r *Reconciler) runGate(ctx context.Context, e *gateEntry, why gateWhy) {
 	}
 	close(e.ch)
 	g.mu.Unlock()
+	r.release(e.admKey)
+	r.admissionWake()
 	for _, id := range waiters {
 		r.queue.Add(taskKey(id))
 	}
@@ -358,7 +365,7 @@ func (r *Reconciler) mergeGate(ctx context.Context, snap *memState, t state.Task
 	case e == nil:
 		// A gate run holds a slot: re-check under g.mu, so two keys cannot
 		// both take the last one.
-		if countActive(snap)+g.active >= r.cfg.MaxParallel {
+		if r.slotsUsed(snap)+g.active >= r.cfg.MaxParallel {
 			g.mu.Unlock()
 			return false, wait, nil
 		}
@@ -366,11 +373,26 @@ func (r *Reconciler) mergeGate(ctx context.Context, snap *memState, t state.Task
 			g.mu.Unlock()
 			return false, Result{RequeueAfter: w}, nil
 		}
+		// Admission (verify slot, runs alone, memory) reads a file: not
+		// under g.mu. What it decided is re-checked after.
+		g.mu.Unlock()
+		ar := r.admit(startReq{kind: startGate, task: t.ID, key: gateKey(tree)})
+		if !ar.ok {
+			r.adm.setWait(startGate, t.ID, true) // waiting for gate admission: not stuck
+			return false, wait, r.memParkSync(ctx)
+		}
+		g.mu.Lock()
+		if g.lookup(tree, r.cfg.Now()) != nil || r.slotsUsed(snap)+g.active >= r.cfg.MaxParallel {
+			g.mu.Unlock()
+			r.release(gateKey(tree))
+			return false, wait, nil
+		}
 		e = r.startGateLocked(ctx, base, tree, gateWhy{Task: t.ID, Deps: append([]string{}, t.Deps...)})
 		e.waiters[t.ID] = true
 		g.waiting[t.ID] = tree
 		g.mu.Unlock()
-		return false, wait, nil
+		r.adm.setWait(startGate, t.ID, false)
+		return false, wait, r.memParkSync(ctx)
 	case !e.done:
 		e.waiters[t.ID] = true
 		g.waiting[t.ID] = tree
@@ -425,19 +447,38 @@ func (r *Reconciler) gateBlocking(ctx context.Context, commit, tree string, why 
 	g.mu.Lock()
 	e := g.lookup(tree, r.cfg.Now())
 	for e == nil {
-		if _, held := r.parkGate(stopsGates, r.cfg.Now()); held {
-			// A park stops gate runs: wait for it without holding g.mu.
+		_, held := r.parkGate(stopsGates, r.cfg.Now())
+		admitted := false
+		if !held {
+			// Admission reads a file: not under g.mu.
 			g.mu.Unlock()
-			select {
-			case <-time.After(pollInterval):
-			case <-ctx.Done():
-				return nil, fmt.Errorf("interrupted: %w", ctx.Err())
+			admitted = r.admit(startReq{kind: startGate, key: gateKey(tree)}).ok
+			if !admitted {
+				_ = r.memParkSync(ctx)
 			}
 			g.mu.Lock()
-			e = g.lookup(tree, r.cfg.Now())
-			continue
+			if e = g.lookup(tree, r.cfg.Now()); e != nil {
+				if admitted {
+					r.release(gateKey(tree)) // someone else started this tree meanwhile
+				}
+				break
+			}
+			if admitted {
+				e = r.startGateLocked(ctx, commit, tree, why)
+				break
+			}
 		}
-		e = r.startGateLocked(ctx, commit, tree, why)
+		// A park or admission stops this gate run: wait without holding g.mu.
+		g.mu.Unlock()
+		select {
+		case <-time.After(pollInterval):
+		case <-ctx.Done():
+			r.forget(gateKey(tree))
+			_ = r.memParkSync(ctx)
+			return nil, fmt.Errorf("interrupted: %w", ctx.Err())
+		}
+		g.mu.Lock()
+		e = g.lookup(tree, r.cfg.Now())
 	}
 	g.mu.Unlock()
 	select {

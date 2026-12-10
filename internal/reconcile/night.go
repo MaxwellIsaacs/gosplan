@@ -4,6 +4,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/MaxwellIsaacs/gosplan/internal/resources"
 )
 
 // NightConfig holds the policy keys of OPERATION_STAMINA (night shift):
@@ -23,6 +25,14 @@ type NightConfig struct {
 	MemReserve      int64         // bytes of MemAvailable kept free of gosplan's starts; 0 = no memory admission
 	MemQuantile     float64       // quantile of a gate's recorded peaks that a start reserves
 	ProgressTimeout time.Duration // copied into Config.ProgressTimeout when > 0
+
+	// GateKeys names the project's gate commands at a base commit (the gate
+	// as a verdict names it and the SHA-256 of its shell text), asked once
+	// per run. nil, or an error: no verify or gate run has a known need.
+	GateKeys func(project, baseSHA string) ([]resources.GateKey, error)
+	// MemAvailable reads MemAvailable in bytes (nil = /proc/meminfo, read on
+	// every decision). A test replaces it.
+	MemAvailable func() (int64, error)
 
 	// Parks and halts.
 	DiskSoftFloor    int64         // bytes; under it the run parks (kind disk); 0 = no soft floor

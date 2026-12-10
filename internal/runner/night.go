@@ -6,8 +6,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MaxwellIsaacs/gosplan/internal/gitx"
 	"github.com/MaxwellIsaacs/gosplan/internal/reconcile"
+	"github.com/MaxwellIsaacs/gosplan/internal/resources"
 	"github.com/MaxwellIsaacs/gosplan/internal/spec"
+	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
 // NightOptions are the `gosplan run` policy keys of OPERATION_STAMINA (night
@@ -144,6 +147,7 @@ func nightConfig(opt Options, sp *spec.Spec) reconcile.NightConfig {
 		InfraBudget: n.InfraBudget, MaxPark: n.MaxPark, Stderr: opt.Stderr,
 		AnswerWait: n.AnswerWait, AnswerWaitRule: n.AnswerWaitRule, AnswerWaitKind: n.AnswerWaitKind,
 	}
+	c.GateKeys = gateKeys
 	if sp != nil {
 		for _, t := range sp.Tasks {
 			if t.HasAnswerWait {
@@ -155,4 +159,19 @@ func nightConfig(opt Options, sp *spec.Spec) reconcile.NightConfig {
 		}
 	}
 	return c
+}
+
+// gateKeys are the project's gate commands at base, as peaks.jsonl names
+// them: "cmd:<name>" and the SHA-256 of the shell text (resources.CmdSHA256,
+// which internal/verify/exec.go also uses).
+func gateKeys(project, base string) ([]resources.GateKey, error) {
+	cfg, err := verify.LoadConfig(gitx.Repo{Dir: project}, base)
+	if err != nil {
+		return nil, err
+	}
+	var keys []resources.GateKey
+	for _, c := range cfg.Commands() {
+		keys = append(keys, resources.GateKey{Gate: "cmd:" + c.Name, CmdSHA256: resources.CmdSHA256(c.Shell)})
+	}
+	return keys, nil
 }
