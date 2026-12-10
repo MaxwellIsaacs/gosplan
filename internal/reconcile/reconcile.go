@@ -249,6 +249,7 @@ type Reconciler struct {
 	bg         sync.WaitGroup // supervisor, verify and gate goroutines
 
 	gates *gateState // merge and tip gates (gates.go)
+	parks *parkTable // open parks (park.go); in memory only
 
 	// Test hooks.
 	reconcileFn    func(ctx context.Context, key string) (Result, error)
@@ -289,6 +290,12 @@ func New(cfg Config) (*Reconciler, error) {
 	}
 	if cfg.LockTimeout <= 0 {
 		cfg.LockTimeout = time.Minute
+	}
+	if cfg.Night.ProgressTimeout > 0 {
+		cfg.ProgressTimeout = cfg.Night.ProgressTimeout
+	}
+	if cfg.Night.InfraBudget > 0 {
+		cfg.MaxInfraFailures = cfg.Night.InfraBudget
 	}
 	if cfg.ProgressTimeout <= 0 {
 		cfg.ProgressTimeout = 2 * time.Minute
@@ -343,6 +350,7 @@ func New(cfg Config) (*Reconciler, error) {
 		infraTask:  map[string]int{},
 		finished:   make(chan struct{}),
 		gates:      newGateState(),
+		parks:      newParkTable(),
 	}
 	r.childCtx, r.cancelChildren = context.WithCancel(context.Background())
 	r.reconcileFn = r.Reconcile
@@ -470,6 +478,9 @@ func (r *Reconciler) Run(ctx context.Context) (string, error) {
 				}
 			}
 		}
+		if r.isHalted() {
+			r.sweepOrphans() // what the halt's kill missed: a child that left its group
+		}
 		return r.Outcome().Status, nil
 	case <-ctx.Done():
 		r.queue.ShutDown()
@@ -525,6 +536,7 @@ func (r *Reconciler) abort(ctx context.Context) (string, error) {
 		_ = lt.h.Kill()
 	}
 	r.waitBG()
+	r.sweepOrphans() // a worker's child that left its process group
 
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -712,6 +724,12 @@ func (r *Reconciler) reconcilePending(ctx context.Context, snap *memState, t sta
 	if countActive(snap)+r.gatesActive() >= r.cfg.MaxParallel { // a gate run in flight holds a slot
 		return Result{RequeueAfter: pollInterval}, nil
 	}
+	if err := r.endExpiredPark(ctx, events.ParkInfrastructure, "backoff over", now); err != nil {
+		return Result{}, err
+	}
+	if wait, held := r.parkGate(stopsWorkers, now); held {
+		return Result{RequeueAfter: wait}, nil // an open park stops worker starts (park.go)
+	}
 	if r.cfg.Gates != nil && len(t.Deps) >= 2 {
 		if proceed, res, err := r.mergeGate(ctx, snap, t); !proceed {
 			return res, err
@@ -760,9 +778,24 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		// Not ready parks the task (pending, not_before) without an attempt:
 		// every pending task meets the same check, so the run waits while
 		// its running tasks finish.
-		if ok, retryAt, _ := r.cfg.LaunchReady(r.cfg.Now()); !ok {
+		now := r.cfg.Now()
+		ok, retryAt, why := r.cfg.LaunchReady(now)
+		if !ok {
+			recheck := retryAt.Sub(now)
+			if recheck <= 0 {
+				recheck = pollInterval
+			}
+			if err := r.beginPark(ctx, park{Kind: events.ParkCredential, Reason: why, Recheck: recheck}); err != nil {
+				return Result{}, err
+			}
 			return r.parkNotReady(ctx, t.ID, retryAt)
 		}
+		if err := r.endPark(ctx, events.ParkCredential, "", "a worker can launch"); err != nil {
+			return Result{}, err
+		}
+	}
+	if err := r.endUsagePark(ctx, r.cfg.Now()); err != nil {
+		return Result{}, err
 	}
 	sessionID, err := newUUID()
 	if err != nil {
@@ -1130,8 +1163,15 @@ func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.Ta
 	if err != nil {
 		return Result{}, err
 	}
-	if !block && r.noteInfra(ctx, t.ID, fmt.Sprintf("%s attempt %d failed to start: %v", t.ID, ref.Attempt, cause)) {
-		return Result{}, errHalted
+	if !block {
+		what := fmt.Sprintf("%s attempt %d failed to start: %v", t.ID, ref.Attempt, cause)
+		k, halted := r.noteInfra(ctx, t.ID, what)
+		if halted {
+			return Result{}, errHalted
+		}
+		if err := r.infraBackoff(ctx, k, what); err != nil {
+			return Result{}, err
+		}
 	}
 	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
@@ -1140,18 +1180,21 @@ func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.Ta
 // noteInfra counts an infrastructure failure (a worker that never started,
 // or one lost with an orchestrator) and halts the run `infrastructure` once
 // MaxInfraFailures happen with no launch in between. It also counts the
-// failure against the task (see dispatch). Reports whether it halted.
-func (r *Reconciler) noteInfra(ctx context.Context, task, what string) bool {
+// failure against the task (see dispatch). It returns the count of failures
+// in a row and whether it halted; below the budget the caller backs off
+// (infraBackoff, park.go), after noteInfra released stateMu.
+func (r *Reconciler) noteInfra(ctx context.Context, task, what string) (k int, halted bool) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
 	r.infra++
 	r.infraTask[task]++
-	if r.infra < r.cfg.MaxInfraFailures {
-		return false
+	k = r.infra
+	if k < r.cfg.MaxInfraFailures {
+		return k, false
 	}
 	r.haltLocked(ctx, fmt.Sprintf("%s: %d infrastructure failures in a row, no worker launched; last: %s",
-		ReasonInfrastructure, r.infra, firstLine(what)))
-	return true
+		ReasonInfrastructure, k, firstLine(what)))
+	return k, true
 }
 
 // usageLimitPark (inside a tx): the worker was refused by the plan's usage
@@ -1383,6 +1426,13 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 	r.mu.Lock()
 	delete(r.live, t.ID)
 	r.mu.Unlock()
+	if usageLimited {
+		// The park's begin: the reason usageLimitPark wrote to the task.
+		reason := truncate(fmt.Sprintf("usage limit: waiting for reset at %s (%s)", usageUntil.Format(time.RFC3339), firstLine(res.Result)))
+		if err := r.noteUsagePark(ctx, usageUntil, reason); err != nil {
+			return Result{}, err
+		}
+	}
 	if envWhy != "" {
 		r.halt(ctx, ReasonEnvironment+": task "+t.ID+": "+envWhy)
 		return Result{}, errHalted
@@ -1454,8 +1504,12 @@ func (r *Reconciler) killLeaseGroups(ctx context.Context) error {
 }
 
 // sweepOrphans kills live processes of this run that carry an attempt
-// nonce while this process has no workers yet (resume): workers of a
-// crashed orchestrator, including any started between Launch and
+// nonce: on resume, while this process has no workers yet (workers of a
+// crashed orchestrator), and after an abort or a halt, once the live groups
+// were killed and waited for (a worker's child that left its process group
+// with setsid survives that kill). Only this run's nonce prefix is swept:
+// a process of another run is never touched. The holders include workers of
+// a crashed orchestrator, including any started between Launch and
 // SetLeaseProcess that no lease row names a pid for, and its `gosplan verify`
 // runs (nonce "<run>.verify.<task>.<n>"). A verify gets SIGTERM first:
 // gosplan verify turns it into a cancel and kills its gate commands' groups,
@@ -1552,8 +1606,15 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 	if err != nil {
 		return Result{}, err
 	}
-	if haveRef && r.noteInfra(ctx, t.ID, fmt.Sprintf("%s attempt %d lost", t.ID, ref.Attempt)) {
-		return Result{}, errHalted
+	if haveRef {
+		what := fmt.Sprintf("%s attempt %d lost", t.ID, ref.Attempt)
+		k, halted := r.noteInfra(ctx, t.ID, what)
+		if halted {
+			return Result{}, errHalted
+		}
+		if err := r.infraBackoff(ctx, k, what); err != nil {
+			return Result{}, err
+		}
 	}
 	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
@@ -1614,6 +1675,12 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 	if vt == nil {
 		if at.After(now) {
 			return Result{RequeueAfter: at.Sub(now)}, nil
+		}
+		if err := r.endExpiredPark(ctx, events.ParkVerifier, "backoff over", now); err != nil {
+			return Result{}, err
+		}
+		if wait, held := r.parkGate(stopsVerifies, now); held {
+			return Result{RequeueAfter: wait}, nil // an open park stops verify starts (park.go)
 		}
 		ref, ok := snap.attempt[t.ID]
 		if !ok {
@@ -1759,10 +1826,24 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 	if err != nil {
 		return Result{}, err
 	}
+	halts := verrs >= r.cfg.MaxVerifyErrors
+	retryAt := now.Add(r.cfg.VerifyRetryDelay)
+	if verrs > 0 && !halts {
+		// A result that halts begins no park. The park begins before the
+		// verify entry goes: another task's verify start must not slip
+		// through between the two.
+		until, perr := r.verifierBackoff(ctx, verrs, detail)
+		if errors.Is(perr, errHalted) {
+			return Result{}, errHalted
+		}
+		if perr == nil && !until.IsZero() {
+			retryAt = until
+		}
+	}
 	r.mu.Lock()
 	delete(r.verifies, t.ID)
 	if retryVerify {
-		r.verifyAt[t.ID] = now.Add(r.cfg.VerifyRetryDelay)
+		r.verifyAt[t.ID] = retryAt
 	}
 	r.mu.Unlock()
 	if r.cfg.OnVerdict != nil {
@@ -1772,13 +1853,13 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 		r.halt(ctx, ReasonEnvironment+": task "+t.ID+": "+envWhy)
 		return Result{}, errHalted
 	}
-	if verrs >= r.cfg.MaxVerifyErrors {
+	if halts {
 		// Nothing is trustworthy when the verifier cannot run (spec §12.3).
 		r.halt(ctx, fmt.Sprintf("%s: %d consecutive could-not-verify results; last: %s", ReasonVerifierError, verrs, firstLine(detail)))
 		return Result{}, errHalted
 	}
 	if retryVerify {
-		return Result{RequeueAfter: r.cfg.VerifyRetryDelay}, r.afterStep(ctx)
+		return Result{RequeueAfter: retryAt.Sub(r.cfg.Now())}, r.afterStep(ctx)
 	}
 	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
@@ -1878,6 +1959,11 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	if reason := r.diskLow(ctx); reason != "" {
 		r.halt(ctx, reason)
 		return Result{}, nil
+	}
+	if halted, err := r.parkTick(ctx); halted || errors.Is(err, errHalted) {
+		return Result{}, nil
+	} else if err != nil {
+		return Result{}, err
 	}
 	now := r.cfg.Now()
 	tasks := snap.rows()
@@ -2063,6 +2149,10 @@ func (r *Reconciler) liveness(snap *memState) string {
 	r.cfg.bst.mu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// An open park explains why nothing of its class starts (parkExempts
+	// takes only the park table's leaf lock).
+	pnow := r.cfg.Now()
+	noWorkers, noVerifies, noGates := r.parkExempts(stopsWorkers, pnow), r.parkExempts(stopsVerifies, pnow), r.parkExempts(stopsGates, pnow)
 	var stuck []string
 	for _, t := range snap.rows() {
 		why := ""
@@ -2074,13 +2164,14 @@ func (r *Reconciler) liveness(snap *memState) string {
 				why = "exit could not be recorded"
 			}
 		case core.StatusVerifying:
-			if vt := r.verifies[t.ID]; vt == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) {
+			if vt := r.verifies[t.ID]; vt == nil && !r.verifyAt[t.ID].After(r.cfg.Now()) && !noVerifies {
 				why = "verifying with no verify running"
 			} else if vt != nil && vt.done {
 				why = "verdict could not be recorded"
 			}
 		case core.StatusPending:
-			if !budgetHalted && (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel && !r.gateHolds(t.ID) {
+			if !budgetHalted && (t.NotBefore == nil || !t.NotBefore.After(r.cfg.Now())) && depsPassed(snap, t) && active < r.cfg.MaxParallel && !r.gateHolds(t.ID) &&
+				!noWorkers && !(noGates && r.cfg.Gates != nil && len(t.Deps) >= 2) {
 				why = "ready but not dispatched"
 			}
 		}

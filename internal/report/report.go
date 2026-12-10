@@ -41,11 +41,23 @@ type Report struct {
 	IntegrationBranch string   `json:"integration_branch"`
 	IntegrationSHA    string   `json:"integration_sha"`
 	Tasks             []Task   `json:"tasks"`
+	Parks             []Park   `json:"parks"` // open parks of a running run; never null
 	Windows           []Window `json:"windows"`
 	Notes             []string `json:"notes"`
 	Budget            *Budget  `json:"budget,omitempty"`
 	Sandbox           *Sandbox `json:"sandbox,omitempty"`
 	Metrics           *Metrics `json:"metrics,omitempty"`
+}
+
+// Park is a park still open: its begin event with no end.
+type Park struct {
+	Kind           string  `json:"kind"`
+	Task           string  `json:"task"`
+	Reason         string  `json:"reason"`
+	Since          string  `json:"since"`           // the begin event's ts
+	Until          string  `json:"until"`           // "" = not known
+	RecheckSeconds float64 `json:"recheck_seconds"` // 0 = waits for until
+	Rule           string  `json:"rule"`
 }
 
 // Task is one task of the run.
@@ -123,11 +135,21 @@ func Build(ctx context.Context, s *state.Store, run string, now time.Time) (Repo
 		Schema: Schema, Run: rr.ID, SpecDir: rr.SpecDir, Project: rr.Project, BaseSHA: rr.BaseSHA,
 		Status: rr.Status, StartedAt: ts(rr.StartedAt),
 		IntegrationBranch: rr.IntegrationBranch, IntegrationSHA: rr.IntegrationSHA,
-		Tasks: []Task{}, Windows: []Window{}, Notes: append([]string(nil), Notes...),
+		Tasks: []Task{}, Parks: []Park{}, Windows: []Window{}, Notes: append([]string(nil), Notes...),
 	}
 	if rr.FinishedAt != nil {
 		f := ts(*rr.FinishedAt)
 		r.FinishedAt = &f
+	}
+	if rr.Status == "running" {
+		evs, err := s.ParkEvents(ctx, run)
+		if err != nil {
+			return Report{}, err
+		}
+		for _, e := range state.OpenParks(evs) {
+			r.Parks = append(r.Parks, Park{Kind: e.Data.Kind, Task: e.Task, Reason: e.Data.Reason, Since: e.TS,
+				Until: e.Data.Until, RecheckSeconds: e.Data.RecheckSeconds, Rule: e.Data.Rule})
+		}
 	}
 	rows, err := s.ListTasks(ctx, run)
 	if err != nil {
@@ -296,6 +318,9 @@ func Text(r Report, now time.Time) string {
 			lease, verdictText(t), mutationText(t)})
 	}
 	table(&b, rows)
+	for _, p := range r.Parks {
+		fmt.Fprintln(&b, parkLine(p))
+	}
 	if len(r.Windows) > 0 {
 		rows = [][]string{{"WINDOW", "USED", "RESETS", "SOURCE", "AGE"}}
 		for _, w := range r.Windows {
@@ -321,6 +346,23 @@ func Text(r Report, now time.Time) string {
 		fmt.Fprintf(&b, "note: %s\n", n)
 	}
 	return b.String()
+}
+
+// parkLine is one open park: "parked: <kind>[ (<task>)]: <reason>", then
+// "; until <until>" and "; rechecking every <d>" when it has them.
+func parkLine(p Park) string {
+	kind := p.Kind
+	if p.Task != "" {
+		kind += " (" + p.Task + ")"
+	}
+	line := "parked: " + kind + ": " + p.Reason
+	if p.Until != "" {
+		line += "; until " + p.Until
+	}
+	if p.RecheckSeconds > 0 {
+		line += "; rechecking every " + time.Duration(p.RecheckSeconds*1e9).String()
+	}
+	return line
 }
 
 func clock(rfc string) string {
