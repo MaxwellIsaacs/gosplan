@@ -25,6 +25,14 @@ Rules:
   GOSPLAN_BLOCKED: <reason>
   and stop. Do not fake a result. If you finished, do not write an
   GOSPLAN_BLOCKED line at all, not even "GOSPLAN_BLOCKED: none".
+- You may write your result as JSON to the file named by $GOSPLAN_RESULT_FILE:
+  {"schema": "gosplan.result/v1", "status": "done"}, or
+  {"schema": "gosplan.result/v1", "status": "blocked", "question": "<what you need>"}, or
+  {"schema": "gosplan.result/v1", "status": "gave_up", "reason": "<why>"}.
+  When the file is present and valid it decides, instead of your final message.
+- In a sandboxed run, files outside the directories of the task's scope are
+  read-only: a write there fails with "Read-only file system". The answer is
+  GOSPLAN_BLOCKED, not a workaround.
 `
 
 // failureHeader introduces the previous attempt's failure summary. The

@@ -17,8 +17,11 @@ import (
 	"github.com/MaxwellIsaacs/gosplan/internal/verify"
 )
 
-// cmdUnblock implements `gosplan unblock`: it records the operator's answer
-// to a blocked (or failed) task of an ended run. The answer goes into the
+// cmdUnblock implements `gosplan unblock`. On a running run (whether or not
+// its orchestrator is alive) it delivers the answer of a blocked task to the
+// run's inbox, which the reconciler applies on its next poll; it never
+// writes the database. On an ended run it records the operator's answer
+// to a blocked (or failed) task. The answer goes into the
 // prompt of that task in the next `gosplan run --continue` of the run (or
 // `--on-run ... --only`), on every attempt. Nothing else changes: the ended
 // run's record stays as it ended.
@@ -26,7 +29,7 @@ func cmdUnblock(args []string) int {
 	fs := flag.NewFlagSet("unblock", flag.ContinueOnError)
 	project := fs.String("project", "", "project directory (default: cwd); locates the default state dir")
 	stateDir := fs.String("state-dir", "", "state directory (overrides --project)")
-	runID := fs.String("run", "", "the ended run the task blocked in (default: newest run)")
+	runID := fs.String("run", "", "the run the task blocked in, live or ended (default: newest run)")
 	task := fs.String("task", "", "the blocked or failed task")
 	answer := fs.String("answer", "", "the answer, as text")
 	answerFile := fs.String("answer-file", "", "read the answer from this file (- for stdin)")
@@ -97,8 +100,9 @@ func cmdUnblock(args []string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	if rr.Status != core.RunHalted && rr.Status != core.RunAborted {
-		return fail("run %s is %s; answers are for a halted or aborted run, which `gosplan run --continue %s` then picks up", run, rr.Status, run)
+	live := rr.Status == core.RunRunning
+	if !live && rr.Status != core.RunHalted && rr.Status != core.RunAborted {
+		return fail("run %s is %s; answers are for a running, halted or aborted run (a halted or aborted one is picked up by `gosplan run --continue %s`)", run, rr.Status, run)
 	}
 	tasks, err := s.ListTasks(ctx, run)
 	if err != nil {
@@ -112,6 +116,9 @@ func cmdUnblock(args []string) int {
 	}
 	if row == nil {
 		return fail("run %s has no task %s", run, *task)
+	}
+	if live && row.Status != core.StatusBlocked {
+		return fail("task %s is %s in run %s; only a blocked task of a live run takes an answer", *task, row.Status, run)
 	}
 	if row.Status != core.StatusBlocked && row.Status != core.StatusFailed {
 		return fail("task %s is %s in run %s; only a blocked or failed task takes an answer", *task, row.Status, run)
@@ -141,6 +148,18 @@ func cmdUnblock(args []string) int {
 		fmt.Fprintf(os.Stderr, "gosplan unblock: warning (--force): the answer names paths task %s cannot change:\n  %s\n", *task, strings.Join(warnings, "\n  "))
 	}
 	runDir := filepath.Join(dir, "runs", run)
+	if live {
+		// The run's reconciler owns the database: drop the answer in the
+		// inbox and let it apply it (internal/reconcile/answers.go).
+		id, err := runner.DeliverAnswer(runDir, runner.Answer{
+			Task: *task, Run: run, BlockedReason: reason, Answer: text, Time: s.Now().UTC(), Warnings: warnings, Forced: len(warnings) > 0,
+		})
+		if err != nil {
+			return fail("%v", err)
+		}
+		fmt.Printf("gosplan unblock: delivered to run %s for %s (%s)\n", run, *task, id)
+		return exitPass
+	}
 	_, had, err := runner.ReadAnswer(runDir, *task)
 	if err != nil {
 		return fail("%v", err)

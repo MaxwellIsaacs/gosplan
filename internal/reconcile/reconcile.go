@@ -1329,6 +1329,8 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 	}
 	blockedReason, blocked := "", false
 	if found {
+		// The GOSPLAN_BLOCKED marker in the final message stays accepted for
+		// one release; the result file (below) wins over it.
 		blockedReason, blocked = res.BlockedRequest()
 	}
 	code := exit.Code
@@ -1361,6 +1363,26 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 			}
 		}
 	}
+	r.mu.Lock()
+	budgetStop := lt.budgetStop
+	r.mu.Unlock()
+	// The worker's result file, read only when the usage-limit, environment
+	// and budget-stop checks (which keep deciding) did not already.
+	gaveUp := ""
+	if !usageLimited && envWhy == "" && !budgetStop {
+		rf, present, ignored := readResultFile(r.cfg.RunDir, t.ID, lt.ref.Attempt)
+		switch {
+		case ignored != "":
+			fmt.Fprintf(r.parkStderr(), "gosplan run: task %s attempt %d: result file ignored: %s\n", t.ID, lt.ref.Attempt, ignored)
+		case present && rf.Status == "blocked":
+			blockedReason, blocked = rf.Question, true
+		case present && rf.Status == "done":
+			blockedReason, blocked = "", false // the file wins over the marker
+		case present && rf.Status == "gave_up":
+			gaveUp = "gave up: " + rf.Reason
+			blockedReason, blocked = "", false
+		}
+	}
 	end := state.AttemptEnd{
 		Outcome: outcome, ExitCode: &code, BlockedRequest: blockedReason, HeadSHA: head,
 	}
@@ -1368,9 +1390,6 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 		end.ResultSubtype, end.IsError, end.NumTurns = res.Subtype, res.IsError, res.NumTurns
 		end.DurationMS, end.CostUSDEstimate, end.Usage = res.DurationMS, res.CostUSDEstimate, res.Usage
 	}
-	r.mu.Lock()
-	budgetStop := lt.budgetStop
-	r.mu.Unlock()
 	stopReason := ""
 	if budgetStop {
 		end.Outcome = "killed"
@@ -1407,6 +1426,10 @@ func (r *Reconciler) handleExit(ctx context.Context, snap *memState, t state.Tas
 			return r.usageLimitPark(x, t.ID, usageUntil, firstLine(res.Result))
 		case envWhy != "":
 			return r.envPark(x, t.ID, core.StatusRunning, envWhy)
+		case gaveUp != "":
+			// The worker gave up in its result file: the attempt is consumed
+			// and not verified.
+			return r.retryPath(x, t.ID, core.StatusRunning, gaveUp)
 		case blocked:
 			reason := truncate("GOSPLAN_BLOCKED: " + blockedReason)
 			if err := x.transition(t.ID, core.StatusRunning, core.StatusBlocked, reason); err != nil {
@@ -1970,6 +1993,14 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	r.cfg.bst.mu.Lock()
 	bhalt := r.cfg.bst.halt
 	r.cfg.bst.mu.Unlock()
+	// Answers on a live run: apply the inbox and derive the answer parks
+	// before the snapshot, so a task the inbox just made pending is not
+	// seen as blocked by the rest of this poll.
+	if err := r.answerTick(ctx); errors.Is(err, errHalted) {
+		return Result{}, nil
+	} else if err != nil {
+		return Result{}, err
+	}
 	snap := r.snapshot()
 	if reason := r.liveness(snap); reason != "" {
 		r.halt(ctx, reason)
@@ -2001,6 +2032,17 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 		case t.NotBefore != nil && t.NotBefore.After(now):
 			return Result{RequeueAfter: pollInterval}, nil
 		case depsPassed(snap, t):
+			return Result{RequeueAfter: pollInterval}, nil
+		}
+	}
+
+	// Nothing runs or is ready. A blocked task whose answer deadline is
+	// still ahead keeps the run open (its descendants stay pending); a
+	// budget halt is never delayed.
+	if bhalt.Kind == "" {
+		if wait, err := r.answerPending(ctx, snap); err != nil {
+			return Result{}, err
+		} else if wait {
 			return Result{RequeueAfter: pollInterval}, nil
 		}
 	}

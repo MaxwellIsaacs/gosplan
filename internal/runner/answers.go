@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +32,44 @@ type Answer struct {
 	// Warnings are the paths the answer names that the task's gates would
 	// reject, recorded when the operator passed --force past the check.
 	Warnings []string `json:"warnings,omitempty"`
+	// ID and Forced are set on an answer delivered to a live run's inbox
+	// (DeliverAnswer): ID is the inbox file's name without .json, Forced
+	// whether --force let it past the path gate. An answer written by
+	// WriteAnswer for an ended run has no ID.
+	ID     string `json:"id,omitempty"`
+	Forced bool   `json:"forced"`
+}
+
+// DeliverAnswer drops a for the live run in runDir into its inbox: written
+// to inbox/tmp/<id>.json (0600, directories 0700), then renamed to
+// inbox/new/<id>.json, where the run's reconciler picks it up. It returns
+// the id: <UTC time 20060102T150405.000000000Z>-<task>-<8 hex>. It never
+// touches the database or answers/.
+func DeliverAnswer(runDir string, a Answer) (string, error) {
+	var rnd [4]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", err
+	}
+	a.ID = a.Time.UTC().Format("20060102T150405.000000000Z") + "-" + a.Task + "-" + hex.EncodeToString(rnd[:])
+	inbox := filepath.Join(runDir, "inbox")
+	for _, d := range []string{"tmp", "new"} {
+		if err := os.MkdirAll(filepath.Join(inbox, d), 0o700); err != nil {
+			return "", err
+		}
+	}
+	b, err := json.MarshalIndent(a, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(inbox, "tmp", a.ID+".json")
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, filepath.Join(inbox, "new", a.ID+".json")); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	return a.ID, nil
 }
 
 func answerPath(runDir, task string) string {

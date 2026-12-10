@@ -39,6 +39,10 @@ func Why(r Report, runDir string, lastFailure map[string]string) string {
 		if t.Status == "blocked" && (r.Status == "halted" || r.Status == "aborted") {
 			fmt.Fprintf(&b, "  answer it: gosplan unblock --project %s --run %s --task %s --answer \"...\"  (then --continue)\n", r.Project, r.Run, t.ID)
 		}
+		if t.Status == "blocked" && r.Status == "running" {
+			// A live run takes the answer in place: no --continue.
+			fmt.Fprintf(&b, "  answer it: gosplan unblock --project %s --run %s --task %s --answer \"...\"\n", r.Project, r.Run, t.ID)
+		}
 	}
 	return b.String()
 }
