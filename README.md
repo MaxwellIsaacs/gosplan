@@ -82,7 +82,7 @@ year.
 | `gosplan lint-spec` | find tests that pin a later task's stub (run by `gosplan run`'s preflight too); with `--project`, also scope conflicts over the base tree (a finding, exit 1) and advisory `lint: exact-set-pin` lines (protected tests pinning an exact set a task grows) |
 | `gosplan status` | read-only view of a run: tasks, attempts, verdicts, observed windows |
 | `gosplan stats` | baseline metrics of every run of a state dir and their total (first-attempt pass rate, false-claim rate, tokens spent on passing and failing attempts); `--json` |
-| `gosplan unblock` | answer a blocked task of a halted run; the next `--continue` puts the answer in its prompt. Refuses an answer that names files the task's gates would reject (`--force` records it anyway) |
+| `gosplan unblock` | answer a blocked task. A live run (still waiting, see Night shift) takes the answer in place: the task goes back to `pending` and its next attempt carries the answer, no `--continue`. On a halted run the next `--continue` puts it in the prompt. Refuses an answer that names files the task's gates would reject (`--force` records it anyway) |
 | `gosplan clean` | dry-run (or `--yes`) reclaim of disk: worktrees of merged/passed tasks and ended runs, build caches, leftover exports; never a live run, a branch or the run records |
 | `gosplan verify` | verify a task's `base..head` in a clean export. Exit 0 pass, 1 fail, 2 could not verify |
 | `gosplan replay` | fold an `events.jsonl` into task statuses; `--check` compares them with a `state.json` |
@@ -91,7 +91,19 @@ year.
 | `gosplan version` | print the version |
 
 Operator guides: [docs/gosplan-run.md](docs/gosplan-run.md),
+[docs/night-shift.md](docs/night-shift.md),
 [docs/gosplan-budget.md](docs/gosplan-budget.md), [docs/nix.md](docs/nix.md).
+
+## Night shift
+
+A run left alone overnight waits out what it can: a short credential, a
+usage limit, low disk, failed launches and could-not-verify results become
+**parks** (the run starts nothing of that kind and resumes by itself; no
+attempt is charged). A task that blocks holds the run open for an answer
+(12h by default, `--answer-wait`), and `gosplan unblock` answers it in
+place. Memory admission and `--verify-slots` keep verifies from
+overcommitting the host, and `--notify-cmd` tells you when a task blocks, a
+park lasts, or the run ends. See [docs/night-shift.md](docs/night-shift.md).
 
 ## Workflow
 
@@ -151,7 +163,12 @@ unsandboxed. `--sandbox off` (or `GOSPLAN_SANDBOX=off`) opts out. Set up the
 credential once: run `claude setup-token`, then
 `export CLAUDE_CODE_OAUTH_TOKEN=...` (keep it in a file only you can read,
 sourced by your shell). Needs `bwrap`, and `pasta` and `nft` for the default
-network mode. Everything else, including what the sandbox does not protect, is
+network mode. A gate that needs a host socket (the user systemd bus, the Nix
+daemon) gets it in verify only, never in a worker, through
+`--sandbox-verify-socket PATH` and `--sandbox-verify-env NAME`; a test a
+worker writes can then reach the host when verify runs it (a self-verify
+mode, see [docs/night-shift.md](docs/night-shift.md#the-self-hosting-launch)).
+Everything else, including what the sandbox does not protect, is
 in [docs/sandbox.md](docs/sandbox.md).
 
 `internal/verify`, `internal/gitx` and `testdata/golden` change only by

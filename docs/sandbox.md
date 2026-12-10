@@ -90,7 +90,8 @@ The root is an empty tmpfs. Nothing is visible unless a row puts it there.
 | `/proc`, `/dev` | new | |
 | `/tmp` | tmpfs | read-write |
 | home | per profile, created empty by `gosplan run` (0700) | read-write |
-| workdir | per profile, at its host path | per profile |
+| workdir | per profile, at its host path | per profile; a scoped worker's is read-only except `.git` and its scope's directories (see [The workspace](#the-workspace)) |
+| result dir (worker only) | `<run dir>/results/<task>.<attempt>/`, at its host path | read-write |
 | the project's object store | `<project>/.git/objects`, at its host path | read-only |
 | out dir (extract only) | `<run dir>/extract/<task>/<attempt>/`, at its host path | read-write |
 | each `--sandbox-ro PATH` | same path | read-only |
@@ -98,7 +99,8 @@ The root is an empty tmpfs. Nothing is visible unless a row puts it there.
 | each `--sandbox-verify-socket PATH` (verify and mutation only) | same path | read-write |
 
 The candidate lists are fixed in code; which entries exist is detected at run
-start. Not in the view: the state directory, the spec directory, the project's
+start. Not in the view: the state directory (apart from the worker's own
+result directory), the spec directory, the project's
 working tree, refs and config, your `HOME` (and in it `~/.claude` and
 `~/.ssh`), the attest key, other tasks' workspaces and homes.
 
@@ -217,6 +219,26 @@ branch `gosplan/<run>/<task>` checked out at the task's base. In the project,
 
 The worker commits in its own repository. Whatever it puts in that
 repository's `.git/config`, hooks, attributes or filters stays there.
+
+**Write scope by the mount.** A task with a `scope` gets its workspace
+read-only, with `.git` (so commits work) and, per scope glob, the directory
+that holds what the glob names bound read-write: the glob's longest literal
+directory prefix (`src/**` gives `src/`), or the nearest existing ancestor
+of it. A write anywhere else fails at once with `Read-only file system`,
+instead of an attempt spent and refused later by the `scope` gate. The
+preamble tells the worker so, and that the answer to needing a file outside
+its scope is `GOSPLAN_BLOCKED`, not a workaround. A scope that resolves to
+the workspace root (a glob such as `**`) leaves the whole workspace
+writable. The `scope` gate at verify still decides: the mount only makes a
+mistake fail early.
+
+**The result directory.** Every worker gets `GOSPLAN_RESULT_FILE`, the
+absolute path `<run dir>/results/<task>.<attempt>/result.json`. gosplan
+makes the directory, empty and 0700, before the launch; sandboxed, it is
+bound read-write at its host path and is the one writable path of the state
+dir in the worker's view. What the worker writes there is read after it
+exits ([night-shift.md](night-shift.md#the-workers-result-file)); nothing
+else under `results/` is created, moved or deleted by gosplan.
 
 When the worker exits, its commits are **extracted** inside the extract
 profile (workspace read-only, no network, no credential, a fixed minimal
@@ -730,8 +752,9 @@ The sandbox does not protect against, on purpose:
   second fence is a later operation.
 - **Exfiltration over the allowed internet.** There is no domain allowlist
   proxy.
-- **Disk exhaustion through the workspace.** There is no quota; the existing
-  disk floor (`--min-free-disk`) halts the run.
+- **Disk exhaustion through the workspace.** There is no quota; under
+  `--disk-soft-floor` the run starts nothing new and waits (a `disk` park),
+  and under `--min-free-disk` it halts.
 - **Reading every object of the project's object store.** It is bound
   read-only so the alternate resolves; pack indexes make every object
   enumerable, including other tasks' commits, stashes and unreachable

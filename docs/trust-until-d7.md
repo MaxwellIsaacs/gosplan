@@ -49,8 +49,10 @@ Where things live:
   a worker can move any ref, including the integration branch and other
   tasks' branches.
 - The worker environment carries `GOSPLAN_RUN`, `GOSPLAN_TASK` and `GOSPLAN_ATTEMPT`
-  (conformance `TestRunWorkerEnv` requires all three). No state path is
-  exported; the worker can find the state dir from its cwd anyway.
+  (conformance `TestRunWorkerEnv` requires all three), and
+  `GOSPLAN_RESULT_FILE`, the one state path exported: its own result file
+  under `<state>/runs/<run>/results/`. The worker could find the state dir
+  from its cwd anyway.
 
 ## Defended: a tampered result cannot pass without a halt
 
@@ -265,6 +267,19 @@ Where things live:
   and reservations restored by `gosplan run --run ID`, and the attempt facts of
   attempts made before this process started, are read from `gosplan.db` as it
   is; the in-memory cross-checks only cover what this process wrote.
+- **Result files and the answer inbox.** A worker can write any run's
+  `results/<task>.<n>/result.json` and `inbox/new/`. A forged result file
+  for another task's attempt can make that attempt `blocked` (a question of
+  the worker's choosing) or consume it as `gave_up`; it cannot make one
+  pass, because `done` trusts nothing and verify still decides. A forged
+  inbox file for a blocked task of a live run is applied like one from
+  `gosplan unblock`, but without its path gate: the task goes back to
+  `pending` with its attempts reset (buying retries) and the forged text in
+  every later prompt. What still catches it: each applied answer is an
+  `answer` event with the sha256 of the file, the file stays in
+  `inbox/cur/`, it counts in `metrics.interventions`, and the task is still
+  verified like any other. With the sandbox on, the worker's view holds only
+  its own result directory and no inbox.
 - **A consistent rewrite of `budget.jsonl`** (inputs and decisions edited
   together) passes `gosplan replay --check`: replay proves each decision follows
   from its recorded inputs, not that the inputs were true. The in-process

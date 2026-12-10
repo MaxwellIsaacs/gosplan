@@ -123,6 +123,35 @@ Useful flags: `--deadline HH:MM` (no new attempt after it; live ones
 stop), `--cap-window five_hour=0.8`, `--max-attempts`, `--stall-timeout`,
 `--max-turns`. Exit codes: 0 complete, 1 halted, 2 setup error or aborted.
 
+Night flags worth setting on an unattended run (`docs/night-shift.md`; the
+defaults are policy and usually right):
+
+- `--notify-cmd PROG`: PROG gets `<headline> <body>` and the
+  `gosplan.notify/v1` line on stdin for each `task_blocked`, `parked` (after
+  `--notify-after`, 10m) and `run_finished`. No shell; keep secrets out of
+  its argv.
+- `--answer-wait 12h` (default): how long a blocked task holds the run open
+  for `gosplan unblock`. `--answer-wait-kind question=2h` to wait less for
+  one kind; `--answer-wait 0` to end at once as before.
+- `--verify-slots 1` (default) and `--mem-reserve 1G`: keep verifies from
+  overcommitting a small host. On the 7.5 GB thinkpad leave them.
+- `--max-park 12h`: how long a `disk`, `memory` or `credential` park may
+  last before the run halts `parked_too_long`.
+
+Gosplan's own operations (self-hosting, sandbox on): the gate needs the
+user bus and the Nix daemon in verify only:
+
+```
+--sandbox on --sandbox-verify-net pasta \
+  --sandbox-verify-socket /run/user/$(id -u)/bus \
+  --sandbox-verify-socket /nix/var/nix/daemon-socket/socket \
+  --sandbox-verify-env DBUS_SESSION_BUS_ADDRESS --sandbox-memory-max 5G
+```
+
+That is a self-verify mode: a test a worker writes can reach the host when
+verify runs it. If preflight refuses it (the base gates cannot run in the
+verify sandbox), the fallback is `--sandbox off` without those flags.
+
 ## Watch
 
 ```
@@ -131,6 +160,11 @@ gosplan status --project <proj> --json | jq ...
 tail -f <state>/runs/<run>/events.jsonl
 grep -E 'halted|complete|GOSPLAN_EXIT' ~/<op>.log
 ```
+
+On a running run `gosplan status` also prints each open park
+(`parked: <kind>[ (<task>)]: <reason>; until ...; rechecking every ...`).
+`<state>/runs/<run>/notify.jsonl` has what the run told the operator;
+`<state>/runs/<run>/admission.jsonl` why a start waited for memory.
 
 Task states: `pending` → `running` → `verifying` → `passed` | `failed` |
 `blocked` | `abandoned` (a dependency did not pass). A task with
@@ -187,6 +221,22 @@ gates (`docs/gosplan-run.md`, "Merge and tip gates"):
   `<run>/merge-gates/*.json` (`why.tip_prefix`) for the gate runs. `tip_gate:
   the run base fails ...` means the base itself is red (the base gates were
   skipped or the environment changed).
+- **A task blocked on a live run:** the run waits for its answer until the
+  deadline (`parked: answer (<task>): ...; until <time>`). Answer it in
+  place, with no `--continue`:
+  `gosplan unblock --project <proj> --run <ID> --task <T> --answer "..."`
+  prints `delivered to run <ID> for <T> (<id>)`; within one poll the task
+  is `pending` again (`answered: <id>`) and its next attempt carries the
+  answer. If the deadline passes first, the run ends `not passed` and the
+  old way applies (unblock the halted run, then `--continue`).
+- **What each park means and what ends it:** `disk` (free space under
+  `--disk-soft-floor`; ends when space is back: run `gosplan clean`),
+  `memory` (admission refused a start; ends when memory frees),
+  `infrastructure` / `verifier` (backoff after a failed launch or a
+  could-not-verify; ends at its `until`), `usage_limit` (ends at the window
+  reset), `credential` (see below), `answer` (ends with the answer or the
+  deadline). A park never fails a task; `parked_too_long` after
+  `--max-park` is the only halt.
 - A run that seems idle with tasks `pending` and no attempts may be **parked
   on the credential** (stderr: `sandbox credential: ... new attempts wait`):
   the `.credentials.json` token is near expiry. It resumes by itself;
@@ -308,6 +358,10 @@ audit; it is small next to the worktrees.
   `claude --permission-mode bypassPermissions` on. The worker can still use
   the credential it holds.
 - One `gosplan run` per state dir. A second one fails "database is locked".
+- **A blocked run no longer ends at once.** By default it waits 12h for an
+  answer. A wrapper or script that expects a blocked run to exit right away
+  (and then unblocks and continues it) must set `GOSPLAN_ANSWER_WAIT=0` (or
+  pass `--answer-wait 0`), as the conformance suite does.
 - `--usage-probe` runs `claude -p /usage` when windows are stale; it is free
   but needs a working `claude` login.
 - A spec written for the old bash harness (DONE.md schema, TESTS.md,

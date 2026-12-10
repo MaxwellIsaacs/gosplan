@@ -160,7 +160,10 @@ func cmdUnblock(args []string) int {
 		fmt.Printf("gosplan unblock: delivered to run %s for %s (%s)\n", run, *task, id)
 		return exitPass
 	}
-	_, had, err := runner.ReadAnswer(runDir, *task)
+	// An answer applied while the run was live (it carries an id) is not
+	// an earlier answer for a continuation: it was consumed in this run.
+	prev, had, err := runner.ReadAnswer(runDir, *task)
+	had = had && prev.ID == ""
 	if err != nil {
 		return fail("%v", err)
 	}

@@ -72,8 +72,10 @@ type Metrics struct {
 	Counters
 	Tasks       int `json:"tasks"`
 	TasksPassed int `json:"tasks_passed"`
-	// Interventions: 1 if the run is a continuation, plus each answer the
-	// operator gave on the run it continues. See countInterventions.
+	// Interventions: one per `answer` event of the run (an answer given
+	// on the live run, applied in place), plus 1 if the run is a
+	// continuation and each answer the operator gave on the ended run it
+	// continues. See BuildMetrics and countInterventions.
 	Interventions int `json:"interventions"`
 	// WastePerPassedTask is tokens_not_passing / tasks_passed per
 	// component; null when no task passed.
@@ -213,6 +215,12 @@ func SumMetrics(ms []*Metrics) *Metrics {
 // answers/ files whose run field is the on-run; a later unblock of the
 // same task in that run can still change its number.
 //
+// An answer given on a live run is not counted here: it is an `answer`
+// event of the run it was given on, which BuildMetrics counts there. The
+// reconciler leaves such an answer in answers/<task>.json with an "id"; a
+// continuation copies that file, so the fallback skips a file with an id
+// (runner.freshAnswers skips it the same way when it fills "answered").
+//
 // Gap: an answer nobody continued (written to a blocked run that was never
 // continued) is not counted anywhere.
 func countInterventions(runDir string) (int, error) {
@@ -254,12 +262,13 @@ func countInterventions(runDir string) (int, error) {
 			return 0, err
 		}
 		var a struct {
+			ID  string `json:"id"`
 			Run string `json:"run"`
 		}
 		if err := json.Unmarshal(b, &a); err != nil {
 			return 0, fmt.Errorf("report: %s: %w", p, err)
 		}
-		if a.Run != "" && a.Run == sub.OnRun {
+		if a.Run != "" && a.Run == sub.OnRun && a.ID == "" {
 			n++
 		}
 	}
@@ -267,7 +276,9 @@ func countInterventions(runDir string) (int, error) {
 }
 
 // BuildMetrics reads run's tasks and attempts from s (read-only queries)
-// and the interventions from runDir (empty: none) and computes its metrics.
+// and computes its metrics. Interventions are the run's `answer` events
+// (answers applied while it was live) plus countInterventions(runDir)
+// (empty runDir: none).
 func BuildMetrics(ctx context.Context, s *state.Store, run, runDir string) (*Metrics, error) {
 	tasks, err := s.ListTasks(ctx, run)
 	if err != nil {
@@ -285,7 +296,11 @@ func BuildMetrics(ctx context.Context, s *state.Store, run, runDir string) (*Met
 	if err != nil {
 		return nil, err
 	}
-	return ComputeMetrics(tasks, atts, iv), nil
+	live, err := s.CountEvents(ctx, run, string(events.Answer))
+	if err != nil {
+		return nil, err
+	}
+	return ComputeMetrics(tasks, atts, iv+live), nil
 }
 
 // runDirOf is the run directory next to s's database, or "" when s has no

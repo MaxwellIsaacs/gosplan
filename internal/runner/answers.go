@@ -124,8 +124,8 @@ func ReadAnswer(runDir, task string) (a Answer, ok bool, err error) {
 }
 
 // freshAnswers returns the tasks of tasks whose answer in runDir was given
-// on run itself (Answer.Run == run), not carried in from an earlier run.
-// Never nil.
+// on run itself after it ended (Answer.Run == run, no ID), not carried in
+// from an earlier run and not applied while the run was live. Never nil.
 func freshAnswers(runDir, run string, tasks []string) ([]string, error) {
 	got := []string{}
 	for _, id := range tasks {
@@ -133,7 +133,10 @@ func freshAnswers(runDir, run string, tasks []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if ok && a.Run == run {
+		// An answer with an id was given on the live run and is counted
+		// there, as its `answer` event; only one written by `gosplan
+		// unblock` on the ended run is the continuation's to count.
+		if ok && a.Run == run && a.ID == "" {
 			got = append(got, id)
 		}
 	}

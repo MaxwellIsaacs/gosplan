@@ -41,6 +41,19 @@ Know this before you write anything; every rule below follows from it.
   gates need a toolchain under `~` (`~/.cargo`, `~/go`, a language server)
   must say which `--sandbox-ro` the operator passes. A toolchain from
   `~/.nix-profile` or `/nix/store` needs nothing.
+- **A scoped worker cannot write outside its scope's directories** when the
+  sandbox is on: the workspace is read-only except `.git` and, per scope
+  glob, the directory it names (`src/x/**` gives `src/x/`). A write
+  elsewhere fails with `Read-only file system`. So a scope must cover every
+  path the prompt asks the worker to create, including new test files and
+  generated files it commits.
+- **The worker may report through `$GOSPLAN_RESULT_FILE`**:
+  `{"schema":"gosplan.result/v1","status":"done"|"blocked"|"gave_up",
+  "question":...,"reason":...}`. When present and valid it decides instead
+  of the final message (`blocked` blocks with the question, `gave_up` takes
+  a retry, `done` leaves it to verify). The `GOSPLAN_BLOCKED:` line still
+  works. A blocked task holds the run open for its answer (12h by default),
+  and the operator answers it in place with `gosplan unblock`.
 - **Only commits count.** The head is resolved when the worker exits.
   Uncommitted work is lost.
 - **Retries start fresh.** Attempt 2 starts from a clean reset of the task
@@ -390,6 +403,8 @@ One `prompts/N.L.task.toml` per task. Keys (unknown keys are a warning):
 | `class = "normal"` | budget class for admission (default `normal`) |
 | `prefer = ["sonnet"]` | budget routing: models in preference order |
 | `max_turns = 300` | overrides the run's `--max-turns` for this task |
+| `effort = "high"` | `claude --effort` for every attempt of this task: `low`, `medium`, `high`, `xhigh` or `max` (needs a `claude` that lists `--effort`; preflight checks) |
+| `answer_wait = "2h"` | how long the run waits for an answer when this task blocks (a duration, `"0s"` = do not wait); wins over `--answer-wait-kind` and `--answer-wait` |
 
 Leave `scope` off only for an integration task that may need to touch
 anything, and say so in a comment.

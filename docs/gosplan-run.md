@@ -68,14 +68,15 @@ and `gosplan run` prints `halted (<reason>: <detail>)`; the same text is the
 | `state_write_failed` | one step's write kept failing for a reason other than a busy lock: 10 failures in a row, or 60s since the first (`reconcile.Config.MaxWriteFailures`, `WriteFailTimeout`; no flag). The detail is `<step>: <error>`, where step is the work-queue key (`task/<id>`, `run`) or `journal` (writing `events.jsonl` / `state.json`). Examples: the attempt row the exit must close was edited, or the run dir turned read-only. |
 | `integration_conflict` | a passed task's head does not merge into the integration branch. That task becomes `blocked` with the conflicting paths (and a `blocker` event); the branch keeps the last good merge; the detail lists the tasks not integrated. |
 | `integration_failed` | git failed while writing the integration branch. |
-| `infrastructure` | 10 infrastructure failures in a row (worker never started or lost) with no launch in between. No task is failed for them. |
-| `verifier_error` | `--max-verify-errors` (3) consecutive could-not-verify results across the run. On in every budget mode, with or without a gate (see Budget). |
+| `infrastructure` | `--infra-budget` (10) infrastructure failures in a row (worker never started or lost) with no launch in between: `infrastructure: <n> infrastructure failures in a row, no worker launched; last: ...`. Each failure below the budget parks worker starts for `min(--infra-backoff-base x 2^(k-1), --infra-backoff-cap)` (an `infrastructure` park, see [night-shift.md](night-shift.md#parks)). No task is failed for them. |
+| `verifier_error` | `--max-verify-errors` (3) consecutive could-not-verify results across the run. Each one below it waits the same backoff as a `verifier` park before the next verify. On in every budget mode, with or without a gate (see Budget). |
+| `parked_too_long` | a `disk`, `memory` or `credential` park stayed open for `--max-park` (12h): `parked_too_long: <kind> for <duration> (--max-park): <reason>`. The park's `end` is written first. See [night-shift.md](night-shift.md#parks). |
 | `deadline` | the budget gate's stop halt at `--deadline`: live workers are killed, their attempts refunded, and the pending tasks stay `pending` (parked). The detail is `parked <ids>`. |
 | `cap:usd_estimate`, `cap:window:<pool>` | the budget gate's drain halt at a per-run cap: no new attempt starts, running ones finish and are verified, then the run ends with `parked <ids>`. |
 | `environment` | a verify gate's command exited 126/127 (not executable / not found, e.g. `nix` not on PATH), or a worker exited 126/127 or rejected gosplan's flags (an old `claude`). The attempt is refunded and the task is back to `pending`: fix the environment, then `--continue`. |
 | `disk_low` | free space on the state dir's or the project's filesystem fell under `--min-free-disk` (3G). The run stops while `gosplan.db` and the logs can still be written; `--continue` finishes it once there is room (`gosplan clean` makes some). With `[clean] reclaim_on_disk_low` the run first tries sweeping passed tasks' caches. |
 | `tip_gate` | the integration tip fails the `[verify]` gate commands (after `--merge-gate-reruns` reruns). The merge sequence is bisected to the first merge that turns it red; that task becomes `blocked` (`tip_gate: merging <task> (head ..) onto .. turns cmd:<gate> red; not integrated: ...`), the integration branch is moved back to the last green merge, and the detail names the task, the red gates and the tasks not integrated. If the run base itself is red: `tip_gate: the run base fails ...; no merge to blame`. See "Merge and tip gates". |
-| `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for two minutes. The detail names the tasks. |
+| `no_progress` | a task was ready but never dispatched, running with no worker (or with an exit that could not be recorded), or verifying with no verify (or with a verdict that could not be recorded), for `--progress-timeout` (2m). A task held by a park, a start that memory admission refused, a task waiting for a verify slot, and a blocked task waiting for its answer (with the pending tasks behind it) are not stuck. The detail names the tasks. |
 
 Not a halt: a task whose merged base fails the merge gate becomes `blocked`
 with the blocked reason `merge_gate: base of <task> merging <deps> (<base>)
@@ -103,7 +104,7 @@ gosplan run --spec DIR --project DIR [flags]
   --merge-gates on|off   gate a multi-dep task's merged base before dispatch and the integration tip after the merges (on)
   --merge-gate-reruns N  reruns of a red merge or tip gate before it counts as red (1; policy, no observed basis)
   --verify-cache auto|on|off  reuse passing verify and gate results across runs from <state>/verify-cache (auto: on exactly when --sandbox on)
-  --min-free-disk SIZE   halt disk_low below this free space; preflight needs max(it, parallel x largest cache) (3G)
+  --min-free-disk SIZE   halt disk_low below this free space; preflight needs max(it, parallel x largest cache) (3G; $GOSPLAN_MIN_FREE_DISK sets the default)
   --max-parallel N       tasks running or verifying at once (3)
   --max-attempts N       attempts per task (3)
   --stall-timeout D      kill a worker silent on stdout this long (5m)
@@ -141,6 +142,27 @@ gosplan run --spec DIR --project DIR [flags]
   --sandbox-pasta PATH, --sandbox-nft PATH, --sandbox-systemd-run PATH  tool binaries (pasta, nft, systemd-run)
   --sandbox-memory-max SIZE, --sandbox-tasks-max N  limits through a systemd user scope (unset)
   --sandbox-extract-timeout DUR  bound for extracting a worker's commits (the --stall-timeout value)
+  --sandbox-verify-socket PATH  unix socket bound read-write into the verify sandbox only, never a worker's (repeatable)
+  --sandbox-verify-env NAME     pass NAME of gosplan's environment to sandboxed verify commands only, when set (repeatable)
+```
+
+Night shift ([night-shift.md](night-shift.md)): what a run left alone does.
+
+```
+  --verify-slots N       most verifies plus merge and tip gate runs in flight at once; a task waiting for a slot holds no --max-parallel slot (1; policy)
+  --mem-reserve SIZE     MemAvailable a start must leave free on top of its expected use; a refused start waits as a memory park (1G; policy; $GOSPLAN_MEM_RESERVE sets the default)
+  --mem-quantile Q       quantile of a gate's recorded peak memory that a start reserves (0.9; policy)
+  --progress-timeout D   a task stuck this long with nothing running, verifying, waiting or parked halts no_progress (2m; policy)
+  --disk-soft-floor SIZE under this free space start nothing new and wait (default: twice --min-free-disk)
+  --infra-backoff-base D first wait after a failed launch or a could-not-verify result; doubles per consecutive failure (10s; policy)
+  --infra-backoff-cap D  longest such wait (5m; policy)
+  --infra-budget N       consecutive failed launches that halt the run infrastructure (10; policy)
+  --max-park D           a disk, memory or credential park this long halts parked_too_long (12h; policy)
+  --answer-wait D        how long a run with only blocked work left waits for gosplan unblock before it ends; 0 = do not wait (12h; $GOSPLAN_ANSWER_WAIT sets the default)
+  --answer-wait-kind KIND=D  the answer wait for one kind of block: question, merge_gate, verify_error, infrastructure, merge_conflict, prompt, other (repeatable)
+  --notify-cmd PROG      run PROG <headline> <body> per notification, the gosplan.notify/v1 line on stdin (no shell)
+  --notify-after D       notify when a park has lasted this long (10m; policy)
+  --notify-timeout D     stop a --notify-cmd running longer than this (30s; policy)
 ```
 
 The sandbox is described in [sandbox.md](sandbox.md). Any `--sandbox-*` flag
@@ -259,7 +281,12 @@ later as failed attempts, and exits 2 listing every problem:
   tree, command and timeout, so a resume does not rerun a long suite;
   failures never are, and their logs stay under `<state>/preflight/`.
   `--dry-run` reads the cache, writes nothing, and prints a failing log's
-  path (in an OS temp dir). `--skip-base-gates` skips only this check (use it when the base is
+  path (in an OS temp dir). With `--sandbox on` the base gates run in the
+  verify sandbox (the profile the run's verifies use: its mounts, verify
+  sockets, verify env, verify net and limits); their pass cache key also
+  holds the sandbox mode and the profile, and a failure line ends with
+  ` (in the verify sandbox)`. A gate that cannot run sandboxed refuses the
+  launch before a token is spent. `--skip-base-gates` skips only this check (use it when the base is
   expected to fail, e.g. a greenfield spec). A resume (`--run`) does not
   rerun it: the base was checked at launch.
 
@@ -388,8 +415,10 @@ too.
 
 - **Key.** `gosplan verify`'s own cache key: the tree, the gate commands
   with their timeouts, the locked, protected and scope globs, and
-  `verify.CacheVersion`; inside a partition named by the sha256 of the
-  gosplan binary that runs verify, the PATH gate commands get together with
+  `verify.CacheVersion`; inside a partition named by the sha256 of a
+  `gosplan.verify-cache/v3` document that hashes the gosplan binary that
+  runs verify (`gosplan_sha256`), the binary that is the sandbox profile's
+  shim, the running orchestrator (`shim_sha256`), the PATH gate commands get together with
   each entry's resolved directory and that directory's mtime, and the run's
   verify sandbox profile with its run-specific fields normalised.
 - **What is cached.** Only passes, and of a pass only the clean-checkout and
@@ -400,7 +429,7 @@ too.
 - **Resume.** A resume's re-verification of a passed task never uses the
   cache: it is the tamper check.
 - **What a hit trusts.** That the entry was written by a verify (or gate
-  run) of that tree under the same commands, globs, binary, PATH and sandbox
+  run) of that tree under the same commands, globs, gosplan and shim binaries, PATH and sandbox
   profile, and that nothing wrote the cache dir since. With the sandbox on,
   nothing a worker or a gate command can write: the state dir is outside
   their view. With `--sandbox off` and `--verify-cache on`, a hit trusts the
@@ -601,6 +630,28 @@ fix the test in a human commit and `gosplan run --continue <run> --base <fix>`, 
 `--force` records the answer with the problems in the answer file's
 `warnings`. This is text analysis: it catches the answer that names a file
 the task cannot touch, not every impossible instruction.
+
+**A live run takes the answer in place.** A run with only blocked work left
+waits for an answer until each blocked task's deadline (`--answer-wait`,
+12h by default; see [night-shift.md](night-shift.md#the-answer-loop)).
+Meanwhile `gosplan unblock` on it (its row says `running`, whether or not
+its orchestrator is alive) needs no `--continue`:
+
+```
+gosplan unblock --project DIR --run <running run> --task 2.c --answer "use 8080"
+gosplan unblock: delivered to run <run> for 2.c (<id>)
+```
+
+It takes only a `blocked` task (`task <T> is <status> in run <R>; only a
+blocked task of a live run takes an answer`), runs the same path gate, and
+drops the answer into `<run dir>/inbox/new/<id>.json`. The running
+orchestrator applies it within one poll: the task goes back to `pending`
+with reason `answered: <id>`, its attempts reset, an `answer` event is
+written, and its next attempt carries the answer. A run that is down when
+the answer lands applies it when it is resumed (`gosplan run --run R`).
+`gosplan status` prints the `unblock` line without `(then --continue)` under
+a blocked task of a running run.
+
 ## Cleaning up: `gosplan clean`
 
 Task worktrees are never removed by `gosplan run` (a resume reuses them),
@@ -684,7 +735,13 @@ have freed.
 <state>/runs/<run>/attest/<task>.<n>.dsse.json
 <state>/runs/<run>/mutation/<task>.<n>.json
 <state>/runs/<run>/subset.json                   continuation runs only: {on_run, only} and, with --base, {base, recorded_base}
-<state>/runs/<run>/answers/<task>.json           operator answers (gosplan unblock), with any --force warnings
+<state>/runs/<run>/answers/<task>.json           operator answers (gosplan unblock), with any --force warnings; one applied on the live run carries its "id"
+<state>/runs/<run>/inbox/{tmp,new,cur,rejected}/<id>.json  answers delivered to a live run: written in tmp/, renamed into new/, moved to cur/ when applied or rejected/ (with <id>.reason)
+<state>/runs/<run>/results/<task>.<n>/result.json  the worker's result file ($GOSPLAN_RESULT_FILE, gosplan.result/v1); the worker writes it, gosplan only reads it
+<state>/runs/<run>/notify.jsonl                  notifications, gosplan.notify/v1 (task_blocked, parked, run_finished)
+<state>/runs/<run>/admission.jsonl               memory admission decisions, gosplan.admission/v1 (one line per changed decision)
+<state>/runs/<run>/verify-logs/.../peaks.jsonl   one gosplan.peak/v1 line per gate command, beside its log (also under merge-gates/<tree>/<k>/)
+<state>/resources/peaks.jsonl                    the project's peak history admission reads; each verify's and gate run's peaks appended once
 <state>/runs/<run>/budget.jsonl                  budget events (budget_*; never in events.jsonl)
 <state>/budget.toml                              budget config (optional; read once per run)
 <state>/verify-cache/<partition>/                verify cache (see "The verify cache"); only written when it is on
@@ -753,7 +810,25 @@ Environment: the orchestrator's environment minus `GOSPLAN_CLAUDE`,
 starts with `GOSPLAN_ATTEST` or `NIGHTRUNNER_` (`GOSPLAN_RUN`, `GOSPLAN_TASK`, `GOSPLAN_ATTEMPT` and
 `GOSPLAN_ATTEMPT_NONCE` are dropped from the inherited environment too, so only the values below reach the worker), plus `GOSPLAN_RUN`, `GOSPLAN_TASK`,
 `GOSPLAN_ATTEMPT`, plus `GOSPLAN_ATTEMPT_NONCE` (a per-attempt nonce the orchestrator
-uses to recognise its own orphaned workers after a restart). The attest key path is never in the argv, prompt or environment.
+uses to recognise its own orphaned workers after a restart), plus `GOSPLAN_RESULT_FILE` (the absolute path
+`<state>/runs/<run>/results/<task>.<n>/result.json`; its directory is made empty before the launch). The attest key path is never in the argv, prompt or environment.
+
+**Effort.** A sidecar `effort = "<level>"` adds `--effort <level>` after
+`--model <m>` on every attempt of the task; preflight refuses a `claude`
+whose `--help` does not list `--effort` (`claude: <path> (<version>) does
+not list --effort, which <ids> set (sidecar effort)`).
+
+**The workspace outside the scope is read-only** with the sandbox on: a
+scoped task can write only `.git` and, per scope glob, the directory that
+holds what it names (its longest literal directory prefix, or the nearest
+existing ancestor). A write elsewhere fails with `Read-only file system`.
+The result file's directory is the one writable path of the state dir in
+the worker's view ([sandbox.md](sandbox.md#the-workspace)).
+
+**The result file.** The worker may write `{"schema":"gosplan.result/v1",
+"status":"done"|"blocked"|"gave_up", ...}` to `$GOSPLAN_RESULT_FILE`; when
+present and valid it decides instead of the final message
+([night-shift.md](night-shift.md#the-workers-result-file)).
 
 **Retries start fresh.** Before every launch, the runner resets the task
 worktree and branch to the recomputed task base (`git reset --hard <base>`,
@@ -761,8 +836,10 @@ worktree and branch to the recomputed task base (`git reset --hard <base>`,
 in its prompt.
 
 **GOSPLAN_BLOCKED.** If the worker's final result text has a line
-`GOSPLAN_BLOCKED: <reason>`, the task goes to `blocked` without verification, and
-its descendants are abandoned. A line whose reason only says there is no
+`GOSPLAN_BLOCKED: <reason>`, the task goes to `blocked` without verification
+(a result file, when there is one, wins over the marker; the marker stays
+accepted for one release). Its descendants wait, as `pending`, for its
+answer until its deadline (`--answer-wait`), then are abandoned. A line whose reason only says there is no
 blocker (empty, `none`, `n/a`, `none - task complete`) is ignored and the task
 is verified as usual.
 
@@ -805,8 +882,10 @@ is verified as usual.
   `events.jsonl` not writable) or was lost with a crashed orchestrator
   (`lost`) is given back: `attempts_used` is not consumed and the task is
   retried after the backoff. These count toward a run-level counter
-  instead; 10 in a row with no worker launched in between halt the run
-  `infrastructure`. A worker that never started cannot have failed. They
+  instead: each one below `--infra-budget` parks worker starts for
+  `min(--infra-backoff-base x 2^(k-1), --infra-backoff-cap)` (10s doubling
+  to 5m), and `--infra-budget` (10) in a row with no worker launched in
+  between halt the run `infrastructure`. A worker that never started cannot have failed. They
   are bounded per task too, across restarts: once a task has
   `--max-attempts` attempts that ended `lost` or `start_failed` (counted
   from the `attempts` table), its next dispatch blocks it with reason
@@ -817,8 +896,17 @@ is verified as usual.
   commands' process groups; after 10s its own group is SIGKILLed. A timeout
   is a could-not-verify result.
 - `gosplan verify` exit 2 (could not verify) retries the verify once after 30s;
-  two in a row block the task ("could not verify"). Could-not-verify is never
+  two in a row block the task ("could not verify"). Each could-not-verify
+  result also opens a `verifier` park for the same backoff as a failed
+  launch: no verify or gate run starts until it ends. Could-not-verify is never
   a pass.
+- **Disk soft floor.** Under `--disk-soft-floor` (default twice
+  `--min-free-disk`) the run starts no worker, verify or gate run and waits
+  as a `disk` park until free space is back at the floor; under
+  `--min-free-disk` it still halts `disk_low`.
+- **Parks** never charge an attempt, never change a task's status and never
+  kill. A `disk`, `memory` or `credential` park open for `--max-park` (12h)
+  halts `parked_too_long`. See [night-shift.md](night-shift.md#parks).
 - **Resume.** `gosplan run --run ID` after a crash treats `gosplan.db` as untrusted:
   the task rows' static columns (tier, prompt path, deps source, deps,
   scope, allow_new_protected) and the task set must match the spec as it
@@ -1005,10 +1093,19 @@ gosplan stats [--project P | --state-dir <state>] [--json]  # baseline metrics o
 git -C <project> log gosplan/<run>/integration
 ```
 
+On a running run `gosplan status` prints every open park, one line each
+(`parked: <kind>[ (<task>)]: <reason>`, then `; until <RFC 3339>` and/or
+`; rechecking every <duration>`), and `--json` has
+`"parks": [{"kind","task","reason","since","until","recheck_seconds","rule"}]`
+(`[]` for a run that is not running). `<run dir>/notify.jsonl` and
+`<run dir>/admission.jsonl` say what the run told the operator and why a
+start waited ([night-shift.md](night-shift.md)).
+
 ### Baseline metrics (`metrics`, `gosplan stats`)
 
 `report.json` has a `metrics` block, computed only from what gosplan already
-records (attempt and task rows, the run dir's `subset.json` and `answers/`).
+records (attempt and task rows, the run's `answer` events, the run dir's
+`subset.json` and `answers/`).
 `gosplan stats` prints it for every run of a state dir, oldest first, and a
 `total` that sums every count and token object and recomputes each rate from
 the summed numerator and denominator (`--json`: schema `gosplan.stats/v1`
@@ -1022,7 +1119,7 @@ with `runs[]` and `total`; it opens the DB read-only).
 | `false_claims`, `false_claim_rate` | attempts whose worker said done (exit 0, no `GOSPLAN_BLOCKED`) and whose verdict is fail; over `verified_attempts` (null when 0) |
 | `tokens_passing`, `tokens_not_passing` | token sums of passing and of all other attempts, each `{input, output, cache_read, cache_create}`; never weighted into one number (weights are prices, which are policy) |
 | `tasks`, `tasks_passed` | tasks of the run; those that passed |
-| `interventions` | 1 if the run is a continuation, plus one per answer the operator gave (`gosplan unblock`) on the run it continues; recorded in `subset.json` (`answered`) when the continuation is created, so it never changes later and an answer carried down a chain counts once. A `subset.json` from before that field counts the copied answers whose `run` is the on-run. A run dir file that cannot be parsed drops `metrics` with a report note instead of failing the report |
+| `interventions` | one per `answer` event of the run (an answer given with `gosplan unblock` on the live run and applied in place), plus 1 if the run is a continuation and one per answer the operator gave on the ended run it continues; the latter are recorded in `subset.json` (`answered`) when the continuation is created, so they never change later and an answer carried down a chain counts once. An answer applied on a live run is counted in that run only: its `answers/<task>.json` carries an `"id"`, and a continuation that copies it does not count it again. A `subset.json` from before `answered` counts the copied answers whose `run` is the on-run and that have no `id`. A run dir file that cannot be parsed drops `metrics` with a report note instead of failing the report |
 | `waste_per_passed_task` | `tokens_not_passing / tasks_passed` per component (null when no task passed) |
 | `by_model[]` | the attempt counters and token sums per model |
 
