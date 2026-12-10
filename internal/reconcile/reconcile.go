@@ -637,6 +637,14 @@ func (r *Reconciler) processNextWorkItem(ctx context.Context) bool {
 	case res.RequeueAfter > 0:
 		r.queue.Forget(key)
 		r.queue.AddAfter(key, res.RequeueAfter)
+	case res.RequeueAfter < 0:
+		// A wait computed as deadline.Sub(now) after slow work (a
+		// transaction, a flush) is negative once the deadline has passed.
+		// The deadline is due: requeue at once. Dropping the key instead
+		// left a backed-off task with nothing to wake it, and the run idled
+		// until aborted.
+		r.queue.Forget(key)
+		r.queue.Add(key)
 	default:
 		r.queue.Forget(key)
 	}
