@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -684,6 +685,107 @@ func workerProfile(opt Options, sb *sandboxSetup, run, runDir, task string, atte
 	return p, nil
 }
 
+// scopePrefix is a scope glob's longest literal directory prefix
+// (OPERATION_STAMINA). Split on "/", it is the segments before the first
+// that holds a glob metacharacter (*, ?, [, { or \). When no segment does
+// (a literal path) it is every segment but the last: the directory that
+// holds the named file. "" is the workdir itself (README.md, **/*.go).
+func scopePrefix(glob string) string {
+	segs := strings.Split(filepath.ToSlash(glob), "/")
+	n := len(segs) - 1 // a literal path: the directory of the named file
+	for i, seg := range segs {
+		if strings.ContainsAny(seg, "*?[{\\") {
+			n = i
+			break
+		}
+	}
+	return strings.Join(segs[:n], "/")
+}
+
+// scopeWriteDir resolves prefix in the workspace, from the workdir down, one
+// segment at a time with os.Lstat, and returns the last directory it
+// reached: it stops at the first segment that is missing, is not a directory
+// or is a symlink (the bind would follow a link to wherever it points on
+// the host, and a committed symlink is worker-controlled). The nearest
+// existing ancestor stands in for a directory that does not exist yet. The
+// walk never leaves the workspace: a `..` segment stops it as well, and a
+// result outside the workdir is an error, never a bind.
+func scopeWriteDir(workdir, prefix string) string {
+	dir := workdir
+	if prefix == "" {
+		return dir
+	}
+	for _, seg := range strings.Split(prefix, "/") {
+		if seg == ".." {
+			return dir
+		}
+		next := filepath.Join(dir, seg)
+		fi, err := os.Lstat(next)
+		if err != nil || !fi.IsDir() {
+			return dir
+		}
+		dir = next
+	}
+	return dir
+}
+
+// scopeWritableDirs is what a task with these scope globs may write in its
+// workspace: all is true when the whole workspace is writable (a prefix
+// that is the workspace root), else dirs holds .git (so commits work) and
+// the scope's directories, sorted, without duplicates or a directory inside
+// another. dirs is nil when all is true.
+func scopeWritableDirs(workdir string, globs []string) (dirs []string, all bool, err error) {
+	var found []string
+	for _, g := range globs {
+		d := filepath.Clean(scopeWriteDir(workdir, scopePrefix(g)))
+		if d == filepath.Clean(workdir) {
+			return nil, true, nil
+		}
+		if !underPath(d, filepath.Clean(workdir)) {
+			return nil, false, fmt.Errorf("sandbox: scope mount: scope %q is outside the workspace %s", g, workdir)
+		}
+		found = append(found, d)
+	}
+	// .git is bound read-write by its own path: it must be a real
+	// directory, never a link the bind would follow.
+	git := filepath.Join(workdir, ".git")
+	fi, err := os.Lstat(git)
+	if err != nil {
+		return nil, false, fmt.Errorf("sandbox: scope mount: %s: %w", git, err)
+	}
+	if !fi.IsDir() {
+		return nil, false, fmt.Errorf("sandbox: scope mount: %s is not a directory", git)
+	}
+	found = append(found, git)
+	sort.Strings(found)
+	for _, d := range found {
+		if !slices.ContainsFunc(dirs, func(kept string) bool { return underPath(d, kept) }) {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs, false, nil
+}
+
+// underPath reports whether path is dir or lies below it.
+func underPath(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
+}
+
+// applyScopeMount makes the profile of a scoped worker: the workspace
+// read-only, with .git and the scope's directories bound read-write.
+// p is left as it is when the scope resolves to the whole workspace.
+func applyScopeMount(p *sandbox.Profile, workdir string, globs []string) error {
+	dirs, all, err := scopeWritableDirs(workdir, globs)
+	if err != nil {
+		return err
+	}
+	if all {
+		return nil
+	}
+	p.WorkdirRO, p.RWBinds = true, dirs
+	return nil
+}
+
 // extractProfile is the extract profile of spec §3.3: the workspace RO, a
 // new empty home, the object store RO, no network, the out dir
 // <run dir>/extract/<task>/<attempt>/ RW, no extra mounts.
@@ -806,6 +908,13 @@ func (l sandboxLauncher) Launch(ctx context.Context, req core.LaunchRequest) (co
 		_ = removeTree(p.Home)
 		return nil, err
 	}
+	// The attempt's result directory, at its host path, is the one
+	// read-write directory of the state dir in the worker's view: the only
+	// thing mounted under it, and only what the request names.
+	if v, ok := envValue(req.Env, resultFileEnv); ok && v != "" {
+		d := filepath.Dir(v)
+		p.Mounts = append(slices.Clone(p.Mounts), sandbox.Mount{Src: d, Dst: d, RW: true})
+	}
 	environ := os.Environ
 	if l.environ != nil {
 		environ = l.environ
@@ -814,7 +923,7 @@ func (l sandboxLauncher) Launch(ctx context.Context, req core.LaunchRequest) (co
 	pathEnv, _ := envValue(base, "PATH")
 	view := append(append([]sandbox.Mount(nil), p.System...), p.Mounts...)
 	set := []string{"HOME=" + sandbox.DefaultHomeDst, "PATH=" + sandbox.ViewPath(pathEnv, view)}
-	for _, n := range []string{"GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce} {
+	for _, n := range []string{"GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce, resultFileEnv} {
 		if v, ok := envValue(req.Env, n); ok {
 			set = append(set, n+"="+v)
 		}
@@ -875,10 +984,25 @@ func (h *homeHandle) Wait() core.Exit {
 // 3.a through sandboxConfig, as sandboxLauncher{next: attemptLauncher{next:
 // driver.Exec{}}}).
 func newSandboxLauncher(opt Options, sb *sandboxSetup, run, runDir string, next core.Launcher, onSource func(string)) sandboxLauncher {
+	scopes := sidecarScopes(opt.spec) // from the spec in memory: a launcher without one has none
 	l := sandboxLauncher{
 		next: next, claude: sb.claude, envNames: opt.SandboxOpts.Env, onSource: onSource,
 		profile: func(req core.LaunchRequest) (sandbox.Profile, error) {
-			return workerProfile(opt, sb, run, runDir, req.Ref.Task, req.Ref.Attempt, req.Dir)
+			p, err := workerProfile(opt, sb, run, runDir, req.Ref.Task, req.Ref.Attempt, req.Dir)
+			if err != nil {
+				return p, err
+			}
+			// Write scope by the mount (OPERATION_STAMINA): a task with a
+			// scope writes only .git and its scope's directories. Coarser
+			// than the verifier's scope gate on purpose (directories, so a
+			// file can be replaced by rename): it stops waste early, the
+			// gate stays the check.
+			if globs := scopes[req.Ref.Task]; len(globs) > 0 {
+				if err := applyScopeMount(&p, req.Dir, globs); err != nil {
+					return sandbox.Profile{}, err
+				}
+			}
+			return p, nil
 		},
 	}
 	if opt.SandboxOpts.Credential != CredentialNone {
@@ -981,7 +1105,7 @@ func DryRunSandbox(ctx context.Context, opt Options, w io.Writer) error {
 		fmt.Fprintf(w, "    %s (%s)\n", m.Dst, mode)
 	}
 	fmt.Fprintf(w, "    %s (rw, the attempt's home)\n    the workspace at its host path (rw)\n", sandbox.DefaultHomeDst)
-	names := append(append([]string{"HOME", "PATH", "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce},
+	names := append(append([]string{"HOME", "PATH", "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce, resultFileEnv},
 		sandbox.FixedEnv...), s.Env...)
 	fmt.Fprintf(w, "  env names: %s\n", strings.Join(names, " "))
 	if len(s.VerifySockets) > 0 {

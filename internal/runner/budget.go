@@ -178,3 +178,33 @@ func sidecarMaxTurns(sp *spec.Spec) map[string]int {
 	}
 	return out
 }
+
+// sidecarEffort is the per-task effort from the spec in memory ("" = no
+// key, and so no entry): the tasks that set it are the map's keys.
+func sidecarEffort(sp *spec.Spec) map[string]string {
+	out := map[string]string{}
+	if sp == nil {
+		return out
+	}
+	for _, t := range sp.Tasks {
+		if t.Effort != "" {
+			out[t.ID] = t.Effort
+		}
+	}
+	return out
+}
+
+// sidecarScopes is the per-task scope from the spec in memory. A task
+// without a scope (Scope nil) has no entry.
+func sidecarScopes(sp *spec.Spec) map[string][]string {
+	out := map[string][]string{}
+	if sp == nil {
+		return out
+	}
+	for _, t := range sp.Tasks {
+		if len(t.Scope) > 0 {
+			out[t.ID] = t.Scope
+		}
+	}
+	return out
+}

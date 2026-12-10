@@ -61,6 +61,12 @@ type Profile struct {
 	Shim      string   `json:"shim"`               // absolute path of the gosplan binary: bound RO at its host path; inner runs as <Shim> sandbox-exec -- <inner>
 	RootRO    bool     `json:"root_ro,omitempty"`  // remount the root tmpfs read-only after the binds (the profiles gosplan run builds all set it)
 	ROBinds   []string `json:"ro_binds,omitempty"` // paths inside Workdir re-bound read-only (verify: locked/protected paths)
+	// RWBinds are directories inside a read-only workdir that are bound
+	// read-write at their own path (worker: .git and the scope's directories
+	// when the task has a scope). Emitted after the workdir bind and before
+	// ROBinds, so a read-only path inside a writable directory stays
+	// read-only. Empty: the argv is what it was before the field existed.
+	RWBinds []string `json:"rw_binds,omitempty"`
 	// PassEnv names variables of the launching process's environment that
 	// reach the inside (--sandbox-verify-env: the verify and mutation
 	// profiles only). Names, never values: the value travels in the process
@@ -194,6 +200,14 @@ func validate(p Profile, inner []string) error {
 			return fmt.Errorf("sandbox: read-only bind %q is not inside the workdir %q", r, p.Workdir)
 		}
 	}
+	for _, r := range p.RWBinds {
+		if !filepath.IsAbs(r) {
+			return fmt.Errorf("sandbox: read-write bind %q is not an absolute path", r)
+		}
+		if !under(filepath.Clean(r), filepath.Clean(p.Workdir)) {
+			return fmt.Errorf("sandbox: read-write bind %q is not inside the workdir %q", r, p.Workdir)
+		}
+	}
 	if s := p.Scope; s != nil {
 		if s.SystemdRun == "" {
 			return errors.New("sandbox: scope without a systemd-run binary")
@@ -257,6 +271,9 @@ func bwrapArgv(p Profile, inner []string) []string {
 		argv = append(argv, "--ro-bind", p.Workdir, p.Workdir)
 	} else {
 		argv = append(argv, "--bind", p.Workdir, p.Workdir)
+	}
+	for _, d := range p.RWBinds {
+		argv = append(argv, "--bind", d, d)
 	}
 	for _, r := range p.ROBinds {
 		argv = append(argv, "--ro-bind", r, r)

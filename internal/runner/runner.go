@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -284,12 +285,13 @@ func workerArgv(claude, prompt, sessionID, model string, maxTurns int) []string 
 }
 
 // secretEnv reports whether an environment variable must not reach a worker.
-// GOSPLAN_RUN/GOSPLAN_TASK/GOSPLAN_ATTEMPT/GOSPLAN_ATTEMPT_NONCE are dropped too, so the
-// per-attempt values the orchestrator adds are the only ones. GOSPLAN_CLAUDE and
-// GOSPLAN_BUDGET_CONFIG are operator settings for gosplan itself, not for workers.
+// GOSPLAN_RUN/GOSPLAN_TASK/GOSPLAN_ATTEMPT/GOSPLAN_ATTEMPT_NONCE/GOSPLAN_RESULT_FILE
+// are dropped too, so the per-attempt values the orchestrator adds are the
+// only ones. GOSPLAN_CLAUDE and GOSPLAN_BUDGET_CONFIG are operator settings
+// for gosplan itself, not for workers.
 func secretEnv(name string) bool {
 	switch name {
-	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce,
+	case "GOSPLAN_RUN", "GOSPLAN_TASK", "GOSPLAN_ATTEMPT", driver.EnvNonce, resultFileEnv,
 		"GOSPLAN_CLAUDE", "GOSPLAN_BUDGET_CONFIG":
 		return true
 	}
@@ -297,7 +299,7 @@ func secretEnv(name string) bool {
 }
 
 // filterEnv returns base without any GOSPLAN_ATTEST* or NIGHTRUNNER_* variable
-// (and without GOSPLAN_RUN, GOSPLAN_TASK, GOSPLAN_ATTEMPT).
+// (and without GOSPLAN_RUN, GOSPLAN_TASK, GOSPLAN_ATTEMPT, GOSPLAN_RESULT_FILE).
 func filterEnv(base []string) []string {
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
@@ -315,6 +317,35 @@ func workerEnv(base []string, run, task string, attempt int) []string {
 	return append(filterEnv(base), "GOSPLAN_RUN="+run, "GOSPLAN_TASK="+task, "GOSPLAN_ATTEMPT="+strconv.Itoa(attempt))
 }
 
+// resultFileEnv is the variable that names the file a worker writes its
+// result to (OPERATION_STAMINA): <run dir>/results/<task>.<attempt>/
+// result.json, outside the worktree, see resultFilePath.
+const resultFileEnv = "GOSPLAN_RESULT_FILE"
+
+// resultFilePath is where attempt n of task writes its result file.
+func resultFilePath(runDir, task string, attempt int) string {
+	return filepath.Join(runDir, "results", task+"."+strconv.Itoa(attempt), "result.json")
+}
+
+// withEffort inserts `--effort effort` right after `--model <m>` in a worker
+// argv; an empty effort returns argv as it is. A pure function of its input:
+// the reconciler builds the argv twice per attempt (a preview whose hash is
+// recorded, then the launch) and refuses the attempt if the two differ.
+func withEffort(argv []string, effort string) []string {
+	if effort == "" {
+		return argv
+	}
+	out := append([]string(nil), argv...)
+	i := slices.Index(out, "--model")
+	if i < 0 || i+1 >= len(out) {
+		return out // no model flag to follow: unchanged
+	}
+	out = append(out, "", "")
+	copy(out[i+4:], out[i+2:]) // what followed --model <m> moves up by two
+	out[i+2], out[i+3] = "--effort", effort
+	return out
+}
+
 // newRunID returns a run id in the events schema form YYYYMMDD-HHMMSS-<rand4>.
 func newRunID(now time.Time) string {
 	var b [2]byte
@@ -324,12 +355,43 @@ func newRunID(now time.Time) string {
 
 // attemptLauncher wraps the real launcher. It records each attempt's argv
 // next to its stream file (<task>.<n>.argv.json) before launching. The
-// environment is not recorded.
+// environment is not recorded. It is the one launcher every worker launch
+// passes through, sandboxed or not, so it is where the attempt's result
+// directory is made ready, just before the process starts.
 type attemptLauncher struct {
 	next core.Launcher
 }
 
+// prepareResultDir makes the directory of the attempt's result file empty,
+// 0700: created when missing; a leftover (an orchestrator that died after
+// making it and before recording the launch) is removed with what it holds,
+// so the worker never finds a result file at its path at launch. The worker
+// owns that directory from here on: nothing removes it afterwards.
+func prepareResultDir(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("result file path %q is not an absolute path", path)
+	}
+	dir := filepath.Dir(path)
+	if _, err := os.Lstat(dir); err == nil {
+		if err := removeTree(dir); err != nil {
+			return fmt.Errorf("result directory %s: %w", dir, err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("result directory %s: %w", dir, err)
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("result directory %s is not a directory", dir)
+	}
+	return nil
+}
+
 func (l attemptLauncher) Launch(ctx context.Context, req core.LaunchRequest) (core.Handle, error) {
+	if path, ok := envValue(req.Env, resultFileEnv); ok && path != "" {
+		if err := prepareResultDir(path); err != nil {
+			return nil, err
+		}
+	}
 	if b, err := json.Marshal(req.Argv); err == nil {
 		_ = os.WriteFile(strings.TrimSuffix(req.StreamPath, ".stream.jsonl")+".argv.json", append(b, '\n'), 0o600)
 	}
@@ -778,7 +840,7 @@ func reportEnded(ctx context.Context, opt Options, store *state.Store, rr state.
 func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir string, key ed25519.PrivateKey, mut *sync.WaitGroup,
 	win chan<- []state.WindowObservation) reconcile.Config {
 	base := os.Environ()
-	turns := sidecarMaxTurns(sp)
+	turns, efforts := sidecarMaxTurns(sp), sidecarEffort(sp)
 	cfg := reconcile.Config{
 		Run:               run,
 		Project:           opt.Project,
@@ -845,9 +907,11 @@ func buildConfig(opt Options, sp *spec.Spec, store *state.Store, run, runDir str
 				maxTurns = n // sidecar max_turns (spec §13.1), from the spec in memory
 			}
 			return core.LaunchRequest{
-				Argv: workerArgv(opt.Claude, prompt, sessionID, model, maxTurns),
+				Argv: withEffort(workerArgv(opt.Claude, prompt, sessionID, model, maxTurns), efforts[t.ID]),
 				Dir:  p.Dir,
-				Env:  workerEnv(base, run, t.ID, ref.Attempt),
+				// workerEnv dropped an inherited GOSPLAN_RESULT_FILE
+				// (secretEnv); this attempt's own path is the only one.
+				Env: append(workerEnv(base, run, t.ID, ref.Attempt), resultFileEnv+"="+resultFilePath(runDir, t.ID, ref.Attempt)),
 			}
 		},
 		OnLine: func(ref core.AttemptRef, line []byte) {

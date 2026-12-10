@@ -100,6 +100,21 @@ func firstLine(s string) string {
 // lists. --max-turns is passed too but is not in claude's help text.
 var workerFlags = []string{"-p", "--output-format", "--verbose", "--permission-mode", "--session-id", "--model"}
 
+// effortTasks are the ids of the tasks whose sidecar sets effort, in spec
+// order.
+func effortTasks(sp *spec.Spec) []string {
+	var ids []string
+	if sp == nil {
+		return ids
+	}
+	for _, t := range sp.Tasks {
+		if t.Effort != "" {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
+}
+
 // Preflight checks, in a few seconds, what otherwise surfaces hours later as
 // failed attempts: the claude binary and its flags, every verify gate's
 // commands on PATH, and free disk (refused under the floor, warned under twice it). It returns one line per problem, plus
@@ -136,6 +151,12 @@ func Preflight(ctx context.Context, opt Options, base string) (problems, notes [
 			}
 			if len(missing) > 0 {
 				problems = append(problems, fmt.Sprintf("claude: %s (%s) does not list %s; it is too old for gosplan", path, firstLine(v), strings.Join(missing, " ")))
+			}
+			// The sidecar effort is passed as --effort, so only a task that
+			// sets it makes the flag required: an older Claude Code stays
+			// usable for a spec that asks none.
+			if ids := effortTasks(opt.spec); len(ids) > 0 && !strings.Contains(help, "--effort") {
+				problems = append(problems, fmt.Sprintf("claude: %s (%s) does not list --effort, which %s set (sidecar effort)", path, firstLine(v), strings.Join(ids, ", ")))
 			}
 		}
 	}
