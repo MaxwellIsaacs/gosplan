@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/MaxwellIsaacs/gosplan/internal/resources"
 	"github.com/MaxwellIsaacs/gosplan/internal/sandbox"
 )
 
@@ -56,6 +61,12 @@ func runCommand(ctx context.Context, dir string, env []string, shell string, tim
 // runs shell unsandboxed, otherwise inside a copy of *tmpl (sandboxedCommand).
 // runCommand passes the process-wide template; RunGates passes its own.
 func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []string, shell string, timeout time.Duration, outPath string, roBinds []string) cmdOutcome {
+	return runCommandGate(ctx, tmpl, gateFromLog(outPath), dir, env, shell, timeout, outPath, roBinds)
+}
+
+// runCommandGate is runCommandIn with the gate's name (as the verdict names
+// it, "cmd:test") for the peak record beside outPath.
+func runCommandGate(ctx context.Context, tmpl *sandbox.Profile, gate, dir string, env []string, shell string, timeout time.Duration, outPath string, roBinds []string) cmdOutcome {
 	out, err := os.Create(outPath)
 	if err != nil {
 		return cmdOutcome{ExitCode: -1, Err: err}
@@ -63,6 +74,7 @@ func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []
 	defer out.Close()
 
 	var cmd *exec.Cmd
+	unit := ""
 	startR := -1 // read end of the start-byte pipe; -1 = unsandboxed
 	if tmpl != nil {
 		var w *os.File
@@ -73,6 +85,9 @@ func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []
 		}
 		defer syscall.Close(startR)
 		defer w.Close()
+		if tmpl.Scope != nil {
+			unit = scopeUnit(tmpl.Scope.Unit, outPath)
+		}
 	} else {
 		cmd = exec.Command("bash", "-c", shell)
 		cmd.Dir = dir
@@ -97,6 +112,16 @@ func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []
 	}
 	pgid := cmd.Process.Pid
 
+	var cg *cgroupSampler
+	stopSampling := func() {}
+	if unit != "" {
+		cg = &cgroupSampler{pid: pgid, unit: unit}
+		stop := make(chan struct{})
+		var once sync.Once
+		stopSampling = func() { once.Do(func() { close(stop) }) }
+		go cg.run(stop)
+	}
+
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
@@ -106,16 +131,19 @@ func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []
 	res := cmdOutcome{}
 	select {
 	case err := <-done:
+		stopSampling()
 		res = finish(cmd, err, start)
 	case <-timer.C:
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		err := <-done
+		stopSampling()
 		res = finish(cmd, err, start)
 		res.TimedOut = true
 		res.ExitCode = -1
 	case <-ctx.Done():
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		err := <-done
+		stopSampling()
 		res = finish(cmd, err, start)
 		res.Interrupted = true
 		res.ExitCode = -1
@@ -135,7 +163,183 @@ func runCommandIn(ctx context.Context, tmpl *sandbox.Profile, dir string, env []
 		res.Err = nil
 		res.SandboxErr = fmt.Errorf("sandbox did not start the command: %s", firstLine(outPath))
 	}
+	if res.Err == nil && res.SandboxErr == nil && !res.Interrupted {
+		recordPeak(gate, shell, res, cmd, cg, filepath.Join(filepath.Dir(outPath), resources.PeaksFile))
+	}
 	return res
+}
+
+// peakStderr receives the notes of the measuring (never the gate's output).
+var peakStderr io.Writer = os.Stderr
+
+// procRoot and cgroupRoot are the /proc and cgroup v2 mounts (variables for tests).
+var (
+	procRoot   = "/proc"
+	cgroupRoot = "/sys/fs/cgroup"
+)
+
+const (
+	peakSampleFirst = 50 * time.Millisecond // until the scope's cgroup is seen
+	peakSampleEvery = time.Second           // from then on
+	rusageKB        = 1024                  // ru_maxrss is in kilobytes on Linux
+)
+
+// scopeUnit is the systemd unit name of one command's scope.
+func scopeUnit(base, outPath string) string {
+	return base + "-" + sanitize(filepath.Base(outPath))
+}
+
+var sanitizedCustom = regexp.MustCompile(`^custom_([0-9]+)_$`)
+
+// gateFromLog derives the verdict's gate name ("cmd:test") from a log path
+// made by logPathFor.
+func gateFromLog(outPath string) string {
+	name, ok := strings.CutSuffix(filepath.Base(outPath), ".log")
+	if ok {
+		if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		if m := sanitizedCustom.FindStringSubmatch(name); m != nil {
+			name = "custom[" + m[1] + "]"
+		}
+	}
+	return "cmd:" + name
+}
+
+// cgroupSampler follows the peak of the command's systemd scope.
+type cgroupSampler struct {
+	pid  int
+	unit string
+
+	mu   sync.Mutex
+	path string // memory.peak file of the last accepted cgroup
+	peak int64
+	have bool
+	why  error // why the last sample failed
+}
+
+func (c *cgroupSampler) run(stop <-chan struct{}) {
+	for {
+		c.sample()
+		d := peakSampleFirst
+		c.mu.Lock()
+		if c.path != "" {
+			d = peakSampleEvery
+		}
+		c.mu.Unlock()
+		select {
+		case <-stop:
+			return
+		case <-time.After(d):
+		}
+	}
+}
+
+// sample reads the command's cgroup and keeps the largest memory.peak.
+func (c *cgroupSampler) sample() {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(c.pid), "cgroup"))
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	cg := ""
+	for _, l := range strings.Split(string(b), "\n") {
+		if p, ok := strings.CutPrefix(l, "0::"); ok {
+			cg = strings.TrimSpace(p)
+		}
+	}
+	if cg == "" {
+		c.fail(errors.New("no cgroup v2 line in /proc/<pid>/cgroup"))
+		return
+	}
+	if filepath.Base(cg) != c.unit+".scope" {
+		c.fail(fmt.Errorf("process is in %s, not in %s.scope", cg, c.unit))
+		return
+	}
+	c.read(filepath.Join(cgroupRoot, cg, "memory.peak"))
+}
+
+func (c *cgroupSampler) read(file string) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	c.mu.Lock()
+	c.path = file
+	c.have = true
+	if v > c.peak {
+		c.peak = v
+	}
+	c.mu.Unlock()
+}
+
+func (c *cgroupSampler) fail(err error) {
+	c.mu.Lock()
+	c.why = err
+	c.mu.Unlock()
+}
+
+// final reads the last accepted cgroup once more (it is gone if the scope
+// was already collected) and returns the largest value.
+func (c *cgroupSampler) final() (int64, error) {
+	c.mu.Lock()
+	path := c.path
+	c.mu.Unlock()
+	if path != "" {
+		c.read(path)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.have {
+		return c.peak, nil
+	}
+	if c.why == nil {
+		return 0, errors.New("no sample taken")
+	}
+	return 0, c.why
+}
+
+// recordPeak appends the command's peak to peaksPath. It never fails the
+// gate: a problem is one note on peakStderr.
+func recordPeak(gate, shell string, res cmdOutcome, cmd *exec.Cmd, cg *cgroupSampler, peaksPath string) {
+	rec := resources.Peak{
+		Schema:     resources.PeakSchema,
+		TS:         time.Now().UTC().Format(time.RFC3339),
+		Gate:       gate,
+		CmdSHA256:  resources.CmdSHA256(shell),
+		ExitCode:   res.ExitCode,
+		TimedOut:   res.TimedOut,
+		DurationMS: res.Duration.Milliseconds(),
+	}
+	if cg != nil {
+		if v, err := cg.final(); err == nil {
+			rec.PeakBytes, rec.Source = v, "cgroup"
+		} else {
+			if _, serr := os.Stat(cgroupRoot); serr == nil {
+				fmt.Fprintf(peakStderr, "gosplan: peak memory of %s: cgroup not readable (%v), recorded rusage\n", gate, err)
+			}
+		}
+	}
+	if rec.Source == "" {
+		var ru *syscall.Rusage
+		if cmd.ProcessState != nil {
+			ru, _ = cmd.ProcessState.SysUsage().(*syscall.Rusage)
+		}
+		if ru == nil {
+			fmt.Fprintf(peakStderr, "gosplan: peak memory of %s not recorded: no resource usage of the command\n", gate)
+			return
+		}
+		rec.PeakBytes, rec.Source, rec.LowerBound = int64(ru.Maxrss)*rusageKB, "rusage", true
+	}
+	if err := resources.AppendPeaks(peaksPath, rec); err != nil {
+		fmt.Fprintf(peakStderr, "gosplan: peak memory of %s not recorded: %v\n", gate, err)
+	}
 }
 
 // sandboxedCommand builds the command that runs shell inside tmpl with dir
@@ -150,7 +354,7 @@ func sandboxedCommand(tmpl sandbox.Profile, dir string, env []string, shell, out
 	p.ROBinds = roBinds
 	if tmpl.Scope != nil {
 		sc := *tmpl.Scope
-		sc.Unit += "-" + sanitize(filepath.Base(outPath))
+		sc.Unit = scopeUnit(sc.Unit, outPath)
 		p.Scope = &sc
 	}
 	view := append(append([]sandbox.Mount{}, p.System...), p.Mounts...)

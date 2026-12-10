@@ -186,7 +186,7 @@ func RunGates(ctx context.Context, project gitx.Repo, commit string, cmds []Comm
 			dir, env = t, commandEnv(h)
 			roBinds = readOnlyPaths(t, roGlobs)
 		}
-		r := runCommandIn(ctx, tmpl, dir, env, c.Shell, capOf(c.Timeout), logPath, roBinds)
+		r := runCommandGate(ctx, tmpl, "cmd:"+c.Name, dir, env, c.Shell, capOf(c.Timeout), logPath, roBinds)
 		cleanup()
 		switch {
 		case r.Interrupted:
