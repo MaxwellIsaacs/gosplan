@@ -97,7 +97,7 @@ func (p *credPark) ready(now time.Time) (bool, time.Time, string) {
 			// recheck: say each distinct failure once, not every minute.
 			if err != nil && err.Error() != p.lastRefErr && p.ctx.Err() == nil {
 				p.lastRefErr = err.Error()
-				fmt.Fprintf(p.stderr, "gosplan run: %v (still waiting; the run does not end by itself)\n", err)
+				fmt.Fprintf(p.stderr, "gosplan run: %v (still waiting; the run ends by itself after --max-park)\n", err)
 			}
 			p.mu.Unlock()
 		}()

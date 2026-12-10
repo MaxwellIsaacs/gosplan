@@ -141,7 +141,7 @@ func nightConfig(opt Options, sp *spec.Spec) reconcile.NightConfig {
 		StateDir:    opt.StateDir,
 		VerifySlots: n.VerifySlots, MemReserve: n.MemReserve, MemQuantile: n.MemQuantile, ProgressTimeout: n.ProgressTimeout,
 		DiskSoftFloor: n.DiskSoftFloor, InfraBackoffBase: n.InfraBackoffBase, InfraBackoffCap: n.InfraBackoffCap,
-		InfraBudget: n.InfraBudget, MaxPark: n.MaxPark,
+		InfraBudget: n.InfraBudget, MaxPark: n.MaxPark, Stderr: opt.Stderr,
 		AnswerWait: n.AnswerWait, AnswerWaitRule: n.AnswerWaitRule, AnswerWaitKind: n.AnswerWaitKind,
 	}
 	if sp != nil {

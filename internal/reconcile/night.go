@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"io"
 	"strings"
 	"time"
 )
@@ -29,6 +30,9 @@ type NightConfig struct {
 	InfraBackoffCap  time.Duration // longest backoff
 	InfraBudget      int           // consecutive infrastructure failures that halt the run; 0 = Config.MaxInfraFailures
 	MaxPark          time.Duration // a disk, memory or credential park this long halts the run; 0 = never
+
+	// Stderr receives the operator lines of parks (nil = os.Stderr).
+	Stderr io.Writer
 
 	// Answers on a live run. AnswerWait is the run-wide wait (0 = a blocked
 	// task ends the run as before); AnswerWaitKind overrides it per block

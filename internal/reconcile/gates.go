@@ -362,6 +362,10 @@ func (r *Reconciler) mergeGate(ctx context.Context, snap *memState, t state.Task
 			g.mu.Unlock()
 			return false, wait, nil
 		}
+		if w, held := r.parkGate(stopsGates, r.cfg.Now()); held { // parkGate takes only the park table's leaf lock
+			g.mu.Unlock()
+			return false, Result{RequeueAfter: w}, nil
+		}
 		e = r.startGateLocked(ctx, base, tree, gateWhy{Task: t.ID, Deps: append([]string{}, t.Deps...)})
 		e.waiters[t.ID] = true
 		g.waiting[t.ID] = tree
@@ -420,7 +424,19 @@ func (r *Reconciler) gateBlocking(ctx context.Context, commit, tree string, why 
 	g := r.gates
 	g.mu.Lock()
 	e := g.lookup(tree, r.cfg.Now())
-	if e == nil {
+	for e == nil {
+		if _, held := r.parkGate(stopsGates, r.cfg.Now()); held {
+			// A park stops gate runs: wait for it without holding g.mu.
+			g.mu.Unlock()
+			select {
+			case <-time.After(pollInterval):
+			case <-ctx.Done():
+				return nil, fmt.Errorf("interrupted: %w", ctx.Err())
+			}
+			g.mu.Lock()
+			e = g.lookup(tree, r.cfg.Now())
+			continue
+		}
 		e = r.startGateLocked(ctx, commit, tree, why)
 	}
 	g.mu.Unlock()
