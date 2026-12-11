@@ -19,8 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # The flags from docs/docker.md, plus apparmor=unconfined: the runner
-      # has AppArmor, and Docker's docker-default profile denies mount.
+      # The flags from docs/docker.md (apparmor=unconfined: the runner has
+      # AppArmor, and Docker's docker-default profile denies mount).
       RUN_FLAGS: >-
         --cap-drop ALL
         --device /dev/net/tun
@@ -36,6 +36,32 @@ jobs:
         run: docker build -t gosplan .
       - name: Smoke test
         run: docker run --rm gosplan gosplan version
+      # On the runner's stock AppArmor policy (Ubuntu 24.04:
+      # kernel.apparmor_restrict_unprivileged_userns=1), before the teardown
+      # below. Informational until docker/apparmor-gosplan has passed here:
+      # then drop continue-on-error and make apparmor=gosplan the documented
+      # default (docs/docker.md, "AppArmor").
+      - name: Sandbox under docker/apparmor-gosplan (stock AppArmor policy)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+          test "$(stat -c %a /dev/net/tun)" = 666 || sudo chmod 0666 /dev/net/tun
+          sudo apparmor_parser -r -W docker/apparmor-gosplan
+          docker run --rm ${RUN_FLAGS/apparmor=unconfined/apparmor=gosplan} gosplan gosplan-demo
+          docker run --rm ${RUN_FLAGS/apparmor=unconfined/apparmor=gosplan} \
+            -v "$PWD/docker/ci-pasta-probe.sh:/usr/local/share/gosplan/ci-pasta-probe.sh:ro" \
+            gosplan timeout 120 sh /usr/local/share/gosplan/ci-pasta-probe.sh
+      - name: gosplan-demo names the userns sysctl (stock AppArmor policy)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if docker run --rm $RUN_FLAGS gosplan gosplan-demo 2>"$RUNNER_TEMP/demo.err"; then
+            echo "expected the demo to fail under apparmor=unconfined with the restriction on" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/demo.err"
+          grep -q 'apparmor_restrict_unprivileged_userns=0' "$RUNNER_TEMP/demo.err"
       - name: Let the sandbox start on the runner
         run: |
           # As in ci.yml: Ubuntu's AppArmor policy denies unprivileged user

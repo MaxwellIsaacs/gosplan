@@ -22,7 +22,7 @@
 # to the host's own passt profile.
 #
 # UNTESTED on an AppArmor host when written: it parses (apparmor_parser -Q,
-# AppArmor 4.0.1).
+# AppArmor 4.0.1) and CI runs the demo under it (.github/workflows/docker.yml).
 #
 #   sudo apparmor_parser -r -W docker/apparmor-gosplan
 #   docker run ... --security-opt apparmor=gosplan gosplan gosplan-demo

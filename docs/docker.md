@@ -126,8 +126,9 @@ if the profile is not loaded.
 
 **Untested.** The profile parses (`apparmor_parser -Q`, AppArmor 4.0.1), but
 when it was written no AppArmor host was at hand to run the sandbox under it.
-Until it has run the sandbox on an AppArmor host, the documented default
-stays `apparmor=unconfined`. If the profile does not work for you,
+CI runs `gosplan-demo` and the pasta probe under it on the GitHub runner, as
+an informational step (see [CI](#ci)); until that has passed, the documented
+default stays `apparmor=unconfined`. If the profile does not work for you,
 fall back to `apparmor=unconfined` and read its cost in the table above.
 
 ## Check the flags: the tamper demo
@@ -218,13 +219,19 @@ accepted and ignored on a host without AppArmor):
 Not tested: a full `gosplan run` with the real `claude` (it needs a
 credential), outbound HTTPS from a worker, arm64, rootless Docker, Podman,
 SELinux hosts, AppArmor hosts other than CI's runner, and
-`docker/apparmor-gosplan` on any AppArmor host.
+`docker/apparmor-gosplan` anywhere until CI's step passes.
 
 ## CI
 
 [.github/workflows/docker.yml](../.github/workflows/docker.yml) builds the
-image on every push to `main` and every pull request, then runs, with the
-flags above (the runner has AppArmor):
+image on every push to `main` and every pull request. On the runner's stock
+AppArmor policy (`kernel.apparmor_restrict_unprivileged_userns=1`) it first
+loads [docker/apparmor-gosplan](../docker/apparmor-gosplan) and runs
+`gosplan-demo` and the pasta probe under `apparmor=gosplan`, and checks that
+`gosplan-demo` under `apparmor=unconfined` names the sysctl. That step may
+fail without failing the job until the profile is known to work. Then, with
+the restriction off and the host's AppArmor profiles unloaded (as in
+`ci.yml`), it runs with the flags above:
 
 - `gosplan-demo`: the sandbox with `--sandbox-net none`;
 - [docker/ci-pasta-probe.sh](../docker/ci-pasta-probe.sh): a dry run with
