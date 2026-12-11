@@ -21,7 +21,7 @@ kills, and a halt ends the run.
 | `disk` | free space under `--disk-soft-floor` | workers, verifies, merge and tip gate runs | free space back at the soft floor |
 | `infrastructure` | the k-th failed launch in a row, k below `--infra-budget` | worker starts | its `until`: `min(--infra-backoff-base x 2^(k-1), --infra-backoff-cap)` after the begin |
 | `verifier` | the k-th could-not-verify result, k below `--max-verify-errors` | verifies, merge and tip gate runs | its `until`, the same backoff |
-| `memory` | memory admission refuses a start (see Admission) | the refused start | the next start admission takes |
+| `memory` | memory admission refuses a start (see Admission) | the refused start (the run-level park is rechecked every poll) | no start is waiting for memory any more |
 | `answer` | a blocked task whose answer wait is above 0 (see The answer loop) | nothing (it holds the run open) | the answer, or its deadline |
 
 Every park is a `park` event in the run's log, with a `kind`, a `state`

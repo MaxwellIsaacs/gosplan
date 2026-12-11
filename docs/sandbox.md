@@ -352,7 +352,8 @@ message, `sandbox.json` or the report; only its source
 
 The worker's environment inside is exactly: `HOME=/home/worker`, `PATH` (above),
 `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM` and `TZ` when set in yours;
-`GOSPLAN_RUN`, `GOSPLAN_TASK`, `GOSPLAN_ATTEMPT`, `GOSPLAN_ATTEMPT_NONCE`; each
+`GOSPLAN_RUN`, `GOSPLAN_TASK`, `GOSPLAN_ATTEMPT`, `GOSPLAN_ATTEMPT_NONCE`,
+`GOSPLAN_RESULT_FILE` (see [The workspace](#the-workspace)); each
 name given with `--sandbox-env NAME` (repeatable, when set); and the one
 credential variable. Not `TMPDIR`, `XDG_*`, `SSH_AUTH_SOCK`, `DISPLAY`,
 `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `CLAUDE_CONFIG_DIR`,

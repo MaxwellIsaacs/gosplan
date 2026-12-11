@@ -617,6 +617,20 @@ func (r *Reconciler) isMine(ref core.AttemptRef) bool {
 	return r.mine[ref.AttemptID]
 }
 
+// requeueNow is a RequeueAfter that processNextWorkItem takes as "due:
+// requeue at once" (any negative value is).
+const requeueNow = time.Duration(-1)
+
+// requeueAt asks for the key again at at. A deadline that is already due,
+// exactly now included, requeues at once: a zero RequeueAfter means "done"
+// and would drop the key, leaving the task with nothing to wake it.
+func requeueAt(at, now time.Time) Result {
+	if d := at.Sub(now); d > 0 {
+		return Result{RequeueAfter: d}
+	}
+	return Result{RequeueAfter: requeueNow}
+}
+
 // processNextWorkItem handles one key with the controller-runtime contract.
 // It returns false once the queue is shut down and drained.
 func (r *Reconciler) processNextWorkItem(ctx context.Context) bool {
@@ -940,7 +954,7 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 		if err := r.afterStep(ctx); err != nil {
 			return Result{}, err
 		}
-		return Result{RequeueAfter: adm.NotBefore.Sub(r.cfg.Now())}, nil
+		return requeueAt(adm.NotBefore, r.cfg.Now()), nil
 	}
 	if infraBlocked || promptBlocked {
 		r.addPending(snap, t.ID)
@@ -1909,7 +1923,7 @@ func (r *Reconciler) reconcileVerifying(ctx context.Context, snap *memState, t s
 		return Result{}, errHalted
 	}
 	if retryVerify {
-		return Result{RequeueAfter: retryAt.Sub(r.cfg.Now())}, r.afterStep(ctx)
+		return requeueAt(retryAt, r.cfg.Now()), r.afterStep(ctx)
 	}
 	r.addPending(snap, t.ID)
 	return Result{}, r.afterStep(ctx)
