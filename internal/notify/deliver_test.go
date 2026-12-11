@@ -186,7 +186,7 @@ func TestNotifyFinishBounded(t *testing.T) {
 	// The lines are written while the first delivery hangs: a slow command delays no line.
 	f.look()
 	eqList(t, "notify.jsonl while a delivery hangs", f.kinds(), []string{KindTaskBlocked, KindTaskBlocked, KindRunFinished})
-	if !eventually(func() bool { return len(strings.Fields(readFile(t, pids))) == 1 }) {
+	if !eventually(func() bool { b, _ := os.ReadFile(pids); return len(strings.Fields(string(b))) == 1 }) {
 		t.Fatal("the command did not start within 10s")
 	}
 

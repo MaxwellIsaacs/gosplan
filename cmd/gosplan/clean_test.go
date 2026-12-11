@@ -76,8 +76,11 @@ func TestRunE2EClean(t *testing.T) {
 		t.Error("2.b failed, but its node_modules was swept")
 	}
 
+	// clean also sweeps stale exports in the temp dir: give it an empty one,
+	// or the host's own /tmp leftovers change its counts (and get deleted).
+	tmp := t.TempDir()
 	clean := func(args ...string) runResult {
-		return f.exec(nil, append([]string{"clean", "--state-dir", f.state}, args...)...)
+		return f.exec([]string{"TMPDIR=" + tmp}, append([]string{"clean", "--state-dir", f.state}, args...)...)
 	}
 	before := cleanFingerprint(t, f)
 	passed := []string{"1.a", "2.a", "2.c"}
