@@ -546,12 +546,15 @@ func (n *Notifier) emit(rec *Record) {
 		return
 	}
 	line = append(line, '\n')
+	// After a torn tail the line starts on a line of its own in the file;
+	// the notify command gets the line alone, never the padding.
+	out := line
 	if n.pad {
-		line = append([]byte{'\n'}, line...)
+		out = append([]byte{'\n'}, line...)
 	}
 	f, err := os.OpenFile(n.cfg.NotifyPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err == nil {
-		_, err = f.Write(line)
+		_, err = f.Write(out)
 		if err == nil {
 			err = f.Sync()
 		}

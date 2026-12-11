@@ -2018,7 +2018,8 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	// Answers on a live run: apply the inbox and derive the answer parks
 	// before the snapshot, so a task the inbox just made pending is not
 	// seen as blocked by the rest of this poll.
-	if err := r.answerTick(ctx); errors.Is(err, errHalted) {
+	answerNow := r.cfg.Now()
+	if err := r.answerTick(ctx, answerNow); errors.Is(err, errHalted) {
 		return Result{}, nil
 	} else if err != nil {
 		return Result{}, err
@@ -2062,7 +2063,7 @@ func (r *Reconciler) reconcileRun(ctx context.Context) (Result, error) {
 	// still ahead keeps the run open (its descendants stay pending); a
 	// budget halt is never delayed.
 	if bhalt.Kind == "" {
-		if wait, err := r.answerPending(ctx, snap); err != nil {
+		if wait, err := r.answerPending(ctx, snap, answerNow); err != nil {
 			return Result{}, err
 		} else if wait {
 			return Result{RequeueAfter: pollInterval}, nil

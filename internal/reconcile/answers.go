@@ -135,7 +135,7 @@ func (r *Reconciler) appliedAnswers(ctx context.Context) (map[string]bool, error
 // answerTick is the run key's answer step: apply the inbox, then begin the
 // answer park of each blocked task that has a wait still open and end the
 // ones whose deadline passed.
-func (r *Reconciler) answerTick(ctx context.Context) error {
+func (r *Reconciler) answerTick(ctx context.Context, now time.Time) error {
 	if err := r.applyInbox(ctx); err != nil {
 		return err
 	}
@@ -149,7 +149,6 @@ func (r *Reconciler) answerTick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := r.cfg.Now()
 	for _, w := range waits {
 		if p, open := r.openPark(events.ParkAnswer, w.Task); open {
 			if !p.Until.After(now) {
@@ -169,14 +168,17 @@ func (r *Reconciler) answerTick(ctx context.Context) error {
 	return nil
 }
 
+// answerTick and answerPending take the same now, read once per run-key
+// poll: with two clock reads a deadline could pass between them, and the
+// run would end with the answer park still open (no `end`).
+//
 // answerPending reports whether some blocked task of snap still has a
 // deadline in the future, so the run must not end yet.
-func (r *Reconciler) answerPending(ctx context.Context, snap *memState) (bool, error) {
+func (r *Reconciler) answerPending(ctx context.Context, snap *memState, now time.Time) (bool, error) {
 	waits, err := r.answerWaits(ctx, snap)
 	if err != nil {
 		return false, err
 	}
-	now := r.cfg.Now()
 	for _, w := range waits {
 		if w.Deadline.After(now) {
 			return true, nil

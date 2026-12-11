@@ -37,8 +37,6 @@ func (n *Notifier) deliver(d delivery) {
 	cmd.Stdin = bytes.NewReader(d.line)
 	// Its own process group, so that a child it left is killed with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// Real time, whatever clock the notifier is tested with: a command runs in it.
-	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		n.warn("%s: %v", prog, err)
 		return
@@ -50,10 +48,9 @@ func (n *Notifier) deliver(d delivery) {
 		kill = time.AfterFunc(n.cfg.NotifyTimeout, func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 	}
 	err := <-waited
-	if kill != nil {
-		kill.Stop()
-	}
-	if kill != nil && time.Since(started) >= n.cfg.NotifyTimeout {
+	// Stopped only if the kill timer fired: a command that exits on its own
+	// just under the timeout, or a wall clock that jumps, is not "stopped".
+	if kill != nil && !kill.Stop() {
 		// The group was killed and Wait has returned.
 		n.warn("%s: stopped after %s (--notify-timeout)", prog, n.cfg.NotifyTimeout)
 		return
