@@ -1,0 +1,35 @@
+#!/bin/sh
+# Run the tamper demo (scripts/demo-tamper.sh) against the binaries baked into
+# this image. Its scenarios 2 and 3 run the real bubblewrap sandbox, so a
+# passing demo means this container's run flags are enough for gosplan run.
+if ! bwrap --ro-bind / / --unshare-user --unshare-pid --unshare-ipc --unshare-uts \
+	--unshare-cgroup --proc /proc --dev /dev true 2>/tmp/bwrap-check.err; then
+	echo "gosplan-demo: bubblewrap cannot start in this container:" >&2
+	sed 's/^/  /' /tmp/bwrap-check.err >&2
+	# The AppArmor label of this container, when the host has AppArmor.
+	label=$(cat /proc/self/attr/apparmor/current 2>/dev/null || cat /proc/self/attr/current 2>/dev/null) || label=
+	restrict=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) || restrict=
+	case $label in
+	docker-default*)
+		echo "gosplan-demo: Docker's docker-default AppArmor profile denies mount: add" >&2
+		echo "  --security-opt apparmor=unconfined, or --security-opt apparmor=gosplan" >&2
+		echo "  after loading docker/apparmor-gosplan (docs/docker.md, \"AppArmor\")" >&2
+		;;
+	unconfined*)
+		if [ "$restrict" = 1 ]; then
+			echo "gosplan-demo: the host has kernel.apparmor_restrict_unprivileged_userns=1" >&2
+			echo "  (Ubuntu 23.10 and later), which denies user namespaces to unconfined" >&2
+			echo "  containers. Either run with --security-opt apparmor=gosplan after" >&2
+			echo "  loading docker/apparmor-gosplan, or turn the restriction off on the host" >&2
+			echo "  for every program there: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" >&2
+			echo "  (docs/docker.md, \"AppArmor\")" >&2
+		fi
+		;;
+	esac
+	echo "gosplan-demo: run it with the flags in docs/docker.md (seccomp profile, systempaths=unconfined, AppArmor)" >&2
+	exit 2
+fi
+if [ "$(id -u)" = 0 ]; then
+	echo "gosplan-demo: running as root: scenario 2 then reports a false failure (docs/docker.md)" >&2
+fi
+exec bash /usr/local/share/gosplan/demo-tamper.sh "$@"

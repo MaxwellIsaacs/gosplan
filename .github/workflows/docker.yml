@@ -1,0 +1,90 @@
+name: Docker
+
+# Builds the image and runs the worker sandbox inside it with the run flags
+# from docs/docker.md, so a change that breaks gosplan in a container (a new
+# syscall the seccomp profile denies, a new tool missing from the image, a
+# Go version above GO_IMAGE) fails here and not for a user.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The flags from docs/docker.md (apparmor=unconfined: the runner has
+      # AppArmor, and Docker's docker-default profile denies mount).
+      RUN_FLAGS: >-
+        --cap-drop ALL
+        --device /dev/net/tun
+        --security-opt seccomp=docker/seccomp-gosplan.json
+        --security-opt systempaths=unconfined
+        --security-opt apparmor=unconfined
+    steps:
+      - uses: actions/checkout@v4
+      # Build before the AppArmor teardown below: BuildKit runs the Dockerfile
+      # frontend and each RUN under Docker's docker-default profile, which
+      # aa-teardown unloads.
+      - name: Build the image
+        run: docker build -t gosplan .
+      - name: Smoke test
+        run: docker run --rm gosplan gosplan version
+      # On the runner's stock AppArmor policy (Ubuntu 24.04:
+      # kernel.apparmor_restrict_unprivileged_userns=1), before the teardown
+      # below. Informational until docker/apparmor-gosplan has passed here:
+      # then drop continue-on-error and make apparmor=gosplan the documented
+      # default (docs/docker.md, "AppArmor").
+      - name: Sandbox under docker/apparmor-gosplan (stock AppArmor policy)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+          test "$(stat -c %a /dev/net/tun)" = 666 || sudo chmod 0666 /dev/net/tun
+          sudo apparmor_parser -r -W docker/apparmor-gosplan
+          docker run --rm ${RUN_FLAGS/apparmor=unconfined/apparmor=gosplan} gosplan gosplan-demo
+          docker run --rm ${RUN_FLAGS/apparmor=unconfined/apparmor=gosplan} \
+            -v "$PWD/docker/ci-pasta-probe.sh:/usr/local/share/gosplan/ci-pasta-probe.sh:ro" \
+            gosplan timeout 120 sh /usr/local/share/gosplan/ci-pasta-probe.sh
+      - name: gosplan-demo names the userns sysctl (stock AppArmor policy)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if docker run --rm $RUN_FLAGS gosplan gosplan-demo 2>"$RUNNER_TEMP/demo.err"; then
+            echo "expected the demo to fail under apparmor=unconfined with the restriction on" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/demo.err"
+          grep -q 'apparmor_restrict_unprivileged_userns=0' "$RUNNER_TEMP/demo.err"
+      - name: Let the sandbox start on the runner
+        run: |
+          # As in ci.yml: Ubuntu's AppArmor policy denies unprivileged user
+          # namespaces (bwrap, pasta need them) and confines pasta, and
+          # containers share the host kernel's policy.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo aa-teardown >/dev/null 2>&1 || true
+          # pasta in the container opens the host's /dev/net/tun as uid 1000.
+          ls -l /dev/net/tun
+          test "$(stat -c %a /dev/net/tun)" = 666 || sudo chmod 0666 /dev/net/tun
+      - name: Tamper demo in the container (sandbox on, network none)
+        timeout-minutes: 5
+        run: docker run --rm $RUN_FLAGS gosplan gosplan-demo
+      - name: Sandbox probe in the container (network pasta)
+        timeout-minutes: 5
+        # timeout: without a usable /dev/net/tun the probe waits on pasta
+        # instead of refusing.
+        run: |
+          docker run --rm $RUN_FLAGS \
+            -v "$PWD/docker/ci-pasta-probe.sh:/usr/local/share/gosplan/ci-pasta-probe.sh:ro" \
+            gosplan timeout 120 sh /usr/local/share/gosplan/ci-pasta-probe.sh
+      - name: Seccomp profile is generated from Docker's default
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/default.json" \
+            https://raw.githubusercontent.com/moby/profiles/refs/tags/seccomp/v0.3.0/seccomp/default.json
+          python3 docker/gen-seccomp.py "$RUNNER_TEMP/default.json" | diff -u docker/seccomp-gosplan.json -

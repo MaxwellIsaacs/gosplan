@@ -1,0 +1,99 @@
+# AppArmor profile "gosplan": Docker's docker-default (moby/profiles
+# apparmor/template.go, main as of 2026-12) with exactly these changes, so the
+# worker sandbox (bubblewrap, pasta) starts in the container:
+#
+# - mount and pivot_root are allowed (docker-default: deny mount, and no
+#   pivot_root rule). bwrap mounts tmpfs, proc and bind mounts, remounts them
+#   read-only and pivots into the worker's root; pasta joins and sets up its
+#   namespaces. The kernel still allows a mount only to a process with
+#   CAP_SYS_ADMIN over the mount namespace's user namespace: the container
+#   runs as uid 1000 with no capabilities, so it can mount only inside the
+#   user namespaces bwrap and pasta create. Not narrowed to bwrap's mount
+#   types and flags: an untested narrower rule would break bwrap first.
+# - /proc/sys/net/** may be written (docker-default: denied with the rest of
+#   /proc/sys outside kernel/shm*). pasta writes ping_group_range in the
+#   network namespace it creates; the container's own network namespace stays
+#   owned by the host, so uid 1000 cannot change its sysctls.
+#
+# abi 3.0, as Docker uses: this profile does not mediate user namespaces, so
+# a container confined by it is not subject to Ubuntu's
+# kernel.apparmor_restrict_unprivileged_userns (that applies to unconfined
+# processes), and pasta and bwrap stay in this profile instead of attaching
+# to the host's own passt profile.
+#
+# UNTESTED on an AppArmor host when written: it parses (apparmor_parser -Q,
+# AppArmor 4.0.1) and CI runs the demo under it (.github/workflows/docker.yml).
+#
+#   sudo apparmor_parser -r -W docker/apparmor-gosplan
+#   docker run ... --security-opt apparmor=gosplan gosplan gosplan-demo
+#
+# Persistent: sudo cp docker/apparmor-gosplan /etc/apparmor.d/gosplan
+
+abi <abi/3.0>,
+#include <tunables/global>
+
+profile gosplan flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  # Disallow obsolete socket families removed from the Linux kernel.
+  # AF_DECnet has no AppArmor family name, so it cannot be denied here.
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  # Disallow AF_ALG (Linux kernel crypto API); see https://copy.fail/
+  deny network alg,
+  # Disallow AF_VSOCK to prevent host/guest communication.
+  deny network vsock,
+  capability,
+  file,
+  umount,
+
+  # gosplan: bwrap and pasta (docker-default: deny mount,).
+  mount,
+  pivot_root,
+
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  # gosplan: deny /proc/sys except /proc/sys/k* and /proc/sys/net/**
+  # (docker-default: deny @{PROC}/sys/[^k]** w,).
+  deny @{PROC}/sys/{[^kn/]*,n,n[^e/]*,ne,ne[^t/]*,net?*}{,/**} w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # Host (privileged) processes, dockerd included when it runs unconfined,
+  # may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes (for "docker stop").
+  signal (receive) peer=runc,
+  # crun may send signals to container processes (for "docker stop").
+  signal (receive) peer=crun,
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer=gosplan,
+  # With kernel.apparmor_restrict_unprivileged_unconfined=1, an unprivileged
+  # profile change is converted to stacking, producing a stacked label such
+  # as "gosplan//&unconfined".
+  signal (send,receive) peer="gosplan//&unconfined",
+  # allow processes within the container to trace each other, provided all other LSM and yama settings allow it.
+  ptrace (trace,tracedby,read,readby) peer=gosplan,
+  ptrace (trace,tracedby,read,readby) peer="gosplan//&unconfined",
+}
