@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -233,6 +234,13 @@ type Reconciler struct {
 	infra       int    // infrastructure failures since the last launch
 	writeFails  map[string]*writeFail
 	infraTask   map[string]int // task -> lost/start_failed attempts this process recorded
+	// infraSettling counts infrastructure failures whose attempt has been
+	// finished but whose backoff park is not open yet. While it is above
+	// zero no worker starts (reconcilePending): the failure freed a slot,
+	// and a second queue worker would take it and launch inside the very
+	// backoff the failure is about to begin. The failure's step Adds every
+	// pending key (addPending) once the park is open.
+	infraSettling atomic.Int32
 
 	mu       sync.Mutex
 	live     map[string]*liveTask   // task id -> worker started by this process
@@ -748,6 +756,9 @@ func (r *Reconciler) reconcilePending(ctx context.Context, snap *memState, t sta
 	if r.slotsUsed(snap)+r.gatesActive() >= r.cfg.MaxParallel { // a gate run in flight holds a slot
 		return Result{RequeueAfter: pollInterval}, nil
 	}
+	if r.infraSettling.Load() > 0 {
+		return Result{}, nil // a failure's backoff park is being opened; its step Adds this key
+	}
 	if err := r.endExpiredPark(ctx, events.ParkInfrastructure, "backoff over", now); err != nil {
 		return Result{}, err
 	}
@@ -848,6 +859,14 @@ func (r *Reconciler) dispatch(ctx context.Context, snap *memState, t state.TaskR
 	err = r.apply(ctx, func(x *txn) error {
 		m := x.m.tasks[t.ID]
 		if m.Status != core.StatusPending || !depsPassed(x.m, *m) || (m.NotBefore != nil && m.NotBefore.After(x.now)) {
+			return core.ErrConflict
+		}
+		// A failure that freed a slot has not opened its backoff park yet
+		// (infraSettling). Checked inside apply, which holds stateMu: that
+		// failure's own apply cannot commit between this check and the
+		// slot count below, so a start that passed reconcilePending's
+		// check before the failure still cannot take the slot.
+		if r.infraSettling.Load() > 0 {
 			return core.ErrConflict
 		}
 		// Counts tasks only, not gate runs in flight: reconcilePending's
@@ -1162,11 +1181,30 @@ func (r *Reconciler) supervise(ctx context.Context, id string, lt *liveTask) {
 	r.queue.Add(taskKey(id))
 }
 
+// settleInfra opens the window described at infraSettling and returns the
+// function that closes it: it re-adds every pending key, which
+// reconcilePending dropped while the window was open. Call it before the
+// attempt is finished, and the returned function once the backoff park is
+// open (or the step failed); it is safe to call twice.
+func (r *Reconciler) settleInfra(snap *memState, self string) (done func()) {
+	r.infraSettling.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.infraSettling.Add(-1)
+			r.addPending(snap, self)
+		})
+	}
+}
+
 // startFailed finishes the attempt as start_failed, then blocks the task
 // (merge conflict) or takes the retry path. A worker that never started
 // cannot have failed: the attempt is given back (attempts_used is not
 // consumed) and counts as an infrastructure failure instead.
 func (r *Reconciler) startFailed(ctx context.Context, snap *memState, t state.TaskRow, ref core.AttemptRef, cause error, block bool) (Result, error) {
+	if !block {
+		defer r.settleInfra(snap, t.ID)()
+	}
 	err := r.apply(ctx, func(x *txn) error {
 		end := state.AttemptEnd{Outcome: "start_failed"}
 		if err := state.FinishAttempt(x.tx, x.now, ref, end); err != nil {
@@ -1631,6 +1669,9 @@ func (r *Reconciler) recoverLost(ctx context.Context, snap *memState, t state.Ta
 	}
 	if lease != nil && lease.Owner != r.owner {
 		driver.KillVerified(lease.PID, lease.PGID, lease.StartTime, lease.Nonce, r.cfg.Run)
+	}
+	if haveRef {
+		defer r.settleInfra(snap, t.ID)()
 	}
 	err = r.apply(ctx, func(x *txn) error {
 		if !haveRef {
