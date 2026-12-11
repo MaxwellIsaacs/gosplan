@@ -147,9 +147,33 @@ Not tested: a full `gosplan run` with the real `claude` (it needs a
 credential), outbound HTTPS from a worker, arm64, rootless Docker, Podman,
 AppArmor or SELinux hosts.
 
+## CI
+
+[.github/workflows/docker.yml](../.github/workflows/docker.yml) builds the
+image on every push to `main` and every pull request, then runs, with the
+flags above plus `--security-opt apparmor=unconfined` (the runner has
+AppArmor):
+
+- `gosplan-demo`: the sandbox with `--sandbox-net none`;
+- [docker/ci-pasta-probe.sh](../docker/ci-pasta-probe.sh): a dry run with
+  `--sandbox-net pasta`, which runs gosplan's own probe against the real
+  `claude` in the image (the demo never starts pasta);
+- `docker/gen-seccomp.py` against Docker's default profile, so the committed
+  profile is exactly what the script generates.
+
+So a change that breaks gosplan in a container fails there: a syscall the
+profile denies, a tool missing from the image, a `go` line above
+`GO_IMAGE`. Without a usable `/dev/net/tun`, gosplan's probe waits on pasta
+instead of refusing, so CI runs it under `timeout 120`.
+
 ## Updating
 
 - Claude Code: bump `CLAUDE_CODE_VERSION`.
 - The seccomp profile: when Docker's default profile changes, regenerate it
   from `default.json` of `github.com/moby/profiles/seccomp`:
   `python3 docker/gen-seccomp.py default.json > docker/seccomp-gosplan.json`.
+  Move the tag in `.github/workflows/docker.yml` with it, or its last step
+  fails.
+- A new syscall or tool in the sandbox: CI's demo or probe step fails.
+  Allow the call in `docker/gen-seccomp.py` (and say why there), or install
+  the tool under `/usr` in the Dockerfile.
