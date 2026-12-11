@@ -29,6 +29,13 @@ jobs:
         --security-opt apparmor=unconfined
     steps:
       - uses: actions/checkout@v4
+      # Build before the AppArmor teardown below: BuildKit runs the Dockerfile
+      # frontend and each RUN under Docker's docker-default profile, which
+      # aa-teardown unloads.
+      - name: Build the image
+        run: docker build -t gosplan .
+      - name: Smoke test
+        run: docker run --rm gosplan gosplan version
       - name: Let the sandbox start on the runner
         run: |
           # As in ci.yml: Ubuntu's AppArmor policy denies unprivileged user
@@ -39,10 +46,6 @@ jobs:
           # pasta in the container opens the host's /dev/net/tun as uid 1000.
           ls -l /dev/net/tun
           test "$(stat -c %a /dev/net/tun)" = 666 || sudo chmod 0666 /dev/net/tun
-      - name: Build the image
-        run: docker build -t gosplan .
-      - name: Smoke test
-        run: docker run --rm gosplan gosplan version
       - name: Tamper demo in the container (sandbox on, network none)
         timeout-minutes: 5
         run: docker run --rm $RUN_FLAGS gosplan gosplan-demo
