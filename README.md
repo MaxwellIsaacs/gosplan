@@ -117,6 +117,20 @@ gosplan version
 Needs Go 1.26 or newer, `git`, and the `claude` CLI on PATH for real runs.
 No cgo: the SQLite store is pure Go.
 
+## Docker
+
+```
+docker build -t gosplan .
+docker run --rm --cap-drop ALL --device /dev/net/tun \
+  --security-opt seccomp=docker/seccomp-gosplan.json \
+  --security-opt systempaths=unconfined \
+  gosplan gosplan-demo
+```
+
+Linux hosts only. The run flags let the worker sandbox start in the
+container without `--privileged`; [docs/docker.md](docs/docker.md) explains
+each one and how to run a real spec.
+
 ## Build and test
 
 With Nix (flake, `x86_64-linux`; details in [docs/nix.md](docs/nix.md)):

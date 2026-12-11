@@ -1,0 +1,10 @@
+# Only what the Dockerfile copies: cmd, internal, conformance, go.mod,
+# go.sum, scripts/demo-tamper.sh and docker/.
+*
+!cmd/
+!internal/
+!conformance/
+!go.mod
+!go.sum
+!scripts/demo-tamper.sh
+!docker/gosplan-demo

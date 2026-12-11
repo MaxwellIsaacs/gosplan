@@ -1,0 +1,15 @@
+#!/bin/sh
+# Run the tamper demo (scripts/demo-tamper.sh) against the binaries baked into
+# this image. Its scenarios 2 and 3 run the real bubblewrap sandbox, so a
+# passing demo means this container's run flags are enough for gosplan run.
+if ! bwrap --ro-bind / / --unshare-user --unshare-pid --unshare-ipc --unshare-uts \
+	--unshare-cgroup --proc /proc --dev /dev true 2>/tmp/bwrap-check.err; then
+	echo "gosplan-demo: bubblewrap cannot start in this container:" >&2
+	sed 's/^/  /' /tmp/bwrap-check.err >&2
+	echo "gosplan-demo: run it with the flags in docs/docker.md (seccomp profile, systempaths=unconfined)" >&2
+	exit 2
+fi
+if [ "$(id -u)" = 0 ]; then
+	echo "gosplan-demo: running as root: scenario 2 then reports a false failure (docs/docker.md)" >&2
+fi
+exec bash /usr/local/share/gosplan/demo-tamper.sh "$@"
