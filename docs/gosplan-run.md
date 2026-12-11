@@ -105,7 +105,7 @@ gosplan run --spec DIR --project DIR [flags]
   --merge-gate-reruns N  reruns of a red merge or tip gate before it counts as red (1; policy, no observed basis)
   --verify-cache auto|on|off  reuse passing verify and gate results across runs from <state>/verify-cache (auto: on exactly when --sandbox on)
   --min-free-disk SIZE   halt disk_low below this free space; preflight needs max(it, parallel x largest cache) (3G; $GOSPLAN_MIN_FREE_DISK sets the default)
-  --max-parallel N       tasks running or verifying at once (3)
+  --max-parallel N       workers running plus verifies started, counted when a worker is dispatched (3); see --verify-slots
   --max-attempts N       attempts per task (3)
   --stall-timeout D      kill a worker silent on stdout this long (5m)
   --retry-base D         backoff base: delay = min(base*2^(n-1), 5m) (10s)
@@ -149,7 +149,7 @@ gosplan run --spec DIR --project DIR [flags]
 Night shift ([night-shift.md](night-shift.md)): what a run left alone does.
 
 ```
-  --verify-slots N       most verifies plus merge and tip gate runs in flight at once; a task waiting for a slot holds no --max-parallel slot (1; policy)
+  --verify-slots N       most verifies plus merge and tip gate runs in flight at once; a task waiting for a slot holds no --max-parallel slot, and a verify starts on a free verify slot without waiting for a --max-parallel one, so workers plus verifies can briefly reach --max-parallel + --verify-slots (1; policy)
   --mem-reserve SIZE     MemAvailable a start must leave free on top of its expected use; a refused start waits as a memory park (1G; policy; $GOSPLAN_MEM_RESERVE sets the default)
   --mem-quantile Q       quantile of a gate's recorded peak memory that a start reserves (0.9; policy)
   --progress-timeout D   a task stuck this long with nothing running, verifying, waiting or parked halts no_progress (2m; policy)

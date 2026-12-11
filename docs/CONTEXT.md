@@ -297,7 +297,7 @@ Shipping: review `git -C P log --stat <base>..gosplan/<run>/integration`, run th
 - Worktrees are never removed during a run. `gosplan clean` removes worktrees of merged or passed tasks of ended runs, caches, and stale temp exports; it never touches a live run, branches, `gosplan.db` or `runs/`.
 - **Disk soft floor** `--disk-soft-floor` (default twice `--min-free-disk`): below it the run starts nothing and waits as a `disk` park; it resumes by itself once free space is back at the floor.
 - **Memory admission** (`docs/night-shift.md`): `MemAvailable` from `/proc/meminfo` is read before each worker, verify and gate start; a start is admitted when `MemAvailable - outstanding >= need + --mem-reserve`, else a `memory` park. Needs come from the recorded gate peaks (`<state>/resources/peaks.jsonl`, `--mem-quantile`); workers count 0 (not measured); a gate with no recorded peak runs alone. `rusage` peaks are lower bounds; two orchestrators on one host do not see each other's starts.
-- **Verify slots** `--verify-slots` (1): verifies plus merge and tip gate runs in flight; a task waiting for one holds no `--max-parallel` slot. Each verify still runs the full gate set cold.
+- **Verify slots** `--verify-slots` (1): verifies plus merge and tip gate runs in flight; a task waiting for one holds no `--max-parallel` slot, and a verify starts on a free verify slot without a `--max-parallel` slot, so workers plus verifies can briefly reach `--max-parallel` + `--verify-slots` (`--max-parallel` is checked only at worker dispatch). Each verify still runs the full gate set cold.
 
 ## 13. Failure patterns seen in real runs (Nov 2026)
 

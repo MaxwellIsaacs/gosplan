@@ -192,7 +192,13 @@ ignored: <why>`. An attempt reads only its own file.
 
 **Verify slots.** `--verify-slots` (1, policy) bounds the verifies, merge
 gate runs and tip gate runs in flight together. A task waiting for a verify
-slot holds no `--max-parallel` slot.
+slot holds no `--max-parallel` slot. The two bounds are separate:
+`--max-parallel` is checked when a worker is dispatched (workers plus
+verifies already started), and a verify starts as soon as a verify slot is
+free, without waiting for a `--max-parallel` slot. So while workers fill
+`--max-parallel`, a verify can still start, and workers plus verifies can
+briefly reach `--max-parallel` + `--verify-slots`. On a small host, lower
+`--max-parallel` rather than counting on it to bound verifies.
 
 **Memory.** Before a worker, a verify or a gate run starts, gosplan reads
 `MemAvailable` from `/proc/meminfo` and admits the start when
