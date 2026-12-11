@@ -3,7 +3,7 @@
 The image runs `gosplan` with the worker sandbox on, as it runs on a Linux
 host: bubblewrap for the view, pasta and nftables for the network. Docker's
 defaults block both, and gosplan refuses to start rather than run a worker
-unsandboxed, so the image needs four run flags. None of them is
+unsandboxed, so the image needs five run flags. None of them is
 `--privileged`.
 
 This is a convenience for Linux hosts. gosplan stays Linux-first: the sandbox
@@ -35,14 +35,20 @@ docker run --rm \
   --device /dev/net/tun \
   --security-opt seccomp=docker/seccomp-gosplan.json \
   --security-opt systempaths=unconfined \
+  --security-opt apparmor=unconfined \
   gosplan gosplan-demo
 ```
+
+These are the flags CI runs the image with. On an Ubuntu 23.10 or later host
+they also need a host sysctl changed, or the narrower AppArmor profile in
+place of `apparmor=unconfined`: see [AppArmor](#apparmor).
 
 | flag | why | what it costs |
 |---|---|---|
 | `--security-opt seccomp=docker/seccomp-gosplan.json` | Docker's default profile allows `clone`/`unshare`/`setns`/`mount`/`umount2` only with `CAP_SYS_ADMIN`, and never `pivot_root` or `keyctl`. bwrap fails with `No permissions to create new namespace`, and `gosplan sandbox-exec` cannot join its anonymous session keyring. The profile is Docker's own with those namespace calls allowed and `keyctl` allowed only as `KEYCTL_JOIN_SESSION_KEYRING`; [docker/gen-seccomp.py](../docker/gen-seccomp.py) generates it and says exactly what changed. | Code in the container can create user namespaces, so it reaches the kernel surface an unprivileged user on the host already reaches. That is the sandbox's stated limit ([sandbox.md](sandbox.md), "Still open"). |
 | `--security-opt systempaths=unconfined` | bwrap mounts a new `/proc` for each worker's PID namespace. Docker masks paths under `/proc` (`/proc/kcore`, `/proc/keys`, ...) with bind mounts, and the kernel refuses a fresh procfs while such a mount covers part of the old one: `Can't mount proc on /newroot/proc: Operation not permitted`. Needed with any seccomp setting, `unconfined` included. | Those `/proc` paths are visible in the container again. They stay root-only, and the container runs as uid 1000 with no capabilities and no setuid binaries. |
 | `--device /dev/net/tun` | pasta's default network mode gives each worker a tap device. | The container can create tap devices in its own namespaces. The host's `/dev/net/tun` must be mode `0666` (the default on Debian, Ubuntu, Fedora and Arch); with `0600` pasta fails with `Failed to open() /dev/net/tun: Permission denied`. |
+| `--security-opt apparmor=unconfined` | On hosts with AppArmor (Ubuntu, Debian, SUSE), Docker's `docker-default` profile denies `mount`, so bwrap fails. On hosts without AppArmor (Fedora, Arch) Docker ignores the flag. | **The container runs with no AppArmor profile at all**, not only without the mount rule: what docker-default also denies (writes to most of `/proc/sys` and `/sys`, `/proc/sysrq-trigger`, `/proc/kcore`, a few socket families) is left to the other limits: no capabilities, the seccomp profile, uid 1000, no setuid binaries. [docker/apparmor-gosplan](../docker/apparmor-gosplan) keeps docker-default and allows only what the sandbox needs, but is untested; see [AppArmor](#apparmor). |
 | `--cap-drop ALL` | The container needs no capability: bwrap and pasta get theirs inside the user namespaces they create. | nothing |
 
 Not needed: `--privileged`, any `--cap-add`, `seccomp=unconfined`.
@@ -55,12 +61,74 @@ Operation not permitted`). The `--sandbox-net none` demo still passes with it,
 which hides the problem until a real run. The image strips setuid binaries
 instead, and gosplan sets `no_new_privs` itself inside each worker.
 
-**AppArmor hosts** (Ubuntu, Debian, SUSE): Docker's `docker-default` profile
-denies `mount`; add `--security-opt apparmor=unconfined`. On Ubuntu 23.10 and
-later, `kernel.apparmor_restrict_unprivileged_userns=1` can also deny the
-user namespace; gosplan's CI turns it off with `sysctl` (see
-`.github/workflows/ci.yml`). Neither case was tested for this image (the test
-host had no AppArmor).
+## AppArmor
+
+### Ubuntu 23.10 and later: the user namespace restriction
+
+Ubuntu 23.10 and later deny user namespaces to unconfined programs. Check on
+the host:
+
+```
+sysctl kernel.apparmor_restrict_unprivileged_userns
+```
+
+`= 1` (Ubuntu's default) means a container run with `apparmor=unconfined`
+cannot start the sandbox; `gosplan-demo` then prints this sysctl and what to
+do. Docker cannot change it from inside the container: it is one setting for
+the whole host. Either use the profile below instead of `apparmor=unconfined`
+(a container confined by a profile is not subject to the restriction; not
+yet tested), or turn the restriction off on the host:
+
+```
+# until the next reboot
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+# and across reboots
+echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-gosplan.conf
+```
+
+That lowers a protection for every program on the host, not only Docker:
+any local user, and any program they run, can create user namespaces again
+and so reach kernel code (network and mount namespaces as a fake root) that
+has had privilege-escalation bugs. That is the surface the sandbox itself
+relies on ([sandbox.md](sandbox.md), "Still open"). To undo it, remove the
+file and run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1`.
+gosplan's own CI turns it off the same way (`.github/workflows/ci.yml`).
+
+Not covered by CI either way: with `apparmor=unconfined`, an AppArmor profile
+the host itself loads for `/usr/bin/passt` (Ubuntu's `passt` package ships
+one) may attach to pasta inside the container too. CI unloads every host
+profile (`aa-teardown`) before its `apparmor=unconfined` runs. If pasta fails
+under `apparmor=unconfined` on such a host, look for `apparmor="DENIED"`
+lines naming passt in `journalctl -k`.
+
+### A narrower profile: docker/apparmor-gosplan
+
+`apparmor=unconfined` drops Docker's whole AppArmor profile.
+[docker/apparmor-gosplan](../docker/apparmor-gosplan) is Docker's
+`docker-default` with only what bwrap and pasta need added: `mount` and
+`pivot_root`, and writes under `/proc/sys/net` (pasta's `ping_group_range` in
+its own network namespace). The file says why each is safe for a container
+with no capabilities. Load it on the host, then pass it in place of
+`apparmor=unconfined`:
+
+```
+sudo apparmor_parser -r -W docker/apparmor-gosplan
+docker run --rm --cap-drop ALL --device /dev/net/tun \
+  --security-opt seccomp=docker/seccomp-gosplan.json \
+  --security-opt systempaths=unconfined \
+  --security-opt apparmor=gosplan \
+  gosplan gosplan-demo
+```
+
+To load it at every boot: `sudo cp docker/apparmor-gosplan /etc/apparmor.d/gosplan`.
+It needs AppArmor 3.0 or later (Ubuntu 22.04, Debian 12). Docker fails the run
+if the profile is not loaded.
+
+**Untested.** The profile parses (`apparmor_parser -Q`, AppArmor 4.0.1), but
+when it was written no AppArmor host was at hand to run the sandbox under it.
+Until it has run the sandbox on an AppArmor host, the documented default
+stays `apparmor=unconfined`. If the profile does not work for you,
+fall back to `apparmor=unconfined` and read its cost in the table above.
 
 ## Check the flags: the tamper demo
 
@@ -68,7 +136,9 @@ host had no AppArmor).
 against the image's own binaries. Scenarios 2 and 3 run the real sandbox, so
 a pass means your flags are enough. It first checks that bwrap can start and
 says so if it cannot (the demo script itself stops silently after scenario 1
-when gosplan refuses to start).
+when gosplan refuses to start); on an AppArmor host it then also names what
+is in the way, Docker's `docker-default` profile or the
+`apparmor_restrict_unprivileged_userns` sysctl, and how to fix it.
 
 Run it as a non-root user (the image default). As uid 0, scenario 2 reports a
 false failure: root inside the worker's user namespace ignores the `0555`
@@ -101,6 +171,7 @@ docker run --rm -it \
   --cap-drop ALL --device /dev/net/tun \
   --security-opt seccomp=docker/seccomp-gosplan.json \
   --security-opt systempaths=unconfined \
+  --security-opt apparmor=unconfined \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e CLAUDE_CODE_OAUTH_TOKEN \
   -v ~/proj:"$HOME/proj" -v ~/specs/op:"$HOME/specs/op":ro \
@@ -134,7 +205,8 @@ docker run --rm -it \
 ## Tested
 
 On Docker 29.10 (runc, cgroup v1, no AppArmor), kernel 6.18, x86_64, with
-the flags above:
+the flags above (`apparmor=unconfined` and `apparmor=gosplan` are both
+accepted and ignored on a host without AppArmor):
 
 - the tamper demo: all three scenarios, as uid 1000 and as an arbitrary uid;
 - `gosplan run --dry-run` with `--sandbox-net pasta`: the probe passes
@@ -145,14 +217,14 @@ the flags above:
 
 Not tested: a full `gosplan run` with the real `claude` (it needs a
 credential), outbound HTTPS from a worker, arm64, rootless Docker, Podman,
-AppArmor or SELinux hosts.
+SELinux hosts, AppArmor hosts other than CI's runner, and
+`docker/apparmor-gosplan` on any AppArmor host.
 
 ## CI
 
 [.github/workflows/docker.yml](../.github/workflows/docker.yml) builds the
 image on every push to `main` and every pull request, then runs, with the
-flags above plus `--security-opt apparmor=unconfined` (the runner has
-AppArmor):
+flags above (the runner has AppArmor):
 
 - `gosplan-demo`: the sandbox with `--sandbox-net none`;
 - [docker/ci-pasta-probe.sh](../docker/ci-pasta-probe.sh): a dry run with
@@ -174,6 +246,9 @@ instead of refusing, so CI runs it under `timeout 120`.
   `python3 docker/gen-seccomp.py default.json > docker/seccomp-gosplan.json`.
   Move the tag in `.github/workflows/docker.yml` with it, or its last step
   fails.
+- The AppArmor profile: when Docker's `docker-default` changes
+  (`apparmor/template.go` of `github.com/moby/profiles`), carry the
+  change into `docker/apparmor-gosplan`, keeping the lines marked `gosplan:`.
 - A new syscall or tool in the sandbox: CI's demo or probe step fails.
   Allow the call in `docker/gen-seccomp.py` (and say why there), or install
   the tool under `/usr` in the Dockerfile.

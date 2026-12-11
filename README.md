@@ -124,12 +124,34 @@ docker build -t gosplan .
 docker run --rm --cap-drop ALL --device /dev/net/tun \
   --security-opt seccomp=docker/seccomp-gosplan.json \
   --security-opt systempaths=unconfined \
+  --security-opt apparmor=unconfined \
   gosplan gosplan-demo
 ```
 
 Linux hosts only. The run flags let the worker sandbox start in the
 container without `--privileged`; [docs/docker.md](docs/docker.md) explains
 each one and how to run a real spec.
+
+- **AppArmor.** `apparmor=unconfined` turns Docker's AppArmor profile off for
+  the container (it denies the mounts bwrap needs); on hosts without AppArmor
+  it does nothing. The container then has no AppArmor confinement; its other
+  limits (no capabilities, the seccomp profile, uid 1000, no setuid binaries)
+  still hold. [docker/apparmor-gosplan](docker/apparmor-gosplan) is a
+  narrower profile, not yet tested on an AppArmor host: load it with
+  `sudo apparmor_parser -r -W docker/apparmor-gosplan` and pass
+  `--security-opt apparmor=gosplan` instead.
+- **Ubuntu 23.10 and later.** With `apparmor=unconfined`, the host's
+  AppArmor policy also denies the container user namespaces if
+  `sysctl kernel.apparmor_restrict_unprivileged_userns` prints `= 1`, and
+  `gosplan-demo` says so. Docker cannot change that from inside: either use
+  `apparmor=gosplan` above (the restriction applies only to unconfined
+  processes; untested like the profile), or turn it off on the host with
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (until
+  reboot; to keep it, also
+  `echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-gosplan.conf`).
+  That lowers a protection for every program on the host: any local user can
+  then create user namespaces and reach the kernel code behind them.
+  [docs/docker.md](docs/docker.md#apparmor) has the details.
 
 ## Build and test
 

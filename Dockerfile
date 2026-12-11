@@ -9,7 +9,13 @@
 #   docker run --rm --cap-drop ALL --device /dev/net/tun \
 #     --security-opt seccomp=docker/seccomp-gosplan.json \
 #     --security-opt systempaths=unconfined \
+#     --security-opt apparmor=unconfined \
 #     gosplan gosplan-demo
+#
+# apparmor=unconfined turns off Docker's AppArmor profile for the container
+# (harmless on hosts without AppArmor); docker/apparmor-gosplan is a narrower,
+# still untested replacement. With apparmor=unconfined, Ubuntu 23.10 and
+# later also need a host sysctl changed. Both: docs/docker.md, "AppArmor".
 
 ARG GO_IMAGE=golang:1.26
 ARG NODE_IMAGE=node:22-slim
