@@ -59,3 +59,17 @@ jobs:
         # the default of one package per core the runner is loaded enough
         # that a different one fails on each run.
         run: go test -race -p 2 -count=1 -timeout 35m ./...
+      # A sandboxed conformance test sometimes fails on the runner with a
+      # worker that dies in seconds, and the test's own temp dir is gone by
+      # then. The kernel and the user manager are where the reason is.
+      - name: Why did a sandboxed worker die (on failure)
+        if: failure()
+        run: |
+          echo "--- apparmor and userns denials"
+          sudo dmesg 2>/dev/null | grep -iE "apparmor|denied|userns|bwrap|pasta|oom|killed process" | tail -60 || true
+          echo "--- user manager"
+          sudo journalctl --no-pager -n 120 -u "user@$(id -u).service" 2>/dev/null || true
+          echo "--- sysctl and cgroup"
+          sysctl kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces 2>&1 || true
+          cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/cgroup.controllers 2>&1 || true
+          cat /proc/pressure/memory /proc/pressure/cpu 2>&1 || true
