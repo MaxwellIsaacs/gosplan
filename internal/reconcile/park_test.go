@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -798,16 +799,24 @@ func TestParkVerifierErrorsHaltWithoutPark(t *testing.T) {
 	h.cfg.MaxVerifyErrors = 2
 	h.cfg.Night.InfraBackoffBase, h.cfg.Night.InfraBackoffCap = 100*time.Millisecond, 100*time.Millisecond
 	h.v.outcome = errOutcome
+	// 1.a and 1.b verify concurrently, so two interleavings are correct:
+	// the first result (count 1) may open its park before the second halts,
+	// or the second result's halt may land first and the park never opens;
+	// and a retry and the other task's result may both reach the limit, the
+	// first halt's count (2 or 3) winning. What must hold in all of them:
+	// the run halts on the limit, and no result at or over it begins a park.
 	o := h.runOutcome()
-	if o.Status != core.RunHalted || !strings.HasPrefix(o.Reason, "verifier_error: 2 consecutive could-not-verify results; last: verifier crashed on 1.") {
+	if o.Status != core.RunHalted || !regexp.MustCompile(`^verifier_error: [23] consecutive could-not-verify results; last: verifier crashed on 1\.`).MatchString(o.Reason) {
 		t.Fatalf("run = %s %q", o.Status, o.Reason)
 	}
 	bs := parksOfState(parksIn(t, h, events.ParkVerifier), events.ParkBegin)
-	if len(bs) != 1 {
-		t.Fatalf("%d verifier begins, want 1 (the result that halts begins none)", len(bs))
+	if len(bs) > 1 {
+		t.Fatalf("%d verifier begins, want at most 1 (the result that halts begins none)", len(bs))
 	}
-	if !strings.HasPrefix(bs[0].d.Reason, "1 consecutive") {
-		t.Fatalf("begin = %+v", bs[0])
+	for _, b := range bs {
+		if !strings.HasPrefix(b.d.Reason, "1 consecutive") {
+			t.Fatalf("begin = %+v, want only the result under the limit to begin a park", b)
+		}
 	}
 }
 
