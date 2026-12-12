@@ -105,7 +105,11 @@ func TestIroncladNoHostSockets(t *testing.T) {
 	probe := `find / \( -path /proc -o -path /sys -o -path /nix/store -o -path /usr \) -prune -o -type s -print 2>/dev/null; ` +
 		`echo "== nix"; test -e ` + icNixSocket + ` && echo NIXSOCK:SEE || echo NIXSOCK:MISS; echo END`
 	f.scenario(map[string][]map[string]any{"1.a": {shStep("sockets", probe), commitStep}})
-	icMustRun(t, "IC-SOCKETS", f.icRun(f.icEnv(), f.icFlags("none", "none")...))
+	// The probe walks the whole view and prints nothing until it is done.
+	// The view holds /opt read-only (sandbox.SystemRoots), which on a GitHub
+	// runner is the many-GB hosted toolcache: the walk outlasted the
+	// fixture's 3s stall timeout and both attempts were killed as stalled.
+	icMustRun(t, "IC-SOCKETS", f.icRun(f.icEnv(), f.icFlags("none", "none", "--stall-timeout", "60s")...))
 	rec, ok = f.sh("sockets")
 	if !ok || !strings.Contains(rec.Out, "== nix") {
 		icFail(t, "IC-SOCKETS", "the worker never ran its probe (ran=%v):\n%s", ok, rec.Out)

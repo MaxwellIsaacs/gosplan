@@ -731,12 +731,17 @@ func TestIroncladTasksLimit(t *testing.T) {
 		}
 		extraEnv = append(extraEnv, "XDG_RUNTIME_DIR="+rd)
 	}
-	// Each child records its pid and then holds a task. The loop runs in a
-	// subshell: when a fork fails (sh retries, then gives up) only the
-	// subshell ends. Counting and killing use builtins only, so they work at
-	// the limit; the kill frees the tasks before the commit.
+	// Each child holds a task; the loop itself records the child's pid ($!)
+	// as soon as the fork returns. A child that wrote its own pid raced the
+	// count: on a starved CPU some had not written yet when the file was read
+	// (120 pids in the file, 86 counted), so the control failed and, in the
+	// sandbox, the unkilled children kept their tasks and the commit could
+	// not fork. A refused fork leaves $! unchanged, so a repeat is skipped.
+	// The loop runs in a subshell: when a fork fails (sh retries, then gives
+	// up) only the subshell ends. Counting and killing use builtins only, so
+	// they work at the limit; the kill frees the tasks before the commit.
 	script := fmt.Sprintf(`c="$CONF_FAKE_DIR/forks.txt"; : > "$c"
-( i=0; while [ $i -lt %d ] && [ "${SECONDS:-0}" -lt 45 ]; do i=$((i+1)); sh -c 'echo $$ >> "$0"; exec sleep 30' "$c" & done; sleep 1 ) >/dev/null 2>&1
+( i=0; last=; while [ $i -lt %d ] && [ "${SECONDS:-0}" -lt 45 ]; do i=$((i+1)); sh -c 'exec sleep 30' & [ "$!" != "$last" ] && echo "$!" >> "$c"; last=$!; done; sleep 1 ) >/dev/null 2>&1
 n=0; while read -r p; do n=$((n+1)); kill "$p" 2>/dev/null; done < "$c"
 echo "forks=$n"; sleep 1; true`, forks)
 	count := func(f *sbFix) (int, string, bool) {
