@@ -54,4 +54,8 @@ jobs:
       - name: build (static)
         run: CGO_ENABLED=0 go build -o /dev/null ./cmd/...
       - name: test (race, conformance included)
-        run: go test -race -count=1 -timeout 35m ./...
+        # -p 2 is what the project's own gate runs (nightrunner.toml). The
+        # suite has timing tests that assume a start follows promptly; with
+        # the default of one package per core the runner is loaded enough
+        # that a different one fails on each run.
+        run: go test -race -p 2 -count=1 -timeout 35m ./...
