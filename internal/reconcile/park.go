@@ -70,6 +70,10 @@ type parkKey struct{ kind, task string }
 // transaction that wrote the matching event committed.
 type parkTable struct {
 	op sync.Mutex // serialises beginPark/endPark, held across their apply
+	// givenUp (under op) is set when --max-park gives up on a park: the run
+	// halts next, and no park may open in the gap between that park's end
+	// and the halt (a dispatch would otherwise reopen the same park).
+	givenUp bool
 
 	mu        sync.Mutex // leaf: guards open and reclaimed
 	open      map[parkKey]park
@@ -158,6 +162,9 @@ func (r *Reconciler) beginPark(ctx context.Context, p park) error {
 	t := r.parks
 	t.op.Lock()
 	defer t.op.Unlock()
+	if t.givenUp {
+		return nil
+	}
 	if _, ok := r.openPark(p.Kind, p.Task); ok {
 		return nil
 	}
@@ -191,6 +198,22 @@ func (r *Reconciler) endPark(ctx context.Context, kind, task, why string) error 
 	t := r.parks
 	t.op.Lock()
 	defer t.op.Unlock()
+	return r.endParkLocked(ctx, kind, task, why)
+}
+
+// giveUpPark is endPark for --max-park: under the same op hold it marks the
+// table given up, so no park opens before the halt that follows.
+func (r *Reconciler) giveUpPark(ctx context.Context, kind, task, why string) error {
+	t := r.parks
+	t.op.Lock()
+	defer t.op.Unlock()
+	t.givenUp = true
+	return r.endParkLocked(ctx, kind, task, why)
+}
+
+// endParkLocked is endPark with t.op held.
+func (r *Reconciler) endParkLocked(ctx context.Context, kind, task, why string) error {
+	t := r.parks
 	p, ok := r.openPark(kind, task)
 	if !ok {
 		return nil
@@ -373,7 +396,7 @@ func (r *Reconciler) parkTick(ctx context.Context) (halted bool, err error) {
 				continue
 			}
 			shown := open.Round(time.Second)
-			if err := r.endPark(ctx, p.Kind, p.Task, fmt.Sprintf("given up after %s (--max-park)", shown)); err != nil {
+			if err := r.giveUpPark(ctx, p.Kind, p.Task, fmt.Sprintf("given up after %s (--max-park)", shown)); err != nil {
 				return errors.Is(err, errHalted), err
 			}
 			r.halt(ctx, fmt.Sprintf("%s: %s for %s (--max-park): %s", ReasonParkedTooLong, p.Kind, shown, p.Reason))
